@@ -1,0 +1,320 @@
+import { distBaseToBase, evaluateUnitLOS } from './geometry.ts';
+import { unitHasRule } from './parser.ts';
+import type { AttackPlan, ParsedWeapon, TabletopUnit, TerrainPiece } from './types.ts';
+
+export interface AttackResolution {
+  hits: number;
+  woundsAfterSaves: number;
+  woundsAfterRegen: number;
+  modelsKilled: number;
+  moraleTestNeeded: boolean;
+  hitRolls?: number[];
+  saveRolls?: number[];
+  regenRolls?: number[];
+  summary: string;
+}
+
+export function rollD6(count: number, rng: () => number = Math.random): number[] {
+  const rolls: number[] = [];
+  for (let i = 0; i < count; i++) {
+    rolls.push(1 + Math.floor(rng() * 6));
+  }
+  return rolls;
+}
+
+function clampTarget(n: number): number {
+  return Math.max(2, Math.min(6, n));
+}
+
+/**
+ * Builds an OPR v3.6.1 attack plan between attacker & target for a chosen weapon.
+ */
+export function buildAttackPlan(
+  attacker: TabletopUnit,
+  target: TabletopUnit,
+  weapon: ParsedWeapon,
+  terrains: TerrainPiece[],
+): AttackPlan {
+  const isMelee = weapon.range === 0;
+  const aliveAttackers = attacker.models.filter((m) => m.alive);
+  const aliveTargets = target.models.filter((m) => m.alive);
+  const notes: string[] = [];
+
+  let eligibleShooters = 0;
+  let coverBonus = false;
+  let minDistance = Infinity;
+
+  if (isMelee) {
+    // Models within 2" of any enemy model (base-to-base) can strike in melee
+    for (const m of aliveAttackers) {
+      let best = Infinity;
+      for (const t of aliveTargets) {
+        const d = distBaseToBase(m, t);
+        if (d < best) best = d;
+      }
+      if (best < minDistance) minDistance = best;
+      if (best <= 2.15) eligibleShooters++;
+    }
+    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.2) {
+      // Generous melee fallback when base edges are slightly offset
+      eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
+    }
+  } else {
+    const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
+    const los = evaluateUnitLOS(attacker, target, terrains, weapon.range);
+    minDistance = los.minDistance;
+    if (indirect) {
+      eligibleShooters = aliveAttackers.filter((m) =>
+        aliveTargets.some((t) => distBaseToBase(m, t) <= weapon.range + 0.05),
+      ).length;
+      notes.push('Indirect (ignoruje blokadę LOS)');
+    } else {
+      eligibleShooters = los.shootersWithLos;
+    }
+    const ignoresCover = weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r));
+    coverBonus = los.coverApplies && !ignoresCover;
+    if (los.coverApplies && ignoresCover) {
+      notes.push('Ignores Cover');
+    } else if (coverBonus) {
+      notes.push('Cover (+1 Defense)');
+    }
+  }
+
+  // Cap shooters to how many models actually carry this weapon
+  const effectiveWeaponCarriers = Math.min(eligibleShooters, weapon.count);
+  const totalAttacks = effectiveWeaponCarriers * weapon.attacks;
+
+  const reliable = weapon.rules.some((r) => /\bReliable\b/i.test(r));
+  const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
+  const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
+  const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
+
+  let hitTarget = reliable ? 2 : attacker.quality;
+  if (reliable) notes.push('Reliable (trafienie na 2+)');
+
+  if (isMelee && attacker.fatigued) {
+    hitTarget = 6;
+    notes.push('Fatigued (w walce wręcz tylko 6+)');
+  } else {
+    if (!isMelee && unitHasRule(target, /\bStealth\b/i) && minDistance > 9 && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Stealth (-1 do trafienia >9")');
+    }
+    if (unitHasRule(target, /\bEvasive\b/i) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Evasive (-1 do trafienia)');
+    }
+    if (!isMelee && unitHasRule(attacker, /\bGood Shot\b/i)) {
+      hitTarget -= 1;
+      notes.push('Good Shot (+1 do trafienia)');
+    }
+    if (!isMelee && unitHasRule(attacker, /\bBad Shot\b/i) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Bad Shot (-1 do trafienia)');
+    }
+    if (isMelee && unitHasRule(attacker, /\b(Good Fighter|Precision Fighter)\b/i)) {
+      hitTarget -= 1;
+      notes.push('+1 do trafienia w walce wręcz');
+    }
+  }
+  hitTarget = clampTarget(hitTarget);
+
+  // Defense target = base Defense + AP - CoverBonus (higher number = harder to save)
+  const effectiveAp = weapon.ap;
+  const coverMod = coverBonus ? -1 : 0;
+  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod);
+
+  const targetRegeneration =
+    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable;
+  if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
+  if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
+  if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
+  if (rending) notes.push('Rending (6 = AP 4)');
+  if (poison) notes.push('Bane/Poison (przerzut 6 w obronie)');
+
+  return {
+    attackerId: attacker.id,
+    targetId: target.id,
+    weaponId: weapon.id,
+    weaponName: weapon.name,
+    isMelee,
+    totalAttacks,
+    eligibleShooters: effectiveWeaponCarriers,
+    hitTarget,
+    defenseTarget,
+    ap: effectiveAp,
+    coverBonus,
+    blast: weapon.blast,
+    deadly: weapon.deadly,
+    rending,
+    poison,
+    reliable,
+    unstoppable,
+    targetRegeneration,
+    notes,
+  };
+}
+
+/**
+ * Applies wounds to a unit (handling Tough(X) models) and returns how many models died
+ * and whether a Morale Test is triggered.
+ */
+export function applyWoundsToUnit(
+  unit: TabletopUnit,
+  wounds: number,
+  deadlyMultiplier = 1,
+): { modelsKilled: number; moraleTestNeeded: boolean } {
+  const beforeAlive = unit.models.filter((m) => m.alive).length;
+  let remainingWounds = wounds;
+  let modelsKilled = 0;
+
+  while (remainingWounds > 0) {
+    const victim = unit.models.find((m) => m.alive);
+    if (!victim) break;
+    const damage = Math.max(1, deadlyMultiplier);
+    victim.wounds += damage;
+    remainingWounds -= 1;
+    if (victim.wounds >= victim.maxWounds) {
+      victim.alive = false;
+      modelsKilled++;
+    }
+  }
+
+  const afterAlive = unit.models.filter((m) => m.alive).length;
+  if (afterAlive === 0) {
+    unit.activity = 'destroyed';
+  }
+
+  const totalModels = unit.models.length;
+  const crossedHalf =
+    afterAlive > 0 &&
+    ((totalModels > 1 && afterAlive <= Math.floor(totalModels / 2) && beforeAlive > Math.floor(totalModels / 2)) ||
+      (totalModels === 1 &&
+        unit.models[0].maxWounds > 1 &&
+        unit.models[0].wounds >= Math.ceil(unit.models[0].maxWounds / 2)));
+
+  return {
+    modelsKilled,
+    moraleTestNeeded: crossedHalf && modelsKilled + wounds > 0,
+  };
+}
+
+/**
+ * Auto-resolves an attack plan with simulated D6 rolls.
+ */
+export function resolveAutoAttack(
+  plan: AttackPlan,
+  target: TabletopUnit,
+  rng: () => number = Math.random,
+): AttackResolution {
+  if (plan.totalAttacks <= 0) {
+    return {
+      hits: 0,
+      woundsAfterSaves: 0,
+      woundsAfterRegen: 0,
+      modelsKilled: 0,
+      moraleTestNeeded: false,
+      summary: 'Brak modeli w zasięgu lub brak linii widzenia (0 ataków).',
+    };
+  }
+
+  const hitRolls = rollD6(plan.totalAttacks, rng);
+  let normalHits = 0;
+  let rendingHits = 0;
+
+  for (const r of hitRolls) {
+    if (r >= plan.hitTarget) {
+      if (plan.rending && r === 6) rendingHits++;
+      else normalHits++;
+    }
+  }
+
+  const aliveTargetCount = Math.max(1, target.models.filter((m) => m.alive).length);
+  const blastMult = plan.blast > 0 ? Math.min(plan.blast, aliveTargetCount) : 1;
+  normalHits *= blastMult;
+  rendingHits *= blastMult;
+  const totalHits = normalHits + rendingHits;
+
+  const saveRollsNormal = rollD6(normalHits, rng);
+  const saveRollsRending = rollD6(rendingHits, rng);
+  const rendingDefTarget = clampTarget(target.defense + 4 + (plan.coverBonus ? -1 : 0));
+
+  let failedSaves = 0;
+  for (const r of saveRollsNormal) {
+    let roll = r;
+    if (plan.poison && roll === 6) {
+      roll = rollD6(1, rng)[0];
+    }
+    if (roll < plan.defenseTarget) failedSaves++;
+  }
+  for (const r of saveRollsRending) {
+    let roll = r;
+    if (plan.poison && roll === 6) {
+      roll = rollD6(1, rng)[0];
+    }
+    if (roll < rendingDefTarget) failedSaves++;
+  }
+
+  let regenRolls: number[] | undefined;
+  let finalWounds = failedSaves;
+  if (plan.targetRegeneration && failedSaves > 0) {
+    regenRolls = rollD6(failedSaves, rng);
+    const saved = regenRolls.filter((r) => r >= 5).length;
+    finalWounds = Math.max(0, failedSaves - saved);
+  }
+
+  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
+    target,
+    finalWounds,
+    plan.deadly > 0 ? plan.deadly : 1,
+  );
+
+  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron (${plan.defenseTarget}+)${
+    plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+  } → zdjęto ${modelsKilled} model(i).`;
+
+  return {
+    hits: totalHits,
+    woundsAfterSaves: failedSaves,
+    woundsAfterRegen: finalWounds,
+    modelsKilled,
+    moraleTestNeeded,
+    hitRolls,
+    saveRolls: [...saveRollsNormal, ...saveRollsRending],
+    regenRolls,
+    summary,
+  };
+}
+
+/**
+ * Resolves an attack using manually entered physical dice results.
+ */
+export function resolveManualAttack(
+  plan: AttackPlan,
+  target: TabletopUnit,
+  manualHits: number,
+  manualFailedSaves: number,
+  manualRegenIgnored = 0,
+): AttackResolution {
+  const hits = Math.max(0, manualHits);
+  const failedSaves = Math.max(0, Math.min(hits * Math.max(1, plan.blast || 1), manualFailedSaves));
+  const finalWounds = Math.max(0, failedSaves - Math.max(0, manualRegenIgnored));
+  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
+    target,
+    finalWounds,
+    plan.deadly > 0 ? plan.deadly : 1,
+  );
+
+  const summary = `${plan.weaponName} [Ręczne kości]: ${hits} trafień → ${failedSaves} ran${
+    manualRegenIgnored > 0 ? ` (-${manualRegenIgnored} Regen)` : ''
+  } → zdjęto ${modelsKilled} model(i).`;
+
+  return {
+    hits,
+    woundsAfterSaves: failedSaves,
+    woundsAfterRegen: finalWounds,
+    modelsKilled,
+    moraleTestNeeded,
+    summary,
+  };
+}

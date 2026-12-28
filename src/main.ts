@@ -1,0 +1,1112 @@
+import { runAiActivation } from './ai.ts';
+import {
+  computeViewport,
+  renderTabletopCanvas,
+  screenToWorld,
+} from './canvas.ts';
+import type { CanvasOverlayState, ViewportTransform } from './canvas.ts';
+import {
+  buildAttackPlan,
+  resolveAutoAttack,
+  resolveManualAttack,
+  rollD6,
+} from './combat.ts';
+import {
+  advanceToNextRound,
+  canEndRound,
+  getUnitMaxMovedDistance,
+  moveUnitOrModel,
+  snapshotUnitStartPositions,
+} from './engine.ts';
+import {
+  checkUnitCoherency,
+  distPoints,
+  evaluateUnitLOS,
+  pointInTerrain,
+} from './geometry.ts';
+import { detectScaleFromRoster, parseRosterToUnits } from './parser.ts';
+import {
+  DEMO_FULL_AI,
+  DEMO_FULL_PLAYER,
+  DEMO_SKIRMISH_AI,
+  DEMO_SKIRMISH_PLAYER,
+} from './presets.ts';
+import { APP_STYLES } from './styles.ts';
+import {
+  TERRAIN_META,
+  createDefaultObjectives,
+  generateBalancedTerrain,
+  getTableDimensions,
+} from './terrain.ts';
+import type {
+  GameScale,
+  TabletopState,
+  TabletopUnit,
+  TerrainKind,
+  Vec2,
+} from './types.ts';
+
+const STORAGE_KEY = 'opr_tabletop_2d_v1';
+
+let state: TabletopState = createInitialState('skirmish');
+let undoStack: string[] = [];
+let zoom = 1;
+let panX = 0;
+let panY = 0;
+let lastVp: ViewportTransform | null = null;
+const overlay: CanvasOverlayState = {
+  measureStart: null,
+  measureEnd: null,
+  aiPath: [],
+  hoverWorld: null,
+};
+
+// Drag interaction state
+let dragKind: 'none' | 'unit' | 'model' | 'terrain' | 'objective' | 'measure' | 'pan' = 'none';
+let dragLastWorld: Vec2 | null = null;
+let dragLastScreen: Vec2 | null = null;
+let dragObjId: number | null = null;
+let dragMoved = false;
+
+function createInitialState(scale: GameScale): TabletopState {
+  const { width, height } = getTableDimensions(scale);
+  return {
+    phase: 'setup',
+    scale,
+    tableWidth: width,
+    tableHeight: height,
+    round: 1,
+    maxRounds: 4,
+    turnSide: 'player',
+    rollMode: 'auto',
+    dragMode: 'unit',
+    playerRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_PLAYER : DEMO_FULL_PLAYER,
+    aiRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_AI : DEMO_FULL_AI,
+    terrains: generateBalancedTerrain(scale),
+    objectives: createDefaultObjectives(scale),
+    units: [],
+    selectedUnitId: null,
+    selectedModelId: null,
+    targetUnitId: null,
+    selectedWeaponId: null,
+    selectedTerrainId: null,
+    showRanges: true,
+    showLos: true,
+    measureMode: false,
+    log: [],
+  };
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pushUndo(): void {
+  undoStack.push(JSON.stringify(state));
+  if (undoStack.length > 25) undoStack.shift();
+}
+
+function saveState(): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadState(): void {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TabletopState;
+      if (parsed && parsed.phase && Array.isArray(parsed.terrains)) {
+        state = parsed;
+      }
+    }
+  } catch {
+    // ignore corrupted save
+  }
+}
+
+function addLog(side: 'player' | 'ai' | 'system', summary: string, details?: string): void {
+  state.log.unshift({
+    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    round: state.round,
+    side,
+    summary,
+    details,
+  });
+  if (state.log.length > 60) state.log.pop();
+}
+
+function buildUnitsFromRosters(): void {
+  const detected =
+    detectScaleFromRoster(state.playerRosterRaw) ?? detectScaleFromRoster(state.aiRosterRaw);
+  if (detected && detected !== state.scale) {
+    state.scale = detected;
+    const dim = getTableDimensions(detected);
+    state.tableWidth = dim.width;
+    state.tableHeight = dim.height;
+    state.terrains = generateBalancedTerrain(detected);
+    state.objectives = createDefaultObjectives(detected);
+  }
+
+  const playerUnits = parseRosterToUnits(
+    state.playerRosterRaw,
+    'player',
+    state.scale,
+    state.tableWidth,
+    state.tableHeight,
+  );
+  const aiUnits = parseRosterToUnits(
+    state.aiRosterRaw,
+    'ai',
+    state.scale,
+    state.tableWidth,
+    state.tableHeight,
+  );
+  state.units = [...playerUnits, ...aiUnits];
+  state.round = 1;
+  state.turnSide = 'player';
+  state.selectedUnitId = playerUnits[0]?.id ?? null;
+  state.selectedModelId = null;
+  state.targetUnitId = null;
+  state.selectedWeaponId = playerUnits[0]?.weapons[0]?.id ?? null;
+  state.log = [];
+  overlay.aiPath = [];
+  addLog(
+    'system',
+    `Załadowano bitwę (${state.scale === 'skirmish' ? 'Skirmish 48"×48"' : 'Pełna Skala 72"×48"'}): Gracz ${playerUnits.length} unitów vs AI ${aiUnits.length} unitów.`,
+  );
+}
+
+function renderSetupView(): string {
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <h1>⚔️ OPR Tabletop 2D (Co-Op vs AI)</h1>
+        <span class="pill">Widok z góry • LOS • Osłony • Auto/Ręczne kości</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
+        <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
+      </div>
+    </header>
+    <div class="setup-container">
+      <div class="card">
+        <h2>1. Wybierz skalę stołu i wklej rozpiski z ArmyForge</h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <button class="btn ${state.scale === 'skirmish' ? 'btn-active' : ''}" data-action="set-scale" data-scale="skirmish">
+            Skirmish — GFF / AoFS (48"×48")
+          </button>
+          <button class="btn ${state.scale === 'full' ? 'btn-active' : ''}" data-action="set-scale" data-scale="full">
+            Pełna Skala — GF / AoF (72"×48")
+          </button>
+          <span class="muted">Skala jest też wykrywana automatycznie z nagłówka [GFF]/[AOFS]/[GF]/[AOF].</span>
+        </div>
+
+        <div class="setup-grid">
+          <div>
+            <div class="row-between" style="margin-bottom:6px;">
+              <strong style="color:#93c5fd;">🔵 Rozpiska Gracza (ArmyForge Text)</strong>
+            </div>
+            <textarea class="roster-input" id="player-roster-input">${escapeHtml(state.playerRosterRaw)}</textarea>
+          </div>
+          <div>
+            <div class="row-between" style="margin-bottom:6px;">
+              <strong style="color:#fca5a5;">🔴 Rozpiska AI (ArmyForge Text)</strong>
+            </div>
+            <textarea class="roster-input" id="ai-roster-input">${escapeHtml(state.aiRosterRaw)}</textarea>
+          </div>
+        </div>
+
+        <div class="row-between">
+          <span class="muted">Wskazówka: w edytorze stołu możesz przesuwać/obracać 4 typy terenów (Blocking, Cover, Difficult, Dangerous) oraz ustawić początkowe pozycje modeli.</span>
+          <div class="row">
+            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu i Terenów</button>
+            <button class="btn btn-primary" data-action="go-play">▶️ Rozpocznij Bitwę</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTerrainSidebar(): string {
+  const selected = state.terrains.find((t) => t.id === state.selectedTerrainId);
+  return `
+    <div class="card">
+      <h2>🗺️ Edytor Stołu (${state.tableWidth}"×${state.tableHeight}")</h2>
+      <p class="muted" style="margin-top:0;">Przeciągaj tereny, znaczniki celów lub modele bezpośrednio na mapie. Kółko myszy = zoom.</p>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-primary" data-action="regen-terrain">🎲 Losuj nowy stół</button>
+        <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="blocking">+ 🧱 Blocking</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="cover">+ 🛡️ Cover</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="difficult">+ 🌲 Difficult</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="dangerous">+ ☢️ Dangerous</button>
+      </div>
+    </div>
+
+    ${
+      selected
+        ? `
+      <div class="card">
+        <h3>Wybrany teren: ${escapeHtml(selected.name)}</h3>
+        <div class="muted" style="margin-bottom:8px;">${escapeHtml(TERRAIN_META[selected.kind].shortDesc)}</div>
+        <div class="row" style="margin-bottom:6px;">
+          <button class="btn btn-sm" data-action="rotate-terrain" data-delta="-15">↺ -15°</button>
+          <button class="btn btn-sm" data-action="rotate-terrain" data-delta="15">↻ +15°</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="1" data-dh="0">Szer. +1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="-1" data-dh="0">Szer. -1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="0" data-dh="1">Wys. +1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="0" data-dh="-1">Wys. -1"</button>
+        </div>
+        <button class="btn btn-danger btn-sm" data-action="delete-terrain">Usuń teren</button>
+      </div>
+    `
+        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby go obrócić, zmienić rozmiar lub usunąć.</span></div>`
+    }
+
+    <div class="card">
+      <h3>Legenda terenów OPR</h3>
+      <div class="legend-grid">
+        <div>🧱 <strong>Blocking:</strong> blokuje LOS i ruch</div>
+        <div>🛡️ <strong>Cover:</strong> +1 Defense w ostrzale</div>
+        <div>🌲 <strong>Difficult:</strong> ruch maks. 6"</div>
+        <div>☢️ <strong>Dangerous:</strong> test na 1 przy wejściu</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <button class="btn" data-action="go-setup">← Rozpiski</button>
+        <button class="btn btn-success" data-action="start-battle-from-terrain">⚔️ Start Bitwy</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSelectedUnitCard(unit: TabletopUnit): string {
+  const alive = unit.models.filter((m) => m.alive).length;
+  const moved = getUnitMaxMovedDistance(unit);
+  const coherency = checkUnitCoherency(unit);
+  const target = state.units.find((u) => u.id === state.targetUnitId && u.id !== unit.id);
+  const selectedWeapon =
+    unit.weapons.find((w) => w.id === state.selectedWeaponId) ?? unit.weapons[0] ?? null;
+
+  const weaponOptions = unit.weapons
+    .map(
+      (w) =>
+        `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}</option>`,
+    )
+    .join('');
+
+  let combatHtml = `<div class="muted" style="margin-top:6px;">Kliknij wrogą jednostkę na mapie (lub na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+  if (target && selectedWeapon && target.activity !== 'destroyed') {
+    const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
+    const los = evaluateUnitLOS(
+      unit,
+      target,
+      state.terrains,
+      selectedWeapon.range > 0 ? selectedWeapon.range : undefined,
+    );
+    const losLabel =
+      selectedWeapon.range === 0
+        ? `Walka wręcz (${los.minDistance.toFixed(1)}")`
+        : los.status === 'clear'
+          ? `🟢 CLEAR (${los.minDistance.toFixed(1)}", ${los.shootersWithLos}/${los.totalAliveShooters} modeli)`
+          : los.status === 'cover'
+            ? `🟡 COVER +1 Def (${los.minDistance.toFixed(1)}", ${los.shootersWithLos}/${los.totalAliveShooters} modeli)`
+            : `🔴 BLOCKED / poza zasięgiem (${los.minDistance.toFixed(1)}")`;
+
+    const notesHtml =
+      plan.notes.length > 0
+        ? `<div class="muted">Modyfikatory: ${escapeHtml(plan.notes.join(' • '))}</div>`
+        : '';
+
+    const rollControls =
+      state.rollMode === 'auto'
+        ? `<button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
+             🎲 Rzuć automatycznie (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+           </button>`
+        : `
+          <div class="small" style="color:#fde68a;">
+            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu na <strong>${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
+          </div>
+          <div class="manual-grid">
+            <label>Trafienia (Hits)
+              <input type="number" id="manual-hits" min="0" max="200" value="${Math.round(plan.totalAttacks * ((7 - plan.hitTarget) / 6))}" />
+            </label>
+            <label>Nieudane obrony (Wounds)
+              <input type="number" id="manual-wounds" min="0" max="200" value="0" />
+            </label>
+            ${
+              plan.targetRegeneration
+                ? `<label>Obronione przez Regen (5+)
+                     <input type="number" id="manual-regen" min="0" max="200" value="0" />
+                   </label>`
+                : ''
+            }
+          </div>
+          <button class="btn btn-success" data-action="execute-manual-attack">
+            ✅ Zastosuj wynik z fizycznych kości
+          </button>
+        `;
+
+    combatHtml = `
+      <div class="attack-box">
+        <div class="row-between">
+          <strong>Cel: ${escapeHtml(target.name)}</strong>
+          <span class="small">${losLabel}</span>
+        </div>
+        <div class="small">
+          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
+        </div>
+        ${notesHtml}
+        ${rollControls}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <h2>
+        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)}</span>
+        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${alive}/${unit.models.length}</span>
+      </h2>
+      ${unit.rawRules ? `<div class="muted" style="margin-bottom:6px;">${escapeHtml(unit.rawRules)}</div>` : ''}
+      <div class="row-between small" style="margin-bottom:6px;">
+        <span>Przebyty ruch: <strong>${moved.toFixed(1)}"</strong></span>
+        ${
+          !coherency.coherent
+            ? `<span style="color:#f87171;font-weight:700;">⚠️ Złamana kohezja (&gt;1")!</span>`
+            : `<span style="color:#4ade80;">✓ Kohezja OK</span>`
+        }
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-sm ${unit.morale === 'shaken' ? 'btn-danger' : ''}" data-action="toggle-morale" data-unit-id="${escapeHtml(unit.id)}">
+          Morale: ${unit.morale === 'shaken' ? 'SHAKEN' : 'Normal'}
+        </button>
+        <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
+        <button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">
+          ✓ Zakończ aktywację
+        </button>
+      </div>
+      ${
+        unit.weapons.length > 0
+          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń do ataku / zasięgu:</label>
+             <select id="weapon-select">${weaponOptions}</select>`
+          : ''
+      }
+      ${combatHtml}
+    </div>
+  `;
+}
+
+function renderPlaySidebar(): string {
+  const selected = state.units.find((u) => u.id === state.selectedUnitId);
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
+  const roundDone = canEndRound(state);
+
+  const renderList = (side: 'player' | 'ai') =>
+    state.units
+      .filter((u) => u.side === side)
+      .map((u) => {
+        const alive = u.models.filter((m) => m.alive).length;
+        const cls = [
+          'unit-list-item',
+          u.id === state.selectedUnitId ? 'is-selected' : '',
+          u.id === state.targetUnitId ? 'is-target' : '',
+          u.activity === 'activated' ? 'is-done' : '',
+          u.activity === 'destroyed' ? 'is-dead' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `
+          <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
+            <div>
+              <strong>${escapeHtml(u.name)}</strong>
+              <span class="muted"> [${alive}/${u.models.length}]</span>
+              ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
+            </div>
+            <button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>
+          </div>
+        `;
+      })
+      .join('');
+
+  const logHtml =
+    state.log.length === 0
+      ? '<div class="muted">Brak wpisów.</div>'
+      : state.log
+          .slice(0, 25)
+          .map(
+            (e) => `
+          <div class="log-entry ${e.side}">
+            <div><strong>[R${e.round}]</strong> ${escapeHtml(e.summary)}</div>
+            ${e.details ? `<div class="muted">${escapeHtml(e.details)}</div>` : ''}
+          </div>
+        `,
+          )
+          .join('');
+
+  return `
+    <div class="card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
+        <span class="pill pill-player">🔵 Znaczniki: ${playerObj}</span>
+        <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 ? 'disabled' : ''}>
+          🤖 Wykonaj Ruch AI (${readyAi})
+        </button>
+        <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round">
+          ⏭️ Zakończ Rundę
+        </button>
+      </div>
+    </div>
+
+    ${
+      selected
+        ? renderSelectedUnitCard(selected)
+        : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
+    }
+
+    <div class="card">
+      <h3>🔵 Jednostki Gracza</h3>
+      ${renderList('player')}
+      <h3 style="margin-top:10px;">🔴 Jednostki AI</h3>
+      ${renderList('ai')}
+    </div>
+
+    <div class="card">
+      <h3>📜 Dziennik Bitwy</h3>
+      <div class="log-list">${logHtml}</div>
+    </div>
+  `;
+}
+
+function renderTabletopShell(): string {
+  const isTerrain = state.phase === 'terrain';
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <h1>⚔️ OPR Tabletop 2D</h1>
+        <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
+          🧲 Ruch: Cały oddział
+        </button>
+        <button class="btn btn-sm ${state.dragMode === 'model' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="model" title="Przesuwanie pojedynczych podstawek (albo przytrzymaj Shift)">
+          👤 Pojedynczy model
+        </button>
+        <button class="btn btn-sm ${state.rollMode === 'auto' ? 'btn-active' : ''}" data-action="set-roll-mode" data-mode="auto">
+          🎲 Rzuty: Auto
+        </button>
+        <button class="btn btn-sm ${state.rollMode === 'manual' ? 'btn-active' : ''}" data-action="set-roll-mode" data-mode="manual">
+          ✋ Ręczne kości
+        </button>
+        <button class="btn btn-sm ${state.measureMode ? 'btn-active' : ''}" data-action="toggle-measure">
+          📏 Miarka & LOS
+        </button>
+        <button class="btn btn-sm ${state.showRanges ? 'btn-active' : ''}" data-action="toggle-ranges">
+          ⭕ Zasięgi
+        </button>
+        <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
+        <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
+        <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
+          ${isTerrain ? '⚔️ Gra' : '🗺️ Teren'}
+        </button>
+        <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
+      </div>
+    </header>
+    <div class="workspace">
+      <div class="canvas-pane">
+        <canvas id="tabletop-canvas" class="${state.measureMode ? 'is-measuring' : ''}"></canvas>
+        <div class="canvas-hud">
+          <span>LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom</span>
+        </div>
+      </div>
+      <aside class="sidebar">
+        ${isTerrain ? renderTerrainSidebar() : renderPlaySidebar()}
+      </aside>
+    </div>
+  `;
+}
+
+function redrawCanvas(): void {
+  const canvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetW = Math.max(300, Math.floor(rect.width * dpr));
+  const targetH = Math.max(240, Math.floor(rect.height * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  lastVp = computeViewport(
+    canvas.width,
+    canvas.height,
+    state.tableWidth,
+    state.tableHeight,
+    zoom,
+    panX * dpr,
+    panY * dpr,
+  );
+  renderTabletopCanvas(canvas, state, lastVp, overlay);
+}
+
+function getCanvasPoint(canvas: HTMLCanvasElement, e: MouseEvent): { sx: number; sy: number; world: Vec2 } {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = canvas.width / Math.max(1, rect.width);
+  const sx = (e.clientX - rect.left) * dpr;
+  const sy = (e.clientY - rect.top) * dpr;
+  const vp =
+    lastVp ??
+    computeViewport(canvas.width, canvas.height, state.tableWidth, state.tableHeight, zoom, panX * dpr, panY * dpr);
+  return { sx, sy, world: screenToWorld(sx, sy, vp) };
+}
+
+function hitTestModel(world: Vec2): { unit: TabletopUnit; modelId: string } | null {
+  for (let i = state.units.length - 1; i >= 0; i--) {
+    const unit = state.units[i];
+    if (unit.activity === 'destroyed') continue;
+    for (const m of unit.models) {
+      if (!m.alive) continue;
+      if (distPoints(world, m) <= Math.max(m.radius, 0.75)) {
+        return { unit, modelId: m.id };
+      }
+    }
+  }
+  return null;
+}
+
+function attachCanvasEvents(): void {
+  const canvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
+  if (!canvas) return;
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    zoom = Math.max(0.6, Math.min(3.5, zoom * factor));
+    redrawCanvas();
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    const { sx, sy, world } = getCanvasPoint(canvas, e);
+    dragMoved = false;
+    dragLastWorld = world;
+    dragLastScreen = { x: sx, y: sy };
+
+    // Right or middle mouse button -> pan camera
+    if (e.button === 1 || e.button === 2) {
+      dragKind = 'pan';
+      return;
+    }
+
+    if (state.measureMode) {
+      dragKind = 'measure';
+      overlay.measureStart = world;
+      overlay.measureEnd = world;
+      redrawCanvas();
+      return;
+    }
+
+    // Check models first
+    const hitModel = hitTestModel(world);
+    if (hitModel) {
+      const prevSelected = state.units.find((u) => u.id === state.selectedUnitId);
+      // In play phase: clicking enemy while player unit is selected sets target!
+      if (
+        state.phase === 'play' &&
+        prevSelected &&
+        prevSelected.side !== hitModel.unit.side &&
+        !e.altKey
+      ) {
+        state.targetUnitId = hitModel.unit.id;
+        saveState();
+        renderApp();
+        return;
+      }
+
+      pushUndo();
+      if (state.selectedUnitId !== hitModel.unit.id) {
+        state.selectedUnitId = hitModel.unit.id;
+        state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
+        if (hitModel.unit.activity === 'ready') {
+          hitModel.unit.activity = 'active';
+          snapshotUnitStartPositions(hitModel.unit);
+        }
+      }
+      state.selectedModelId = hitModel.modelId;
+      state.selectedTerrainId = null;
+      dragKind = state.dragMode === 'model' || e.shiftKey ? 'model' : 'unit';
+      redrawCanvas();
+      return;
+    }
+
+    // Check objectives in terrain editor
+    if (state.phase === 'terrain') {
+      const hitObj = state.objectives.find((o) => distPoints(world, o) <= 1.2);
+      if (hitObj) {
+        pushUndo();
+        dragKind = 'objective';
+        dragObjId = hitObj.id;
+        return;
+      }
+
+      const hitTerrain = [...state.terrains].reverse().find((t) => pointInTerrain(world, t));
+      if (hitTerrain) {
+        pushUndo();
+        state.selectedTerrainId = hitTerrain.id;
+        dragKind = 'terrain';
+        renderApp();
+        return;
+      }
+    }
+
+    // Empty space -> pan
+    dragKind = 'pan';
+  });
+}
+
+function attachGlobalDragListeners(): void {
+  window.addEventListener('mousemove', (e) => {
+    if (dragKind === 'none') return;
+    const activeCanvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
+    if (!activeCanvas) return;
+    const { sx, sy, world } = getCanvasPoint(activeCanvas, e);
+
+    if (dragKind === 'pan' && dragLastScreen) {
+      const rect = activeCanvas.getBoundingClientRect();
+      const dpr = activeCanvas.width / Math.max(1, rect.width);
+      panX += (sx - dragLastScreen.x) / dpr;
+      panY += (sy - dragLastScreen.y) / dpr;
+      dragLastScreen = { x: sx, y: sy };
+      redrawCanvas();
+      return;
+    }
+
+    if (dragKind === 'measure') {
+      overlay.measureEnd = world;
+      redrawCanvas();
+      return;
+    }
+
+    if (!dragLastWorld) return;
+    const dx = world.x - dragLastWorld.x;
+    const dy = world.y - dragLastWorld.y;
+    if (Math.hypot(dx, dy) < 0.01) return;
+    dragMoved = true;
+
+    if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
+      const unit = state.units.find((u) => u.id === state.selectedUnitId);
+      if (unit) {
+        moveUnitOrModel(
+          unit,
+          dragKind === 'model' ? state.selectedModelId : null,
+          dx,
+          dy,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+        );
+      }
+    } else if (dragKind === 'terrain' && state.selectedTerrainId) {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (t) {
+        t.x = Math.max(1, Math.min(state.tableWidth - 1, t.x + dx));
+        t.y = Math.max(1, Math.min(state.tableHeight - 1, t.y + dy));
+      }
+    } else if (dragKind === 'objective' && dragObjId !== null) {
+      const o = state.objectives.find((x) => x.id === dragObjId);
+      if (o) {
+        o.x = Math.max(2, Math.min(state.tableWidth - 2, o.x + dx));
+        o.y = Math.max(2, Math.min(state.tableHeight - 2, o.y + dy));
+      }
+    }
+
+    dragLastWorld = world;
+    redrawCanvas();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (dragKind === 'none') return;
+    const ended = dragKind;
+    dragKind = 'none';
+    dragLastWorld = null;
+    dragLastScreen = null;
+    dragObjId = null;
+
+    if (ended === 'unit' || ended === 'model' || ended === 'terrain' || ended === 'objective') {
+      if (!dragMoved && undoStack.length > 0) {
+        undoStack.pop();
+      }
+      saveState();
+      renderApp();
+    }
+  });
+}
+
+function syncSetupTextareas(): void {
+  const pEl = document.getElementById('player-roster-input') as HTMLTextAreaElement | null;
+  const aEl = document.getElementById('ai-roster-input') as HTMLTextAreaElement | null;
+  if (pEl) state.playerRosterRaw = pEl.value;
+  if (aEl) state.aiRosterRaw = aEl.value;
+}
+
+function handleAction(action: string, el: HTMLElement): void {
+  switch (action) {
+    case 'load-demo-skirmish': {
+      state = createInitialState('skirmish');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'load-demo-full': {
+      state = createInitialState('full');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-scale': {
+      syncSetupTextareas();
+      const sc = (el.dataset.scale as GameScale) || 'skirmish';
+      state.scale = sc;
+      const dim = getTableDimensions(sc);
+      state.tableWidth = dim.width;
+      state.tableHeight = dim.height;
+      state.terrains = generateBalancedTerrain(sc);
+      state.objectives = createDefaultObjectives(sc);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-setup': {
+      state.phase = 'setup';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-terrain': {
+      syncSetupTextareas();
+      if (state.units.length === 0) buildUnitsFromRosters();
+      state.phase = 'terrain';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-play': {
+      syncSetupTextareas();
+      buildUnitsFromRosters();
+      state.phase = 'play';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'start-battle-from-terrain': {
+      state.phase = 'play';
+      state.selectedTerrainId = null;
+      for (const u of state.units) snapshotUnitStartPositions(u);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'regen-terrain': {
+      pushUndo();
+      state.terrains = generateBalancedTerrain(state.scale);
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'clear-terrain': {
+      pushUndo();
+      state.terrains = [];
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'add-terrain': {
+      pushUndo();
+      const kind = (el.dataset.kind as TerrainKind) || 'blocking';
+      const id = `ter-${Date.now()}`;
+      state.terrains.push({
+        id,
+        name: TERRAIN_META[kind].label.split('/')[0].trim(),
+        kind,
+        x: state.tableWidth / 2,
+        y: state.tableHeight / 2,
+        w: kind === 'cover' ? 6 : 5,
+        h: kind === 'cover' ? 2 : 4,
+        angle: 0,
+      });
+      state.selectedTerrainId = id;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'rotate-terrain': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.angle = (t.angle + Number(el.dataset.delta || 15)) % 360;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'resize-terrain': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.w = Math.max(1.5, Math.min(18, t.w + Number(el.dataset.dw || 0)));
+      t.h = Math.max(1.5, Math.min(18, t.h + Number(el.dataset.dh || 0)));
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'delete-terrain': {
+      if (!state.selectedTerrainId) return;
+      pushUndo();
+      state.terrains = state.terrains.filter((x) => x.id !== state.selectedTerrainId);
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-drag-mode': {
+      state.dragMode = (el.dataset.mode as 'unit' | 'model') || 'unit';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-roll-mode': {
+      state.rollMode = (el.dataset.mode as 'auto' | 'manual') || 'auto';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-measure': {
+      state.measureMode = !state.measureMode;
+      if (!state.measureMode) {
+        overlay.measureStart = null;
+        overlay.measureEnd = null;
+      }
+      renderApp();
+      return;
+    }
+    case 'toggle-ranges': {
+      state.showRanges = !state.showRanges;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'reset-view': {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      redrawCanvas();
+      return;
+    }
+    case 'undo': {
+      const prev = undoStack.pop();
+      if (prev) {
+        state = JSON.parse(prev) as TabletopState;
+        saveState();
+        renderApp();
+      }
+      return;
+    }
+    case 'pick-unit': {
+      const id = el.dataset.unitId;
+      const u = state.units.find((x) => x.id === id);
+      if (!u || u.activity === 'destroyed') return;
+      state.selectedUnitId = u.id;
+      state.selectedWeaponId = u.weapons[0]?.id ?? null;
+      if (u.activity === 'ready') {
+        u.activity = 'active';
+        snapshotUnitStartPositions(u);
+      }
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-target': {
+      const id = el.dataset.unitId;
+      if (id && id !== state.selectedUnitId) {
+        state.targetUnitId = id;
+        saveState();
+        renderApp();
+      }
+      return;
+    }
+    case 'toggle-morale': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      u.morale = u.morale === 'shaken' ? 'normal' : 'shaken';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'roll-morale': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      const roll = rollD6(1)[0];
+      const passed = roll >= u.quality;
+      if (!passed) u.morale = 'shaken';
+      addLog(
+        u.side,
+        `Test Morale dla ${u.name}: wyrzucono ${roll} (Q${u.quality}+) → ${passed ? 'ZDANY' : 'OBLANY (Shaken)'}.`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'finish-unit-activation': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      u.activity = 'activated';
+      addLog(u.side, `${u.name} kończy aktywację.`);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'execute-auto-attack': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const weapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !weapon) return;
+      pushUndo();
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, target);
+      attacker.hasAttacked = true;
+      const rollsText = [
+        res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
+        res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
+        res.regenRolls && res.regenRolls.length ? `Regen: [${res.regenRolls.join(', ')}]` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      addLog(
+        attacker.side,
+        `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+        rollsText,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'execute-manual-attack': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const weapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !weapon) return;
+      const hitsEl = document.getElementById('manual-hits') as HTMLInputElement | null;
+      const woundsEl = document.getElementById('manual-wounds') as HTMLInputElement | null;
+      const regenEl = document.getElementById('manual-regen') as HTMLInputElement | null;
+      const hits = Number(hitsEl?.value || 0);
+      const wounds = Number(woundsEl?.value || 0);
+      const regen = Number(regenEl?.value || 0);
+      pushUndo();
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const res = resolveManualAttack(plan, target, hits, wounds, regen);
+      attacker.hasAttacked = true;
+      if (attacker.side === 'ai') attacker.activity = 'activated';
+      addLog(
+        attacker.side,
+        `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'run-ai': {
+      pushUndo();
+      const result = runAiActivation(state);
+      if (result) {
+        overlay.aiPath = result.movedPath;
+        const details = result.autoResolution?.hitRolls
+          ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
+          : undefined;
+        addLog('ai', result.summary, details);
+      }
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'end-round': {
+      pushUndo();
+      const msg = advanceToNextRound(state);
+      overlay.aiPath = [];
+      addLog('system', msg);
+      saveState();
+      renderApp();
+      return;
+    }
+  }
+}
+
+function renderApp(): void {
+  const root = document.getElementById('app');
+  if (!root) return;
+  root.innerHTML = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+
+  const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;
+  if (weaponSelect) {
+    weaponSelect.addEventListener('change', () => {
+      state.selectedWeaponId = weaponSelect.value;
+      saveState();
+      renderApp();
+    });
+  }
+
+  if (state.phase !== 'setup') {
+    attachCanvasEvents();
+    requestAnimationFrame(() => redrawCanvas());
+  }
+}
+
+function bootstrap(): void {
+  const styleTag = document.createElement('style');
+  styleTag.textContent = APP_STYLES;
+  document.head.appendChild(styleTag);
+
+  loadState();
+  attachGlobalDragListeners();
+
+  document.addEventListener('click', (e) => {
+    const target = (e.target as HTMLElement | null)?.closest('[data-action]') as HTMLElement | null;
+    if (!target) return;
+    e.stopPropagation();
+    const action = target.dataset.action;
+    if (action) handleAction(action, target);
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.phase !== 'setup') redrawCanvas();
+  });
+
+  renderApp();
+}
+
+bootstrap();

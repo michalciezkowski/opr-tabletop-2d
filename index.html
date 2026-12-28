@@ -1,0 +1,3806 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OPR Tabletop 2D — Co-Op vs AI</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+(() => {
+'use strict';
+
+// === src/types.ts ===
+
+
+// === src/geometry.ts ===
+const EPS = 1e-6;
+
+function degToRad(deg        )         {
+  return (deg * Math.PI) / 180;
+}
+
+function distPoints(a      , b      )         {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+/**
+ * Edge-to-edge distance between two circular bases in inches (clamped to >= 0).
+ */
+function distBaseToBase(a                                        , b                                        )         {
+  return Math.max(0, Math.hypot(b.x - a.x, b.y - a.y) - a.radius - b.radius);
+}
+
+/**
+ * Transforms a world-space point into the terrain rectangle's local space
+ * (centered at 0,0, axis-aligned with half-extents w/2, h/2).
+ */
+function worldToTerrainLocal(pt      , terrain              )       {
+  const dx = pt.x - terrain.x;
+  const dy = pt.y - terrain.y;
+  const rad = -degToRad(terrain.angle);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: dx * cos - dy * sin,
+    y: dx * sin + dy * cos,
+  };
+}
+
+function terrainLocalToWorld(local      , terrain              )       {
+  const rad = degToRad(terrain.angle);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: terrain.x + local.x * cos - local.y * sin,
+    y: terrain.y + local.x * sin + local.y * cos,
+  };
+}
+
+function pointInTerrain(pt      , terrain              )          {
+  const local = worldToTerrainLocal(pt, terrain);
+  return Math.abs(local.x) <= terrain.w / 2 + EPS && Math.abs(local.y) <= terrain.h / 2 + EPS;
+}
+
+function circleIntersectsTerrain(
+  center      ,
+  radius        ,
+  terrain              ,
+)          {
+  const local = worldToTerrainLocal(center, terrain);
+  const hw = terrain.w / 2;
+  const hh = terrain.h / 2;
+  const clampedX = Math.max(-hw, Math.min(hw, local.x));
+  const clampedY = Math.max(-hh, Math.min(hh, local.y));
+  const dx = local.x - clampedX;
+  const dy = local.y - clampedY;
+  return dx * dx + dy * dy < radius * radius - EPS;
+}
+
+/**
+ * Slab-method line segment vs rotated rectangle intersection test.
+ */
+function segmentIntersectsTerrain(
+  a      ,
+  b      ,
+  terrain              ,
+)          {
+  const la = worldToTerrainLocal(a, terrain);
+  const lb = worldToTerrainLocal(b, terrain);
+  const dx = lb.x - la.x;
+  const dy = lb.y - la.y;
+  const hw = terrain.w / 2;
+  const hh = terrain.h / 2;
+
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < EPS) {
+    if (la.x < -hw || la.x > hw) return false;
+  } else {
+    let t1 = (-hw - la.x) / dx;
+    let t2 = (hw - la.x) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dy) < EPS) {
+    if (la.y < -hh || la.y > hh) return false;
+  } else {
+    let t1 = (-hh - la.y) / dy;
+    let t2 = (hh - la.y) / dy;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMax >= tMin;
+}
+
+/**
+ * Evaluates LOS from one model to another against all terrain pieces.
+ * - Any 'blocking' terrain intersected -> 'blocked'
+ * - Otherwise, if target is inside 'cover' or 'difficult' (forest/ruins) or ray crosses 'cover' -> 'cover'
+ * - Otherwise -> 'clear'
+ */
+function evaluateModelLOS(
+  shooter                                               ,
+  target                                               ,
+  terrains                ,
+)         {
+  const from       = { x: shooter.x, y: shooter.y };
+  const to       = { x: target.x, y: target.y };
+  const distance = distBaseToBase(shooter, target);
+
+  // Check center-to-center plus slight tangent offsets so edge-peeking works naturally
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const perpX = -Math.sin(angle);
+  const perpY = Math.cos(angle);
+  const samplePairs                      = [
+    [from, to],
+    [
+      { x: from.x + perpX * shooter.radius * 0.65, y: from.y + perpY * shooter.radius * 0.65 },
+      { x: to.x + perpX * target.radius * 0.65, y: to.y + perpY * target.radius * 0.65 },
+    ],
+    [
+      { x: from.x - perpX * shooter.radius * 0.65, y: from.y - perpY * shooter.radius * 0.65 },
+      { x: to.x - perpX * target.radius * 0.65, y: to.y - perpY * target.radius * 0.65 },
+    ],
+  ];
+
+  const blockingTerrains = terrains.filter((t) => t.kind === 'blocking');
+  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+
+  let bestStatus            = 'blocked';
+  let bestFrom = from;
+  let bestTo = to;
+
+  for (const [sFrom, sTo] of samplePairs) {
+    const isBlocked = blockingTerrains.some((t) => segmentIntersectsTerrain(sFrom, sTo, t));
+    if (isBlocked) {
+      continue;
+    }
+    const targetInCover = coverTerrains.some((t) =>
+      circleIntersectsTerrain(to, target.radius * 0.5, t),
+    );
+    const rayCrossesCover = coverTerrains.some((t) => {
+      // Shooting OUT of cover you stand in does not grant cover to the enemy
+      if (pointInTerrain(from, t) && !pointInTerrain(to, t)) {
+        return false;
+      }
+      return segmentIntersectsTerrain(sFrom, sTo, t);
+    });
+    const status            = targetInCover || rayCrossesCover ? 'cover' : 'clear';
+    if (status === 'clear') {
+      bestStatus = 'clear';
+      bestFrom = sFrom;
+      bestTo = sTo;
+      break;
+    }
+    if (bestStatus === 'blocked') {
+      bestStatus = 'cover';
+      bestFrom = sFrom;
+      bestTo = sTo;
+    }
+  }
+
+  return {
+    from: bestFrom,
+    to: bestTo,
+    status: bestStatus,
+    shooterModelId: shooter.id,
+    targetModelId: target.id,
+    distance,
+  };
+}
+
+/**
+ * Evaluates LOS from an entire attacking unit to a target unit.
+ * In OPR, if most target models are in/behind cover, the target unit gets Cover (+1 Def).
+ */
+function evaluateUnitLOS(
+  attacker              ,
+  target              ,
+  terrains                ,
+  weaponRange         ,
+)                {
+  const aliveShooters = attacker.models.filter((m) => m.alive);
+  const aliveTargets = target.models.filter((m) => m.alive);
+
+  if (aliveShooters.length === 0 || aliveTargets.length === 0) {
+    return {
+      status: 'blocked',
+      minDistance: Infinity,
+      shootersWithLos: 0,
+      totalAliveShooters: aliveShooters.length,
+      coverApplies: false,
+      rays: [],
+    };
+  }
+
+  let minDistance = Infinity;
+  let shootersWithLos = 0;
+  let clearShooters = 0;
+  let coverShooters = 0;
+  const rays           = [];
+
+  for (const shooter of aliveShooters) {
+    let bestRay                = null;
+    for (const tgt of aliveTargets) {
+      const ray = evaluateModelLOS(shooter, tgt, terrains);
+      if (ray.distance < minDistance) {
+        minDistance = ray.distance;
+      }
+      if (weaponRange !== undefined && weaponRange > 0 && ray.distance > weaponRange + 0.05) {
+        continue;
+      }
+      if (!bestRay) {
+        bestRay = ray;
+      } else {
+        const rank = (s           ) => (s === 'clear' ? 2 : s === 'cover' ? 1 : 0);
+        if (
+          rank(ray.status) > rank(bestRay.status) ||
+          (rank(ray.status) === rank(bestRay.status) && ray.distance < bestRay.distance)
+        ) {
+          bestRay = ray;
+        }
+      }
+    }
+
+    if (bestRay) {
+      rays.push(bestRay);
+      if (bestRay.status !== 'blocked') {
+        shootersWithLos++;
+        if (bestRay.status === 'clear') clearShooters++;
+        else coverShooters++;
+      }
+    }
+  }
+
+  if (shootersWithLos === 0) {
+    return {
+      status: 'blocked',
+      minDistance,
+      shootersWithLos: 0,
+      totalAliveShooters: aliveShooters.length,
+      coverApplies: false,
+      rays,
+    };
+  }
+
+  // Cover applies if most visible shots hit cover (or target unit is mostly inside cover)
+  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+  const targetsInCover = aliveTargets.filter((t) =>
+    coverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
+  ).length;
+  const coverApplies =
+    targetsInCover > aliveTargets.length / 2 || coverShooters >= clearShooters && coverShooters > 0;
+
+  return {
+    status: coverApplies ? 'cover' : 'clear',
+    minDistance,
+    shootersWithLos,
+    totalAliveShooters: aliveShooters.length,
+    coverApplies,
+    rays,
+  };
+}
+
+/**
+ * Checks OPR unit coherency:
+ * - Each model must be within 1" (base-to-base) of at least one other model in the unit
+ * - All models must be within 9" of every other model (for multi-model units)
+ */
+function checkUnitCoherency(unit              )   
+                    
+                           
+  {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length <= 1) {
+    return { coherent: true, brokenModelIds: [] };
+  }
+
+  const broken = new Set        ();
+  for (let i = 0; i < alive.length; i++) {
+    let minNeighbor = Infinity;
+    let maxSpan = 0;
+    for (let j = 0; j < alive.length; j++) {
+      if (i === j) continue;
+      const d = distBaseToBase(alive[i], alive[j]);
+      if (d < minNeighbor) minNeighbor = d;
+      if (d > maxSpan) maxSpan = d;
+    }
+    if (minNeighbor > 1.05 || maxSpan > 9.05) {
+      broken.add(alive[i].id);
+    }
+  }
+
+  return {
+    coherent: broken.size === 0,
+    brokenModelIds: [...broken],
+  };
+}
+
+/**
+ * Clamps a position inside table bounds and pushes it outside any 'blocking' terrain.
+ */
+function resolveBlockingCollision(
+  pt      ,
+  radius        ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  ignoreBlocking = false,
+)       {
+  let x = Math.max(radius, Math.min(tableW - radius, pt.x));
+  let y = Math.max(radius, Math.min(tableH - radius, pt.y));
+
+  if (ignoreBlocking) {
+    return { x, y };
+  }
+
+  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  for (let iter = 0; iter < 3; iter++) {
+    for (const terrain of blockers) {
+      if (!circleIntersectsTerrain({ x, y }, radius, terrain)) continue;
+      const local = worldToTerrainLocal({ x, y }, terrain);
+      const hw = terrain.w / 2;
+      const hh = terrain.h / 2;
+      const clampedX = Math.max(-hw, Math.min(hw, local.x));
+      const clampedY = Math.max(-hh, Math.min(hh, local.y));
+      let dx = local.x - clampedX;
+      let dy = local.y - clampedY;
+      const dist = Math.hypot(dx, dy);
+
+      let pushedLocal      ;
+      if (dist < EPS) {
+        // Center is inside rectangle: push out via nearest edge
+        const penX = hw - Math.abs(local.x);
+        const penY = hh - Math.abs(local.y);
+        if (penX < penY) {
+          pushedLocal = {
+            x: (local.x >= 0 ? hw : -hw) + (local.x >= 0 ? radius + 0.05 : -(radius + 0.05)),
+            y: local.y,
+          };
+        } else {
+          pushedLocal = {
+            x: local.x,
+            y: (local.y >= 0 ? hh : -hh) + (local.y >= 0 ? radius + 0.05 : -(radius + 0.05)),
+          };
+        }
+      } else {
+        const push = radius + 0.05 - dist;
+        pushedLocal = {
+          x: local.x + (dx / dist) * push,
+          y: local.y + (dy / dist) * push,
+        };
+      }
+      const world = terrainLocalToWorld(pushedLocal, terrain);
+      x = Math.max(radius, Math.min(tableW - radius, world.x));
+      y = Math.max(radius, Math.min(tableH - radius, world.y));
+    }
+  }
+
+  return { x, y };
+}
+
+/**
+ * Checks whether a movement segment crosses any terrain of a given kind.
+ */
+function movementCrossesTerrainKind(
+  from      ,
+  to      ,
+  radius        ,
+  terrains                ,
+  kind                      ,
+)          {
+  return terrains
+    .filter((t) => t.kind === kind)
+    .some(
+      (t) =>
+        segmentIntersectsTerrain(from, to, t) ||
+        circleIntersectsTerrain(to, radius * 0.6, t),
+    );
+}
+
+/**
+ * Lightweight A* pathfinder on a 2" grid (with 8-directional movement) so AI units
+ * cleanly navigate around 'blocking' terrain instead of getting stuck on walls.
+ */
+function findPathAvoidingBlocking(
+  from      ,
+  to      ,
+  maxDistance        ,
+  radius        ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  ignoreBlocking = false,
+)         {
+  if (maxDistance <= 0.05) return [from];
+
+  const blockers = ignoreBlocking ? [] : terrains.filter((t) => t.kind === 'blocking');
+
+  // Fast path: straight line has no blocking obstacle
+  const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
+  if (directClear) {
+    const d = distPoints(from, to);
+    if (d <= maxDistance) {
+      return [from, resolveBlockingCollision(to, radius, terrains, tableW, tableH, ignoreBlocking)];
+    }
+    const ratio = maxDistance / Math.max(d, EPS);
+    const step = {
+      x: from.x + (to.x - from.x) * ratio,
+      y: from.y + (to.y - from.y) * ratio,
+    };
+    return [from, resolveBlockingCollision(step, radius, terrains, tableW, tableH, ignoreBlocking)];
+  }
+
+  // Grid A* (cell size 2")
+  const cell = 2;
+  const cols = Math.ceil(tableW / cell);
+  const rows = Math.ceil(tableH / cell);
+  const toGrid = (p      ) => ({
+    gx: Math.max(0, Math.min(cols - 1, Math.floor(p.x / cell))),
+    gy: Math.max(0, Math.min(rows - 1, Math.floor(p.y / cell))),
+  });
+  const toWorld = (gx        , gy        )       => ({
+    x: Math.min(tableW - radius, Math.max(radius, (gx + 0.5) * cell)),
+    y: Math.min(tableH - radius, Math.max(radius, (gy + 0.5) * cell)),
+  });
+
+  const startG = toGrid(from);
+  const goalG = toGrid(to);
+  const key = (gx        , gy        ) => gy * cols + gx;
+
+  const blockedGrid = new Uint8Array(cols * rows);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      if (gx === startG.gx && gy === startG.gy) continue;
+      if (gx === goalG.gx && gy === goalG.gy) continue;
+      const wp = toWorld(gx, gy);
+      if (blockers.some((t) => circleIntersectsTerrain(wp, radius + 0.25, t))) {
+        blockedGrid[key(gx, gy)] = 1;
+      }
+    }
+  }
+
+  const gScore = new Float32Array(cols * rows).fill(Infinity);
+  const fScore = new Float32Array(cols * rows).fill(Infinity);
+  const cameFrom = new Int32Array(cols * rows).fill(-1);
+  const closed = new Uint8Array(cols * rows);
+
+  const startK = key(startG.gx, startG.gy);
+  const goalK = key(goalG.gx, goalG.gy);
+  gScore[startK] = 0;
+  fScore[startK] = Math.hypot(goalG.gx - startG.gx, goalG.gy - startG.gy);
+
+  const open           = [startK];
+  const dirs = [
+    [1, 0, 1],
+    [-1, 0, 1],
+    [0, 1, 1],
+    [0, -1, 1],
+    [1, 1, Math.SQRT2],
+    [1, -1, Math.SQRT2],
+    [-1, 1, Math.SQRT2],
+    [-1, -1, Math.SQRT2],
+  ];
+
+  let bestNode = startK;
+  let bestDistToGoal = fScore[startK];
+
+  while (open.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (fScore[open[i]] < fScore[open[bestIdx]]) bestIdx = i;
+    }
+    const current = open.splice(bestIdx, 1)[0];
+    if (current === goalK) {
+      bestNode = current;
+      break;
+    }
+    if (closed[current]) continue;
+    closed[current] = 1;
+
+    const cx = current % cols;
+    const cy = Math.floor(current / cols);
+    const hNow = Math.hypot(goalG.gx - cx, goalG.gy - cy);
+    if (hNow < bestDistToGoal) {
+      bestDistToGoal = hNow;
+      bestNode = current;
+    }
+
+    for (const [dx, dy, cost] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      const nk = key(nx, ny);
+      if (closed[nk] || blockedGrid[nk]) continue;
+      const tentative = gScore[current] + cost;
+      if (tentative < gScore[nk]) {
+        cameFrom[nk] = current;
+        gScore[nk] = tentative;
+        fScore[nk] = tentative + Math.hypot(goalG.gx - nx, goalG.gy - ny);
+        open.push(nk);
+      }
+    }
+  }
+
+  // Reconstruct path
+  const rawWaypoints         = [];
+  let cur = bestNode;
+  while (cur !== -1 && cur !== startK) {
+    const cx = cur % cols;
+    const cy = Math.floor(cur / cols);
+    rawWaypoints.push(toWorld(cx, cy));
+    cur = cameFrom[cur];
+  }
+  rawWaypoints.reverse();
+  if (bestNode === goalK && rawWaypoints.length > 0) {
+    rawWaypoints[rawWaypoints.length - 1] = to;
+  }
+
+  // Clip path to maxDistance
+  const result         = [from];
+  let spent = 0;
+  let prev = from;
+  for (const wp of rawWaypoints) {
+    const segLen = distPoints(prev, wp);
+    if (spent + segLen >= maxDistance) {
+      const remain = maxDistance - spent;
+      const ratio = segLen > EPS ? remain / segLen : 0;
+      const clipped = resolveBlockingCollision(
+        { x: prev.x + (wp.x - prev.x) * ratio, y: prev.y + (wp.y - prev.y) * ratio },
+        radius,
+        terrains,
+        tableW,
+        tableH,
+        ignoreBlocking,
+      );
+      result.push(clipped);
+      break;
+    }
+    const safeWp = resolveBlockingCollision(wp, radius, terrains, tableW, tableH, ignoreBlocking);
+    result.push(safeWp);
+    spent += segLen;
+    prev = safeWp;
+  }
+
+  return result;
+}
+
+// === src/parser.ts ===
+function splitTopLevelComma(input        )           {
+  const parts           = [];
+  let current = '';
+  let depth = 0;
+  for (const ch of input) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function detectScaleFromRoster(rawText        )                   {
+  if (/\[(GFF|AOFS)\b/i.test(rawText)) return 'skirmish';
+  if (/\[(GF|AOF)\b/i.test(rawText)) return 'full';
+  return null;
+}
+
+function parseWeaponsLine(weaponsText        , unitId        )                 {
+  if (!weaponsText.trim()) return [];
+  const rawWeapons = splitTopLevelComma(weaponsText);
+  return rawWeapons.map((raw, idx) => {
+    let working = raw.trim();
+    let count = 1;
+    const countMatch = working.match(/^(\d+)\s*x\s+(.+)$/i);
+    if (countMatch) {
+      count = Math.max(1, parseInt(countMatch[1], 10));
+      working = countMatch[2].trim();
+    }
+
+    const openIdx = working.indexOf('(');
+    const closeIdx = working.lastIndexOf(')');
+    const name = openIdx > 0 ? working.slice(0, openIdx).trim() : working;
+    const inner = openIdx > 0 && closeIdx > openIdx ? working.slice(openIdx + 1, closeIdx) : '';
+    const tokens = inner ? splitTopLevelComma(inner) : [];
+
+    let range = 0;
+    let attacks = 1;
+    let ap = 0;
+    let blast = 0;
+    let deadly = 0;
+    const rules           = [];
+
+    for (const tok of tokens) {
+      const rangeMatch = tok.match(/^(\d+)"$/);
+      if (rangeMatch) {
+        range = parseInt(rangeMatch[1], 10);
+        continue;
+      }
+      const attMatch = tok.match(/^A(\d+)$/i);
+      if (attMatch) {
+        attacks = parseInt(attMatch[1], 10);
+        continue;
+      }
+      const apMatch = tok.match(/^AP\((\d+)\)$/i);
+      if (apMatch) {
+        ap = parseInt(apMatch[1], 10);
+        continue;
+      }
+      const blastMatch = tok.match(/^Blast\((\d+)\)$/i);
+      if (blastMatch) {
+        blast = parseInt(blastMatch[1], 10);
+        continue;
+      }
+      const deadlyMatch = tok.match(/^Deadly\((\d+)\)$/i);
+      if (deadlyMatch) {
+        deadly = parseInt(deadlyMatch[1], 10);
+        continue;
+      }
+      rules.push(tok);
+    }
+
+    return {
+      id: `${unitId}-w${idx}`,
+      name,
+      count,
+      range,
+      attacks,
+      ap,
+      blast,
+      deadly,
+      rules,
+      raw,
+    };
+  });
+}
+
+function extractToughValue(rules          )         {
+  let maxTough = 1;
+  for (const r of rules) {
+    const m = r.match(/Tough\((\d+)\)/i);
+    if (m) {
+      maxTough = Math.max(maxTough, parseInt(m[1], 10));
+    }
+  }
+  return maxTough;
+}
+
+function inferBaseRadius(tough        , modelCount        )         {
+  if (tough >= 12) return 1.4; // ~70mm vehicle / monster
+  if (tough >= 6) return 1.05; // ~50-60mm walker / heavy
+  if (tough >= 3 && modelCount === 1) return 0.78; // ~40mm hero / elite
+  return 0.63; // 32mm standard infantry
+}
+
+function inferTacticalRole(
+  weapons                ,
+  rules          ,
+  tough        ,
+  scale           ,
+)               {
+  const joined = rules.join(', ');
+  const maxRange = weapons.reduce((acc, w) => Math.max(acc, w.range), 0);
+  const heavyThreshold = scale === 'skirmish' ? 10 : 6;
+
+  if (tough >= heavyThreshold) return 'heavy';
+  if (/\b(Fast|Flying|Scout|Ambush|Strider)\b/i.test(joined) && maxRange <= 18) return 'flanker';
+  if (maxRange >= 24 || (/\bRelentless\b/i.test(joined) && maxRange >= 18)) return 'fire_support';
+  return 'objective';
+}
+
+function createFormationModels(
+  unitId        ,
+  unitName        ,
+  modelCount        ,
+  tough        ,
+  centerX        ,
+  centerY        ,
+  tableW        ,
+  tableH        ,
+)               {
+  const radius = inferBaseRadius(tough, modelCount);
+  const spacing = radius * 2 + 0.25; // tight coherent formation (< 1" gap)
+  const cols = Math.min(modelCount, Math.max(1, Math.ceil(Math.sqrt(modelCount * 1.6))));
+  const rows = Math.ceil(modelCount / cols);
+
+  const models               = [];
+  for (let i = 0; i < modelCount; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const offsetX = (col - (cols - 1) / 2) * spacing;
+    const offsetY = (row - (rows - 1) / 2) * spacing;
+    const x = Math.max(radius + 0.5, Math.min(tableW - radius - 0.5, centerX + offsetX));
+    const y = Math.max(radius + 0.5, Math.min(tableH - radius - 0.5, centerY + offsetY));
+    models.push({
+      id: `${unitId}-m${i + 1}`,
+      label: modelCount > 1 ? `${i + 1}` : unitName.slice(0, 2).toUpperCase(),
+      x,
+      y,
+      startX: x,
+      startY: y,
+      radius,
+      maxWounds: tough,
+      wounds: 0,
+      alive: true,
+    });
+  }
+  return models;
+}
+
+const HEADER_REGEX =
+  /^(?:(\d+)x\s+)?(.+?)\s+\[(\d+)\]\s+Q(\d)\+\s+D(\d)\+\s*\|\s*(\d+)pts\s*(?:\|\s*(.*))?$/i;
+
+function parseRosterToUnits(
+  rawText        ,
+  side             ,
+  scale           ,
+  tableW        ,
+  tableH        ,
+)                 {
+  const lines = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim());
+
+                            
+                 
+                       
+                    
+                    
+                   
+                     
+                        
+                   
+   
+
+  const entries                   = [];
+  let current                        = null;
+
+  for (const line of lines) {
+    if (!line || line.startsWith('++') || /^\|/.test(line)) {
+      if (current) {
+        entries.push(current);
+        current = null;
+      }
+      continue;
+    }
+
+    const match = line.match(HEADER_REGEX);
+    if (match) {
+      if (current) entries.push(current);
+      current = {
+        copies: match[1] ? Math.max(1, parseInt(match[1], 10)) : 1,
+        name: match[2].trim(),
+        modelCount: Math.max(1, parseInt(match[3], 10)),
+        quality: parseInt(match[4], 10),
+        defense: parseInt(match[5], 10),
+        points: parseInt(match[6], 10),
+        rawRules: (match[7] ?? '').trim(),
+        weaponsLine: '',
+      };
+      continue;
+    }
+
+    if (current && !/^Joined to:/i.test(line)) {
+      current.weaponsLine = current.weaponsLine ? `${current.weaponsLine}, ${line}` : line;
+    }
+  }
+  if (current) entries.push(current);
+
+  const expanded                   = [];
+  for (const entry of entries) {
+    for (let c = 0; c < entry.copies; c++) {
+      expanded.push({
+        ...entry,
+        name: entry.copies > 1 ? `${entry.name} #${c + 1}` : entry.name,
+        copies: 1,
+      });
+    }
+  }
+
+  const deployY = side === 'ai' ? 6 : tableH - 6;
+  const count = Math.max(1, expanded.length);
+  const marginX = 5;
+  const usableW = Math.max(10, tableW - marginX * 2);
+
+  return expanded.map((entry, idx) => {
+    const unitId = `${side}-u${idx + 1}`;
+    const cleanedRules = splitTopLevelComma(entry.rawRules)
+      .map((r) => r.replace(/^\d+\s*x\s+/i, '').trim())
+      .filter(Boolean);
+    const tough = extractToughValue(cleanedRules);
+    const weapons = parseWeaponsLine(entry.weaponsLine, unitId);
+    const role = inferTacticalRole(weapons, cleanedRules, tough, scale);
+    const centerX = count === 1 ? tableW / 2 : marginX + (usableW * idx) / (count - 1);
+    const models = createFormationModels(
+      unitId,
+      entry.name,
+      entry.modelCount,
+      tough,
+      centerX,
+      deployY,
+      tableW,
+      tableH,
+    );
+
+    return {
+      id: unitId,
+      name: entry.name,
+      side,
+      role,
+      quality: entry.quality,
+      defense: entry.defense,
+      tough,
+      points: entry.points,
+      rules: cleanedRules,
+      rawRules: cleanedRules.join(', '),
+      weapons,
+      models,
+      activity: 'ready',
+      morale: 'normal',
+      fatigued: false,
+      currentAction: null,
+      hasMoved: false,
+      hasAttacked: false,
+    };
+  });
+}
+
+function getUnitMaxMove(unit              , action                               )         {
+  const isFast = unit.rules.some((r) => /\bFast\b/i.test(r));
+  const isSlow = unit.rules.some((r) => /\bSlow\b/i.test(r));
+  if (action === 'advance') {
+    if (isFast) return 8;
+    if (isSlow) return 4;
+    return 6;
+  }
+  if (isFast) return 16;
+  if (isSlow) return 8;
+  return 12;
+}
+
+function unitHasRule(unit              , pattern        )          {
+  return unit.rules.some((r) => pattern.test(r));
+}
+
+// === src/terrain.ts ===
+const TERRAIN_META         
+              
+                                                                                   
+  = {
+  blocking: {
+    label: 'Blocking / Ściana',
+    shortDesc: 'Blokuje LOS i ruch (Impassable)',
+    fill: 'rgba(71, 85, 105, 0.88)',
+    stroke: '#cbd5e1',
+    badge: '🧱',
+  },
+  cover: {
+    label: 'Cover / Osłona',
+    shortDesc: '+1 Defense przy ostrzale',
+    fill: 'rgba(217, 119, 6, 0.38)',
+    stroke: '#f59e0b',
+    badge: '🛡️',
+  },
+  difficult: {
+    label: 'Difficult / Las-Gruz',
+    shortDesc: 'Ruch maks. 6" (chyba że Strider/Flying)',
+    fill: 'rgba(22, 163, 74, 0.34)',
+    stroke: '#4ade80',
+    badge: '🌲',
+  },
+  dangerous: {
+    label: 'Dangerous / Zagrożenie',
+    shortDesc: 'Test na 1 przy wejściu (rana)',
+    fill: 'rgba(220, 38, 38, 0.34)',
+    stroke: '#f87171',
+    badge: '☢️',
+  },
+};
+
+function getTableDimensions(scale           )                                    {
+  return scale === 'full' ? { width: 72, height: 48 } : { width: 48, height: 48 };
+}
+
+function createDefaultObjectives(scale           )                    {
+  const { width, height } = getTableDimensions(scale);
+  if (scale === 'skirmish') {
+    return [
+      { id: 1, x: width * 0.25, y: height * 0.5, owner: 'neutral' },
+      { id: 2, x: width * 0.5, y: height * 0.32, owner: 'neutral' },
+      { id: 3, x: width * 0.5, y: height * 0.68, owner: 'neutral' },
+      { id: 4, x: width * 0.75, y: height * 0.5, owner: 'neutral' },
+    ];
+  }
+  return [
+    { id: 1, x: width * 0.2, y: height * 0.35, owner: 'neutral' },
+    { id: 2, x: width * 0.5, y: height * 0.3, owner: 'neutral' },
+    { id: 3, x: width * 0.8, y: height * 0.35, owner: 'neutral' },
+    { id: 4, x: width * 0.2, y: height * 0.65, owner: 'neutral' },
+    { id: 5, x: width * 0.5, y: height * 0.7, owner: 'neutral' },
+    { id: 6, x: width * 0.8, y: height * 0.65, owner: 'neutral' },
+  ];
+}
+
+function randRange(min        , max        , rng              )         {
+  return min + rng() * (max - min);
+}
+
+/**
+ * Generates a balanced tactical tabletop with all 4 OPR terrain types,
+ * keeping deployment edges (top/bottom 8") mostly open for clean setup.
+ */
+function generateBalancedTerrain(
+  scale           ,
+  rng               = Math.random,
+)                 {
+  const { width, height } = getTableDimensions(scale);
+  const pieces                 = [];
+  let seq = 1;
+
+  const add = (
+    name        ,
+    kind             ,
+    x        ,
+    y        ,
+    w        ,
+    h        ,
+    angle        ,
+  ) => {
+    pieces.push({
+      id: `ter-${seq++}`,
+      name,
+      kind,
+      x: Math.round(x * 10) / 10,
+      y: Math.round(y * 10) / 10,
+      w: Math.round(w * 10) / 10,
+      h: Math.round(h * 10) / 10,
+      angle: Math.round(angle),
+    });
+  };
+
+  // Central LOS-blocking structure + flanking ruins
+  add(
+    'Bunkier Centralny',
+    'blocking',
+    width * 0.5 + randRange(-3, 3, rng),
+    height * 0.5 + randRange(-2, 2, rng),
+    randRange(5, 7, rng),
+    randRange(3.5, 5, rng),
+    randRange(-18, 18, rng),
+  );
+
+  // Left & Right LOS blockers
+  add(
+    'Ruiny Zachodnie',
+    'blocking',
+    width * 0.24 + randRange(-2, 2, rng),
+    height * 0.36 + randRange(-2, 2, rng),
+    randRange(4.5, 6.5, rng),
+    randRange(2.8, 4, rng),
+    randRange(-25, 25, rng),
+  );
+  add(
+    'Ruiny Wschodnie',
+    'blocking',
+    width * 0.76 + randRange(-2, 2, rng),
+    height * 0.64 + randRange(-2, 2, rng),
+    randRange(4.5, 6.5, rng),
+    randRange(2.8, 4, rng),
+    randRange(-25, 25, rng),
+  );
+
+  // Cover barricades / low walls
+  add(
+    'Barykada Północna',
+    'cover',
+    width * 0.35 + randRange(-3, 3, rng),
+    height * 0.28 + randRange(-2, 2, rng),
+    randRange(5, 7, rng),
+    randRange(1.6, 2.4, rng),
+    randRange(-15, 15, rng),
+  );
+  add(
+    'Barykada Południowa',
+    'cover',
+    width * 0.65 + randRange(-3, 3, rng),
+    height * 0.72 + randRange(-2, 2, rng),
+    randRange(5, 7, rng),
+    randRange(1.6, 2.4, rng),
+    randRange(-15, 15, rng),
+  );
+  add(
+    'Osłona Flankowa',
+    'cover',
+    width * 0.2 + randRange(-2, 2, rng),
+    height * 0.66 + randRange(-2, 2, rng),
+    randRange(4, 5.5, rng),
+    randRange(2.2, 3, rng),
+    randRange(-20, 20, rng),
+  );
+
+  // Difficult terrain (forests / rubble)
+  add(
+    'Gęsty Las',
+    'difficult',
+    width * 0.78 + randRange(-2, 2, rng),
+    height * 0.3 + randRange(-2, 2, rng),
+    randRange(5.5, 7.5, rng),
+    randRange(4.5, 6, rng),
+    randRange(-20, 20, rng),
+  );
+  add(
+    'Gruzowisko',
+    'difficult',
+    width * 0.32 + randRange(-2, 2, rng),
+    height * 0.68 + randRange(-2, 2, rng),
+    randRange(5, 6.5, rng),
+    randRange(4, 5, rng),
+    randRange(-20, 20, rng),
+  );
+
+  // Dangerous terrain (acid pool / razorwire)
+  add(
+    'Strefa Toksyczna',
+    'dangerous',
+    width * 0.52 + randRange(-6, 6, rng),
+    height * 0.25 + randRange(-2, 2, rng),
+    randRange(4, 5.5, rng),
+    randRange(3, 4, rng),
+    randRange(-20, 20, rng),
+  );
+
+  if (scale === 'full') {
+    add(
+      'Wieża Przekaźnikowa',
+      'blocking',
+      width * 0.38 + randRange(-2, 2, rng),
+      height * 0.5 + randRange(-3, 3, rng),
+      5.5,
+      4,
+      randRange(-15, 15, rng),
+    );
+    add(
+      'Okopy Południowe',
+      'cover',
+      width * 0.62 + randRange(-2, 2, rng),
+      height * 0.48 + randRange(-3, 3, rng),
+      6.5,
+      2.2,
+      randRange(-15, 15, rng),
+    );
+    add(
+      'Pole Minowe',
+      'dangerous',
+      width * 0.14 + randRange(-1, 2, rng),
+      height * 0.5 + randRange(-2, 2, rng),
+      4.5,
+      3.5,
+      randRange(-15, 15, rng),
+    );
+  }
+
+  return pieces;
+}
+
+// === src/combat.ts ===
+function rollD6(count        , rng               = Math.random)           {
+  const rolls           = [];
+  for (let i = 0; i < count; i++) {
+    rolls.push(1 + Math.floor(rng() * 6));
+  }
+  return rolls;
+}
+
+function clampTarget(n        )         {
+  return Math.max(2, Math.min(6, n));
+}
+
+/**
+ * Builds an OPR v3.6.1 attack plan between attacker & target for a chosen weapon.
+ */
+function buildAttackPlan(
+  attacker              ,
+  target              ,
+  weapon              ,
+  terrains                ,
+)             {
+  const isMelee = weapon.range === 0;
+  const aliveAttackers = attacker.models.filter((m) => m.alive);
+  const aliveTargets = target.models.filter((m) => m.alive);
+  const notes           = [];
+
+  let eligibleShooters = 0;
+  let coverBonus = false;
+  let minDistance = Infinity;
+
+  if (isMelee) {
+    // Models within 2" of any enemy model (base-to-base) can strike in melee
+    for (const m of aliveAttackers) {
+      let best = Infinity;
+      for (const t of aliveTargets) {
+        const d = distBaseToBase(m, t);
+        if (d < best) best = d;
+      }
+      if (best < minDistance) minDistance = best;
+      if (best <= 2.15) eligibleShooters++;
+    }
+    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.2) {
+      // Generous melee fallback when base edges are slightly offset
+      eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
+    }
+  } else {
+    const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
+    const los = evaluateUnitLOS(attacker, target, terrains, weapon.range);
+    minDistance = los.minDistance;
+    if (indirect) {
+      eligibleShooters = aliveAttackers.filter((m) =>
+        aliveTargets.some((t) => distBaseToBase(m, t) <= weapon.range + 0.05),
+      ).length;
+      notes.push('Indirect (ignoruje blokadę LOS)');
+    } else {
+      eligibleShooters = los.shootersWithLos;
+    }
+    const ignoresCover = weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r));
+    coverBonus = los.coverApplies && !ignoresCover;
+    if (los.coverApplies && ignoresCover) {
+      notes.push('Ignores Cover');
+    } else if (coverBonus) {
+      notes.push('Cover (+1 Defense)');
+    }
+  }
+
+  // Cap shooters to how many models actually carry this weapon
+  const effectiveWeaponCarriers = Math.min(eligibleShooters, weapon.count);
+  const totalAttacks = effectiveWeaponCarriers * weapon.attacks;
+
+  const reliable = weapon.rules.some((r) => /\bReliable\b/i.test(r));
+  const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
+  const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
+  const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
+
+  let hitTarget = reliable ? 2 : attacker.quality;
+  if (reliable) notes.push('Reliable (trafienie na 2+)');
+
+  if (isMelee && attacker.fatigued) {
+    hitTarget = 6;
+    notes.push('Fatigued (w walce wręcz tylko 6+)');
+  } else {
+    if (!isMelee && unitHasRule(target, /\bStealth\b/i) && minDistance > 9 && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Stealth (-1 do trafienia >9")');
+    }
+    if (unitHasRule(target, /\bEvasive\b/i) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Evasive (-1 do trafienia)');
+    }
+    if (!isMelee && unitHasRule(attacker, /\bGood Shot\b/i)) {
+      hitTarget -= 1;
+      notes.push('Good Shot (+1 do trafienia)');
+    }
+    if (!isMelee && unitHasRule(attacker, /\bBad Shot\b/i) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Bad Shot (-1 do trafienia)');
+    }
+    if (isMelee && unitHasRule(attacker, /\b(Good Fighter|Precision Fighter)\b/i)) {
+      hitTarget -= 1;
+      notes.push('+1 do trafienia w walce wręcz');
+    }
+  }
+  hitTarget = clampTarget(hitTarget);
+
+  // Defense target = base Defense + AP - CoverBonus (higher number = harder to save)
+  const effectiveAp = weapon.ap;
+  const coverMod = coverBonus ? -1 : 0;
+  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod);
+
+  const targetRegeneration =
+    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable;
+  if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
+  if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
+  if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
+  if (rending) notes.push('Rending (6 = AP 4)');
+  if (poison) notes.push('Bane/Poison (przerzut 6 w obronie)');
+
+  return {
+    attackerId: attacker.id,
+    targetId: target.id,
+    weaponId: weapon.id,
+    weaponName: weapon.name,
+    isMelee,
+    totalAttacks,
+    eligibleShooters: effectiveWeaponCarriers,
+    hitTarget,
+    defenseTarget,
+    ap: effectiveAp,
+    coverBonus,
+    blast: weapon.blast,
+    deadly: weapon.deadly,
+    rending,
+    poison,
+    reliable,
+    unstoppable,
+    targetRegeneration,
+    notes,
+  };
+}
+
+/**
+ * Applies wounds to a unit (handling Tough(X) models) and returns how many models died
+ * and whether a Morale Test is triggered.
+ */
+function applyWoundsToUnit(
+  unit              ,
+  wounds        ,
+  deadlyMultiplier = 1,
+)                                                      {
+  const beforeAlive = unit.models.filter((m) => m.alive).length;
+  let remainingWounds = wounds;
+  let modelsKilled = 0;
+
+  while (remainingWounds > 0) {
+    const victim = unit.models.find((m) => m.alive);
+    if (!victim) break;
+    const damage = Math.max(1, deadlyMultiplier);
+    victim.wounds += damage;
+    remainingWounds -= 1;
+    if (victim.wounds >= victim.maxWounds) {
+      victim.alive = false;
+      modelsKilled++;
+    }
+  }
+
+  const afterAlive = unit.models.filter((m) => m.alive).length;
+  if (afterAlive === 0) {
+    unit.activity = 'destroyed';
+  }
+
+  const totalModels = unit.models.length;
+  const crossedHalf =
+    afterAlive > 0 &&
+    ((totalModels > 1 && afterAlive <= Math.floor(totalModels / 2) && beforeAlive > Math.floor(totalModels / 2)) ||
+      (totalModels === 1 &&
+        unit.models[0].maxWounds > 1 &&
+        unit.models[0].wounds >= Math.ceil(unit.models[0].maxWounds / 2)));
+
+  return {
+    modelsKilled,
+    moraleTestNeeded: crossedHalf && modelsKilled + wounds > 0,
+  };
+}
+
+/**
+ * Auto-resolves an attack plan with simulated D6 rolls.
+ */
+function resolveAutoAttack(
+  plan            ,
+  target              ,
+  rng               = Math.random,
+)                   {
+  if (plan.totalAttacks <= 0) {
+    return {
+      hits: 0,
+      woundsAfterSaves: 0,
+      woundsAfterRegen: 0,
+      modelsKilled: 0,
+      moraleTestNeeded: false,
+      summary: 'Brak modeli w zasięgu lub brak linii widzenia (0 ataków).',
+    };
+  }
+
+  const hitRolls = rollD6(plan.totalAttacks, rng);
+  let normalHits = 0;
+  let rendingHits = 0;
+
+  for (const r of hitRolls) {
+    if (r >= plan.hitTarget) {
+      if (plan.rending && r === 6) rendingHits++;
+      else normalHits++;
+    }
+  }
+
+  const aliveTargetCount = Math.max(1, target.models.filter((m) => m.alive).length);
+  const blastMult = plan.blast > 0 ? Math.min(plan.blast, aliveTargetCount) : 1;
+  normalHits *= blastMult;
+  rendingHits *= blastMult;
+  const totalHits = normalHits + rendingHits;
+
+  const saveRollsNormal = rollD6(normalHits, rng);
+  const saveRollsRending = rollD6(rendingHits, rng);
+  const rendingDefTarget = clampTarget(target.defense + 4 + (plan.coverBonus ? -1 : 0));
+
+  let failedSaves = 0;
+  for (const r of saveRollsNormal) {
+    let roll = r;
+    if (plan.poison && roll === 6) {
+      roll = rollD6(1, rng)[0];
+    }
+    if (roll < plan.defenseTarget) failedSaves++;
+  }
+  for (const r of saveRollsRending) {
+    let roll = r;
+    if (plan.poison && roll === 6) {
+      roll = rollD6(1, rng)[0];
+    }
+    if (roll < rendingDefTarget) failedSaves++;
+  }
+
+  let regenRolls                      ;
+  let finalWounds = failedSaves;
+  if (plan.targetRegeneration && failedSaves > 0) {
+    regenRolls = rollD6(failedSaves, rng);
+    const saved = regenRolls.filter((r) => r >= 5).length;
+    finalWounds = Math.max(0, failedSaves - saved);
+  }
+
+  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
+    target,
+    finalWounds,
+    plan.deadly > 0 ? plan.deadly : 1,
+  );
+
+  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron (${plan.defenseTarget}+)${
+    plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+  } → zdjęto ${modelsKilled} model(i).`;
+
+  return {
+    hits: totalHits,
+    woundsAfterSaves: failedSaves,
+    woundsAfterRegen: finalWounds,
+    modelsKilled,
+    moraleTestNeeded,
+    hitRolls,
+    saveRolls: [...saveRollsNormal, ...saveRollsRending],
+    regenRolls,
+    summary,
+  };
+}
+
+/**
+ * Resolves an attack using manually entered physical dice results.
+ */
+function resolveManualAttack(
+  plan            ,
+  target              ,
+  manualHits        ,
+  manualFailedSaves        ,
+  manualRegenIgnored = 0,
+)                   {
+  const hits = Math.max(0, manualHits);
+  const failedSaves = Math.max(0, Math.min(hits * Math.max(1, plan.blast || 1), manualFailedSaves));
+  const finalWounds = Math.max(0, failedSaves - Math.max(0, manualRegenIgnored));
+  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
+    target,
+    finalWounds,
+    plan.deadly > 0 ? plan.deadly : 1,
+  );
+
+  const summary = `${plan.weaponName} [Ręczne kości]: ${hits} trafień → ${failedSaves} ran${
+    manualRegenIgnored > 0 ? ` (-${manualRegenIgnored} Regen)` : ''
+  } → zdjęto ${modelsKilled} model(i).`;
+
+  return {
+    hits,
+    woundsAfterSaves: failedSaves,
+    woundsAfterRegen: finalWounds,
+    modelsKilled,
+    moraleTestNeeded,
+    summary,
+  };
+}
+
+// === src/engine.ts ===
+function getUnitCentroid(unit              )       {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return { x: 0, y: 0 };
+  const sum = alive.reduce((acc, m) => ({ x: acc.x + m.x, y: acc.y + m.y }), { x: 0, y: 0 });
+  return { x: sum.x / alive.length, y: sum.y / alive.length };
+}
+
+function snapshotUnitStartPositions(unit              )       {
+  for (const m of unit.models) {
+    m.startX = m.x;
+    m.startY = m.y;
+  }
+}
+
+function getModelMovedDistance(model            )         {
+  return distPoints({ x: model.startX, y: model.startY }, { x: model.x, y: model.y });
+}
+
+function getUnitMaxMovedDistance(unit              )         {
+  let maxD = 0;
+  for (const m of unit.models) {
+    if (!m.alive) continue;
+    const d = getModelMovedDistance(m);
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
+/**
+ * Moves either a whole unit formation (sticky/glued) or a single model,
+ * resolving collisions with 'blocking' terrain and table boundaries.
+ */
+function moveUnitOrModel(
+  unit              ,
+  modelId               ,
+  dx        ,
+  dy        ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+)                                                           {
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isStrider = unitHasRule(unit, /\bStrider\b/i);
+  let enteredDifficult = false;
+  let enteredDangerous = false;
+
+  const targets = modelId
+    ? unit.models.filter((m) => m.alive && m.id === modelId)
+    : unit.models.filter((m) => m.alive);
+
+  for (const m of targets) {
+    const prev = { x: m.x, y: m.y };
+    const next = resolveBlockingCollision(
+      { x: m.x + dx, y: m.y + dy },
+      m.radius,
+      terrains,
+      tableW,
+      tableH,
+      isFlying,
+    );
+    if (!isFlying && !isStrider && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'difficult')) {
+      enteredDifficult = true;
+    }
+    if (!isFlying && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'dangerous')) {
+      enteredDangerous = true;
+    }
+    m.x = next.x;
+    m.y = next.y;
+  }
+
+  unit.hasMoved = true;
+  return { enteredDifficult, enteredDangerous };
+}
+
+/**
+ * Evaluates objective marker ownership at end of round (3" radius, OPR rules:
+ * sticky control once seized, contested becomes neutral).
+ */
+function updateObjectiveOwnership(
+  objectives                   ,
+  units                ,
+)       {
+  for (const obj of objectives) {
+    let playerNear = false;
+    let aiNear = false;
+    for (const u of units) {
+      if (u.activity === 'destroyed' || u.morale === 'shaken') continue;
+      const inRange = u.models.some(
+        (m) => m.alive && distBaseToBase(m, { x: obj.x, y: obj.y, radius: 0.5 }) <= 3.05,
+      );
+      if (inRange) {
+        if (u.side === 'player') playerNear = true;
+        else aiNear = true;
+      }
+    }
+    if (playerNear && aiNear) {
+      obj.owner = 'neutral';
+    } else if (playerNear) {
+      obj.owner = 'player';
+    } else if (aiNear) {
+      obj.owner = 'ai';
+    }
+  }
+}
+
+function getEffectiveMaxMove(
+  unit              ,
+  action                               ,
+  terrains                ,
+)         {
+  const base = getUnitMaxMove(unit, action);
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isStrider = unitHasRule(unit, /\bStrider\b/i);
+  if (isFlying || isStrider) return base;
+
+  const inDifficult = unit.models.some(
+    (m) =>
+      m.alive &&
+      movementCrossesTerrainKind({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
+  );
+  return inDifficult ? Math.min(base, 6) : base;
+}
+
+function canEndRound(state               )          {
+  const living = state.units.filter((u) => u.activity !== 'destroyed');
+  if (living.length === 0) return false;
+  return living.every((u) => u.activity === 'activated');
+}
+
+function advanceToNextRound(state               )         {
+  updateObjectiveOwnership(state.objectives, state.units);
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+
+  for (const u of state.units) {
+    if (u.activity === 'destroyed') continue;
+    u.activity = 'ready';
+    u.fatigued = false;
+    u.currentAction = null;
+    u.hasMoved = false;
+    u.hasAttacked = false;
+    snapshotUnitStartPositions(u);
+  }
+
+  state.round += 1;
+  state.turnSide = 'player';
+  state.selectedUnitId = null;
+  state.selectedModelId = null;
+  state.targetUnitId = null;
+  state.selectedWeaponId = null;
+
+  return `Koniec Rundy ${state.round - 1}. Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+}
+
+// === src/ai.ts ===
+function pickBestAiUnit(state               )                      {
+  const ready = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready');
+  if (ready.length === 0) return null;
+  const normal = ready.filter((u) => u.morale === 'normal');
+  const pool = normal.length > 0 ? normal : ready;
+  // Pick unit closest to an enemy or objective for dynamic action
+  return pool[0];
+}
+
+function findBestRangedWeapon(unit              )                      {
+  const ranged = unit.weapons.filter((w) => w.range > 0);
+  if (ranged.length === 0) return null;
+  return ranged.sort((a, b) => b.range * b.attacks * b.count - a.range * a.attacks * a.count)[0];
+}
+
+function findBestMeleeWeapon(unit              )                      {
+  const melee = unit.weapons.filter((w) => w.range === 0);
+  if (melee.length === 0) return null;
+  return melee.sort(
+    (a, b) => (b.attacks * b.count) * (1 + b.ap * 0.5) - (a.attacks * a.count) * (1 + a.ap * 0.5),
+  )[0];
+}
+
+function findNearestEnemy(unit              , enemies                )   
+                      
+                   
+         {
+  const myAlive = unit.models.filter((m) => m.alive);
+  if (myAlive.length === 0 || enemies.length === 0) return null;
+
+  let bestEnemy                      = null;
+  let bestDist = Infinity;
+  for (const enemy of enemies) {
+    for (const m of myAlive) {
+      for (const em of enemy.models) {
+        if (!em.alive) continue;
+        const d = distBaseToBase(m, em);
+        if (d < bestDist) {
+          bestDist = d;
+          bestEnemy = enemy;
+        }
+      }
+    }
+  }
+  return bestEnemy ? { enemy: bestEnemy, distance: bestDist } : null;
+}
+
+function moveFormationAlongPath(
+  unit              ,
+  path        ,
+  state               ,
+)       {
+  if (path.length < 2) return;
+  const start = path[0];
+  const end = path[path.length - 1];
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight);
+}
+
+/**
+ * Executes one autonomous AI unit activation on the 2D tabletop:
+ * - Recovers from Shaken if needed
+ * - Navigates around Blocking terrain using A*
+ * - Evaluates LOS & Cover, then shoots or charges
+ * - In 'auto' rollMode resolves dice immediately; in 'manual' rollMode prepares AttackPlan for user dice input.
+ */
+function runAiActivation(
+  state               ,
+  rng               = Math.random,
+)                      {
+  const unit = pickBestAiUnit(state);
+  if (!unit) return null;
+
+  snapshotUnitStartPositions(unit);
+  unit.activity = 'active';
+  state.selectedUnitId = unit.id;
+
+  const enemies = state.units.filter((u) => u.side === 'player' && u.activity !== 'destroyed');
+
+  // Shaken unit spends activation to rally (Hold)
+  if (unit.morale === 'shaken') {
+    unit.currentAction = 'hold';
+    unit.morale = 'normal';
+    unit.activity = 'activated';
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: 'hold',
+      movedPath: [getUnitCentroid(unit)],
+      targetId: null,
+      targetName: null,
+      weaponId: null,
+      attackPlan: null,
+      autoResolution: null,
+      needsManualRoll: false,
+      summary: `${unit.name} (Shaken) wykonuje Hold i wraca do stanu Normal.`,
+    };
+  }
+
+  const centroid = getUnitCentroid(unit);
+  const leadRadius = unit.models.find((m) => m.alive)?.radius ?? 0.63;
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const advanceMax = getEffectiveMaxMove(unit, 'advance', state.terrains);
+  const rushMax = getEffectiveMaxMove(unit, 'rush', state.terrains);
+
+  const rangedWeapon = findBestRangedWeapon(unit);
+  const meleeWeapon = findBestMeleeWeapon(unit);
+  const nearest = findNearestEnemy(unit, enemies);
+
+  // Choose strategic destination: nearest non-AI objective, or nearest enemy
+  const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
+  let goalPoint              = null;
+  let goalLabel = '';
+
+  if (openObjectives.length > 0 && unit.role !== 'fire_support') {
+    const sortedObj = [...openObjectives].sort(
+      (a, b) => distPoints(centroid, a) - distPoints(centroid, b),
+    );
+    goalPoint = { x: sortedObj[0].x, y: sortedObj[0].y };
+    goalLabel = `znacznik #${sortedObj[0].id}`;
+  } else if (nearest) {
+    goalPoint = getUnitCentroid(nearest.enemy);
+    goalLabel = nearest.enemy.name;
+  }
+
+  // 1) Check if AI should CHARGE an enemy in range
+  const wantsMelee =
+    meleeWeapon &&
+    (!rangedWeapon || unit.role === 'flanker' || unit.role === 'heavy' || (nearest && nearest.distance <= 8));
+
+  if (wantsMelee && nearest && nearest.distance <= rushMax + 0.5) {
+    const enemyCenter = getUnitCentroid(nearest.enemy);
+    const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
+    const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
+    const chargeDest       = {
+      x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
+      y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
+    };
+    const path = findPathAvoidingBlocking(
+      centroid,
+      chargeDest,
+      rushMax,
+      leadRadius,
+      state.terrains,
+      state.tableWidth,
+      state.tableHeight,
+      isFlying,
+    );
+    moveFormationAlongPath(unit, path, state);
+    unit.currentAction = 'charge';
+    unit.fatigued = true;
+
+    const plan = buildAttackPlan(unit, nearest.enemy, meleeWeapon, state.terrains);
+    state.targetUnitId = nearest.enemy.id;
+    state.selectedWeaponId = meleeWeapon.id;
+
+    if (state.rollMode === 'manual') {
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        action: 'charge',
+        movedPath: path,
+        targetId: nearest.enemy.id,
+        targetName: nearest.enemy.name,
+        weaponId: meleeWeapon.id,
+        attackPlan: plan,
+        autoResolution: null,
+        needsManualRoll: true,
+        summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+      };
+    }
+
+    const res = resolveAutoAttack(plan, nearest.enemy, rng);
+    unit.hasAttacked = true;
+    unit.activity = 'activated';
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: 'charge',
+      movedPath: path,
+      targetId: nearest.enemy.id,
+      targetName: nearest.enemy.name,
+      weaponId: meleeWeapon.id,
+      attackPlan: plan,
+      autoResolution: res,
+      needsManualRoll: false,
+      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}. ${res.summary}`,
+    };
+  }
+
+  // 2) Fire Support with existing LOS & range -> HOLD & SHOOT
+  if (rangedWeapon && unit.role === 'fire_support' && enemies.length > 0) {
+    const visibleTarget = enemies
+      .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
+      .filter((x) => x.los.shootersWithLos > 0)
+      .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
+
+    if (visibleTarget) {
+      unit.currentAction = 'hold';
+      const plan = buildAttackPlan(unit, visibleTarget.enemy, rangedWeapon, state.terrains);
+      state.targetUnitId = visibleTarget.enemy.id;
+      state.selectedWeaponId = rangedWeapon.id;
+
+      if (state.rollMode === 'manual') {
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'hold',
+          movedPath: [centroid],
+          targetId: visibleTarget.enemy.id,
+          targetName: visibleTarget.enemy.name,
+          weaponId: rangedWeapon.id,
+          attackPlan: plan,
+          autoResolution: null,
+          needsManualRoll: true,
+          summary: `${unit.name} (Hold) strzela z ${rangedWeapon.name} do ${visibleTarget.enemy.name} — wpisz wynik rzutu kośćmi.`,
+        };
+      }
+
+      const res = resolveAutoAttack(plan, visibleTarget.enemy, rng);
+      unit.hasAttacked = true;
+      unit.activity = 'activated';
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        action: 'hold',
+        movedPath: [centroid],
+        targetId: visibleTarget.enemy.id,
+        targetName: visibleTarget.enemy.name,
+        weaponId: rangedWeapon.id,
+        attackPlan: plan,
+        autoResolution: res,
+        needsManualRoll: false,
+        summary: `${unit.name} (Hold) ostrzeliwuje ${visibleTarget.enemy.name}. ${res.summary}`,
+      };
+    }
+  }
+
+  // 3) Advance toward goal and check if we can shoot; otherwise Rush toward goal
+  if (goalPoint) {
+    const advPath = findPathAvoidingBlocking(
+      centroid,
+      goalPoint,
+      advanceMax,
+      leadRadius,
+      state.terrains,
+      state.tableWidth,
+      state.tableHeight,
+      isFlying,
+    );
+    moveFormationAlongPath(unit, advPath, state);
+
+    if (rangedWeapon && enemies.length > 0) {
+      const visibleAfterMove = enemies
+        .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
+        .filter((x) => x.los.shootersWithLos > 0)
+        .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
+
+      if (visibleAfterMove) {
+        unit.currentAction = 'advance';
+        const plan = buildAttackPlan(unit, visibleAfterMove.enemy, rangedWeapon, state.terrains);
+        state.targetUnitId = visibleAfterMove.enemy.id;
+        state.selectedWeaponId = rangedWeapon.id;
+
+        if (state.rollMode === 'manual') {
+          return {
+            unitId: unit.id,
+            unitName: unit.name,
+            action: 'advance',
+            movedPath: advPath,
+            targetId: visibleAfterMove.enemy.id,
+            targetName: visibleAfterMove.enemy.name,
+            weaponId: rangedWeapon.id,
+            attackPlan: plan,
+            autoResolution: null,
+            needsManualRoll: true,
+            summary: `${unit.name} (Advance → ${goalLabel}) strzela do ${visibleAfterMove.enemy.name} — wpisz wynik rzutu kośćmi.`,
+          };
+        }
+
+        const res = resolveAutoAttack(plan, visibleAfterMove.enemy, rng);
+        unit.hasAttacked = true;
+        unit.activity = 'activated';
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'advance',
+          movedPath: advPath,
+          targetId: visibleAfterMove.enemy.id,
+          targetName: visibleAfterMove.enemy.name,
+          weaponId: rangedWeapon.id,
+          attackPlan: plan,
+          autoResolution: res,
+          needsManualRoll: false,
+          summary: `${unit.name} (Advance → ${goalLabel}) ostrzeliwuje ${visibleAfterMove.enemy.name}. ${res.summary}`,
+        };
+      }
+    }
+
+    // No target in range after Advance -> upgrade to Rush for extra distance
+    const extraMove = Math.max(0, rushMax - advanceMax);
+    const currentCenter = getUnitCentroid(unit);
+    let fullPath = advPath;
+    if (extraMove > 0.2 && distPoints(currentCenter, goalPoint) > 1.5) {
+      const rushPart = findPathAvoidingBlocking(
+        currentCenter,
+        goalPoint,
+        extraMove,
+        leadRadius,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        isFlying,
+      );
+      moveFormationAlongPath(unit, rushPart, state);
+      fullPath = [...advPath, ...rushPart.slice(1)];
+    }
+    unit.currentAction = 'rush';
+    unit.activity = 'activated';
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: 'rush',
+      movedPath: fullPath,
+      targetId: null,
+      targetName: null,
+      weaponId: null,
+      attackPlan: null,
+      autoResolution: null,
+      needsManualRoll: false,
+      summary: `${unit.name} wykonuje Rush (${rushMax}") w stronę: ${goalLabel}.`,
+    };
+  }
+
+  unit.currentAction = 'hold';
+  unit.activity = 'activated';
+  return {
+    unitId: unit.id,
+    unitName: unit.name,
+    action: 'hold',
+    movedPath: [centroid],
+    targetId: null,
+    targetName: null,
+    weaponId: null,
+    attackPlan: null,
+    autoResolution: null,
+    needsManualRoll: false,
+    summary: `${unit.name} utrzymuje pozycję (Hold).`,
+  };
+}
+
+// === src/presets.ts ===
+const DEMO_SKIRMISH_PLAYER = `++ Blessed Sisters - Firefight Demo [GFF 300pts] [4 Units] ++
+
+Canoness [1] Q4+ D4+ | 75pts | Hero, Tough(3), Devout, Fast
+Energy Sword (A3, AP(1), Rending), Plasma Pistol (12", A1, AP(4))
+
+3x Warrior Sister [1] Q4+ D4+ | 45pts | Devout
+Battle Rifle (24", A1), Strike (A1)
+
+Support Sister [1] Q4+ D4+ | 60pts | Devout, Relentless
+Heavy Flamer (12", A1, AP(1), Blast(3), Reliable), Strike (A1)
+
+Vanguard Sister [1] Q4+ D4+ | 55pts | Devout, Scout
+Carbine (18", A2), Strike (A1)`;
+
+const DEMO_SKIRMISH_AI = `++ Orc Marauders - Firefight Demo [GFF 300pts] [4 Units] ++
+
+Orc Boss [1] Q4+ D4+ | 80pts | Hero, Tough(3), Furious, Bad Shot
+Ultra-Claw (A3, AP(2)), Pistol (12", A1)
+
+3x Orc Boy [1] Q4+ D5+ | 40pts | Furious, Bad Shot
+Carbine (18", A2), Hand Weapon (A1)
+
+Orc Commando [1] Q4+ D5+ | 55pts | Furious, Scout, Stealth
+Shotgun (12", A2, AP(1)), Hand Weapon (A2)
+
+Orc Loota [1] Q4+ D5+ | 65pts | Furious, Bad Shot, Relentless
+Heavy Machinegun (30", A3, AP(1)), Hand Weapon (A1)`;
+
+const DEMO_FULL_PLAYER = `++ Blessed Sisters - Full Scale Demo [GF 750pts] [3 Units] ++
+
+Warrior Sisters [10] Q4+ D4+ | 240pts | Devout
+8x Battle Rifle (24", A1), 2x Heavy Flamer (12", A1, AP(1), Blast(3), Reliable), 10x Strike (A1)
+
+Assault Sisters [5] Q4+ D4+ | 210pts | Devout, Flying, Fast
+5x Pistol (12", A1), 5x Energy Sword (A2, AP(1), Rending)
+
+Battle Walker [1] Q4+ D2+ | 300pts | Fear(1), Tough(12)
+Heavy Autocannon (36", A4, AP(2)), Walker Fist (A4, AP(2))`;
+
+const DEMO_FULL_AI = `++ Orc Marauders - Full Scale Demo [GF 750pts] [3 Units] ++
+
+Orc Mob [10] Q4+ D5+ | 220pts | Furious, Bad Shot
+10x Pistol (12", A1), 10x Hand Weapon (A2)
+
+Orc Shootas [10] Q4+ D5+ | 240pts | Furious, Bad Shot
+8x Carbine (18", A2), 2x Rocket Launcher (24", A1, AP(2), Deadly(3)), 10x Hand Weapon (A1)
+
+Orc Combat Walker [1] Q4+ D2+ | 290pts | Fear(1), Tough(12), Bad Shot
+Twin Big Shoota (24", A6, AP(1)), Mega-Claw (A4, AP(3))`;
+
+// === src/canvas.ts ===
+function computeViewport(
+  canvasW        ,
+  canvasH        ,
+  tableW        ,
+  tableH        ,
+  zoom = 1,
+  panX = 0,
+  panY = 0,
+)                    {
+  const pad = 28;
+  const baseScale = Math.min((canvasW - pad * 2) / tableW, (canvasH - pad * 2) / tableH);
+  const scale = Math.max(4, baseScale * zoom);
+  const drawW = tableW * scale;
+  const drawH = tableH * scale;
+  return {
+    scale,
+    offsetX: (canvasW - drawW) / 2 + panX,
+    offsetY: (canvasH - drawH) / 2 + panY,
+  };
+}
+
+function screenToWorld(sx        , sy        , vp                   )       {
+  return {
+    x: (sx - vp.offsetX) / vp.scale,
+    y: (sy - vp.offsetY) / vp.scale,
+  };
+}
+
+function worldToScreen(pt      , vp                   )       {
+  return {
+    x: vp.offsetX + pt.x * vp.scale,
+    y: vp.offsetY + pt.y * vp.scale,
+  };
+}
+
+function drawTerrainPiece(
+  ctx                          ,
+  terrain              ,
+  vp                   ,
+  isSelected         ,
+)       {
+  const meta = TERRAIN_META[terrain.kind];
+  const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+  const pw = terrain.w * vp.scale;
+  const ph = terrain.h * vp.scale;
+
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate((terrain.angle * Math.PI) / 180);
+
+  // Fill
+  ctx.fillStyle = meta.fill;
+  ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+
+  // Diagonal hatch pattern for clarity
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-pw / 2, -ph / 2, pw, ph);
+  ctx.clip();
+  ctx.strokeStyle =
+    terrain.kind === 'blocking'
+      ? 'rgba(226, 232, 240, 0.16)'
+      : terrain.kind === 'cover'
+        ? 'rgba(251, 191, 36, 0.22)'
+        : terrain.kind === 'difficult'
+          ? 'rgba(74, 222, 128, 0.22)'
+          : 'rgba(248, 113, 113, 0.28)';
+  ctx.lineWidth = 1;
+  const step = Math.max(8, vp.scale * 0.75);
+  for (let d = -pw - ph; d < pw + ph; d += step) {
+    ctx.beginPath();
+    ctx.moveTo(d, -ph / 2);
+    ctx.lineTo(d + ph, ph / 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Border
+  ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+  ctx.lineWidth = isSelected ? 3 : 1.75;
+  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') {
+    ctx.setLineDash([5, 4]);
+  }
+  ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.setLineDash([]);
+
+  // Label
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `600 ${Math.max(10, Math.min(13, vp.scale * 0.65))}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${meta.badge} ${terrain.name}`, 0, 0);
+
+  ctx.restore();
+}
+
+function renderTabletopCanvas(
+  canvas                   ,
+  state               ,
+  vp                   ,
+  overlay                    ,
+)       {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  // Outer void background
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(0, 0, w, h);
+
+  const tx = vp.offsetX;
+  const ty = vp.offsetY;
+  const tw = state.tableWidth * vp.scale;
+  const th = state.tableHeight * vp.scale;
+
+  // Tabletop surface
+  ctx.fillStyle = '#131c2b';
+  ctx.fillRect(tx, ty, tw, th);
+
+  // Deployment zones (top 12" AI, bottom 12" Player)
+  const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
+  ctx.fillRect(tx, ty, tw, deployH);
+  ctx.fillStyle = 'rgba(59, 130, 246, 0.07)';
+  ctx.fillRect(tx, ty + th - deployH, tw, deployH);
+
+  // Grid (1" subtle, 6" major)
+  for (let x = 0; x <= state.tableWidth; x++) {
+    const px = tx + x * vp.scale;
+    const isMajor = x % 6 === 0;
+    ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.22)' : 'rgba(148, 163, 184, 0.06)';
+    ctx.lineWidth = isMajor ? 1 : 0.5;
+    ctx.beginPath();
+    ctx.moveTo(px, ty);
+    ctx.lineTo(px, ty + th);
+    ctx.stroke();
+
+    if (isMajor && x > 0 && x < state.tableWidth) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`${x}"`, px, ty - 4);
+    }
+  }
+  for (let y = 0; y <= state.tableHeight; y++) {
+    const py = ty + y * vp.scale;
+    const isMajor = y % 6 === 0;
+    ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.22)' : 'rgba(148, 163, 184, 0.06)';
+    ctx.lineWidth = isMajor ? 1 : 0.5;
+    ctx.beginPath();
+    ctx.moveTo(tx, py);
+    ctx.lineTo(tx + tw, py);
+    ctx.stroke();
+
+    if (isMajor && y > 0 && y < state.tableHeight) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${y}"`, tx - 5, py);
+    }
+  }
+
+  // Table border
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(tx, ty, tw, th);
+
+  // Terrains
+  for (const terrain of state.terrains) {
+    drawTerrainPiece(ctx, terrain, vp, state.selectedTerrainId === terrain.id);
+  }
+
+  // Objectives (with 3" capture aura)
+  for (const obj of state.objectives) {
+    const p = worldToScreen(obj, vp);
+    const auraR = 3 * vp.scale;
+    const color =
+      obj.owner === 'player'
+        ? '#3b82f6'
+        : obj.owner === 'ai'
+          ? '#ef4444'
+          : '#f59e0b';
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, auraR, 0, Math.PI * 2);
+    ctx.fillStyle =
+      obj.owner === 'player'
+        ? 'rgba(59, 130, 246, 0.10)'
+        : obj.owner === 'ai'
+          ? 'rgba(239, 68, 68, 0.10)'
+          : 'rgba(245, 158, 11, 0.08)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(9, 0.65 * vp.scale), 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${obj.id}`, p.x, p.y);
+    ctx.restore();
+  }
+
+  // AI movement path preview
+  if (overlay.aiPath.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    const p0 = worldToScreen(overlay.aiPath[0], vp);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < overlay.aiPath.length; i++) {
+      const pi = worldToScreen(overlay.aiPath[i], vp);
+      ctx.lineTo(pi.x, pi.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Selected unit movement & weapon range circles
+  const selectedUnit = state.units.find((u) => u.id === state.selectedUnitId);
+  if (selectedUnit && selectedUnit.activity !== 'destroyed' && state.showRanges) {
+    const alive = selectedUnit.models.filter((m) => m.alive);
+    if (alive.length > 0) {
+      const anchor = {
+        x: alive.reduce((s, m) => s + m.startX, 0) / alive.length,
+        y: alive.reduce((s, m) => s + m.startY, 0) / alive.length,
+      };
+      const ap = worldToScreen(anchor, vp);
+      const advR = getEffectiveMaxMove(selectedUnit, 'advance', state.terrains) * vp.scale;
+      const rushR = getEffectiveMaxMove(selectedUnit, 'rush', state.terrains) * vp.scale;
+
+      ctx.save();
+      ctx.setLineDash([6, 5]);
+      // Advance ring
+      ctx.beginPath();
+      ctx.arc(ap.x, ap.y, advR, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Rush/Charge ring
+      ctx.beginPath();
+      ctx.arc(ap.x, ap.y, rushR, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      // Selected weapon range ring from current centroid
+      const selectedWeapon =
+        selectedUnit.weapons.find((w) => w.id === state.selectedWeaponId) ??
+        selectedUnit.weapons.find((w) => w.range > 0);
+      if (selectedWeapon && selectedWeapon.range > 0) {
+        const curCenter = worldToScreen(getUnitCentroid(selectedUnit), vp);
+        ctx.beginPath();
+        ctx.arc(curCenter.x, curCenter.y, selectedWeapon.range * vp.scale, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  // LOS rays between selected unit and target unit
+  const targetUnit = state.units.find((u) => u.id === state.targetUnitId);
+  if (
+    state.showLos &&
+    selectedUnit &&
+    targetUnit &&
+    selectedUnit.id !== targetUnit.id &&
+    selectedUnit.activity !== 'destroyed' &&
+    targetUnit.activity !== 'destroyed'
+  ) {
+    const selectedWeapon = selectedUnit.weapons.find((w) => w.id === state.selectedWeaponId);
+    const los = evaluateUnitLOS(
+      selectedUnit,
+      targetUnit,
+      state.terrains,
+      selectedWeapon && selectedWeapon.range > 0 ? selectedWeapon.range : undefined,
+    );
+    ctx.save();
+    for (const ray of los.rays) {
+      const a = worldToScreen(ray.from, vp);
+      const b = worldToScreen(ray.to, vp);
+      ctx.strokeStyle =
+        ray.status === 'clear'
+          ? 'rgba(74, 222, 128, 0.85)'
+          : ray.status === 'cover'
+            ? 'rgba(250, 204, 21, 0.9)'
+            : 'rgba(248, 113, 113, 0.7)';
+      ctx.lineWidth = ray.status === 'blocked' ? 1.5 : 2;
+      if (ray.status === 'blocked') ctx.setLineDash([4, 4]);
+      else ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Distance + LOS badge at midpoint
+    const c1 = worldToScreen(getUnitCentroid(selectedUnit), vp);
+    const c2 = worldToScreen(getUnitCentroid(targetUnit), vp);
+    const mx = (c1.x + c2.x) / 2;
+    const my = (c1.y + c2.y) / 2;
+    const statusText =
+      los.status === 'clear'
+        ? 'CLEAR'
+        : los.status === 'cover'
+          ? 'COVER +1'
+          : 'BLOCKED';
+    const badge = `${los.minDistance.toFixed(1)}" • ${statusText}`;
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    const twBadge = ctx.measureText(badge).width + 14;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(mx - twBadge / 2, my - 11, twBadge, 22);
+    ctx.strokeStyle =
+      los.status === 'clear' ? '#4ade80' : los.status === 'cover' ? '#facc15' : '#f87171';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(mx - twBadge / 2, my - 11, twBadge, 22);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badge, mx, my);
+    ctx.restore();
+  }
+
+  // Draw all units & individual model bases
+  for (const unit of state.units) {
+    if (unit.activity === 'destroyed') continue;
+    const alive = unit.models.filter((m) => m.alive);
+    if (alive.length === 0) continue;
+
+    const isSelected = unit.id === state.selectedUnitId;
+    const isTarget = unit.id === state.targetUnitId;
+    const coherency = checkUnitCoherency(unit);
+
+    // Subtle cohesion tether between models of selected unit
+    if (isSelected && alive.length > 1) {
+      const cent = worldToScreen(getUnitCentroid(unit), vp);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.lineWidth = 1;
+      for (const m of alive) {
+        const mp = worldToScreen(m, vp);
+        ctx.beginPath();
+        ctx.moveTo(cent.x, cent.y);
+        ctx.lineTo(mp.x, mp.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (const m of alive) {
+      const mp = worldToScreen(m, vp);
+      const rPx = Math.max(7, m.radius * vp.scale);
+      const isBrokenCoherency = coherency.brokenModelIds.includes(m.id);
+      const isSelectedModel = isSelected && state.selectedModelId === m.id;
+
+      ctx.save();
+      // Outer highlight ring
+      if (isSelected || isTarget || isBrokenCoherency) {
+        ctx.beginPath();
+        ctx.arc(mp.x, mp.y, rPx + 3.5, 0, Math.PI * 2);
+        ctx.strokeStyle = isBrokenCoherency
+          ? '#ef4444'
+          : isTarget
+            ? '#facc15'
+            : isSelectedModel
+              ? '#ffffff'
+              : '#38bdf8';
+        ctx.lineWidth = isSelectedModel || isBrokenCoherency ? 2.5 : 2;
+        if (isBrokenCoherency) ctx.setLineDash([3, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Model base circle
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, rPx, 0, Math.PI * 2);
+      const baseFill =
+        unit.side === 'player'
+          ? unit.activity === 'activated'
+            ? '#1e3a5f'
+            : '#2563eb'
+          : unit.activity === 'activated'
+            ? '#5c1d24'
+            : '#dc2626';
+      ctx.fillStyle = baseFill;
+      ctx.fill();
+      ctx.strokeStyle = unit.morale === 'shaken' ? '#f59e0b' : '#e2e8f0';
+      ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
+      ctx.stroke();
+
+      // Label inside base
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.max(8, Math.min(11, rPx * 0.85))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.label, mp.x, mp.y);
+
+      // Tough HP bar above model if maxWounds > 1
+      if (m.maxWounds > 1) {
+        const bw = Math.max(18, rPx * 1.8);
+        const bh = 4;
+        const bx = mp.x - bw / 2;
+        const by = mp.y - rPx - 8;
+        const hpRatio = Math.max(0, (m.maxWounds - m.wounds) / m.maxWounds);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
+        ctx.fillRect(bx, by, bw * hpRatio, bh);
+      }
+      ctx.restore();
+    }
+
+    // Unit name plate above centroid
+    const cent = worldToScreen(getUnitCentroid(unit), vp);
+    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 14;
+    const moved = isSelected ? getUnitMaxMovedDistance(unit) : 0;
+    const plateText =
+      isSelected && moved > 0.1
+        ? `${unit.name} (${moved.toFixed(1)}")`
+        : `${unit.name} [${alive.length}/${unit.models.length}]`;
+    ctx.save();
+    ctx.font = '600 10.5px system-ui, sans-serif';
+    const pw = ctx.measureText(plateText).width + 10;
+    ctx.fillStyle = isSelected ? 'rgba(14, 165, 233, 0.92)' : 'rgba(15, 23, 42, 0.82)';
+    ctx.fillRect(cent.x - pw / 2, topY - 8, pw, 16);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(plateText, cent.x, topY);
+    ctx.restore();
+  }
+
+  // Interactive ruler / LOS measure tool
+  if (overlay.measureStart && overlay.measureEnd) {
+    const a = worldToScreen(overlay.measureStart, vp);
+    const b = worldToScreen(overlay.measureEnd, vp);
+    const d = distPoints(overlay.measureStart, overlay.measureEnd);
+    const losRay = evaluateModelLOS(
+      { id: 'm1', x: overlay.measureStart.x, y: overlay.measureStart.y, radius: 0.1 },
+      { id: 'm2', x: overlay.measureEnd.x, y: overlay.measureEnd.y, radius: 0.1 },
+      state.terrains,
+    );
+
+    ctx.save();
+    ctx.strokeStyle =
+      losRay.status === 'clear' ? '#4ade80' : losRay.status === 'cover' ? '#facc15' : '#f87171';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    const label = `${d.toFixed(1)}" (${losRay.status.toUpperCase()})`;
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    const bw = ctx.measureText(label).width + 16;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(mx - bw / 2, my - 12, bw, 24);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeRect(mx - bw / 2, my - 12, bw, 24);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my);
+    ctx.restore();
+  }
+}
+
+// === src/styles.ts ===
+const APP_STYLES = `
+:root {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-2: #1e293b;
+  --border: #334155;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --player: #3b82f6;
+  --ai: #ef4444;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-size: 14px;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand h1 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--accent);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pill-player { border-color: var(--player); color: #93c5fd; }
+.pill-ai { border-color: var(--ai); color: #fca5a5; }
+.pill-warn { border-color: var(--warn); color: #fde68a; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); background: #273549; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #0369a1; }
+.btn-success { background: #15803d; border-color: #4ade80; color: #fff; }
+.btn-danger { background: #991b1b; border-color: #f87171; color: #fff; }
+.btn-active { background: #0369a1; border-color: #38bdf8; color: #fff; }
+.btn-sm { padding: 4px 8px; font-size: 12px; }
+
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvas-pane {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  background: #090d16;
+}
+
+#tabletop-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+#tabletop-canvas.is-measuring { cursor: crosshair; }
+#tabletop-canvas:active { cursor: grabbing; }
+
+.canvas-hud {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.sidebar {
+  width: 380px;
+  max-width: 44vw;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 12px;
+  gap: 12px;
+}
+
+.card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.card h2, .card h3 {
+  margin: 0 0 8px 0;
+  font-size: 13.5px;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.muted { color: var(--muted); font-size: 12px; }
+.small { font-size: 12px; }
+
+.setup-container {
+  max-width: 1060px;
+  margin: 18px auto;
+  padding: 0 16px 24px;
+  overflow-y: auto;
+  width: 100%;
+}
+.setup-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 14px 0;
+}
+textarea.roster-input {
+  width: 100%;
+  min-height: 220px;
+  background: #0b1120;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
+select, input[type="number"], input[type="text"] {
+  background: #0b1120;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+select { width: 100%; }
+
+.unit-list-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(15, 23, 42, 0.5);
+  margin-bottom: 5px;
+  cursor: pointer;
+}
+.unit-list-item:hover { border-color: var(--border); }
+.unit-list-item.is-selected { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+.unit-list-item.is-target { border-color: var(--warn); background: rgba(245, 158, 11, 0.14); }
+.unit-list-item.is-done { opacity: 0.55; }
+.unit-list-item.is-dead { opacity: 0.35; text-decoration: line-through; }
+
+.attack-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.manual-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.manual-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.log-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.log-entry {
+  font-size: 12px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.65);
+  border-left: 3px solid var(--border);
+}
+.log-entry.player { border-left-color: var(--player); }
+.log-entry.ai { border-left-color: var(--ai); }
+.log-entry.system { border-left-color: var(--warn); }
+
+.legend-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+@media (max-width: 900px) {
+  .workspace { flex-direction: column; }
+  .sidebar { width: 100%; max-width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }
+  .setup-grid { grid-template-columns: 1fr; }
+}
+`;
+
+// === src/main.ts ===
+const STORAGE_KEY = 'opr_tabletop_2d_v1';
+
+let state                = createInitialState('skirmish');
+let undoStack           = [];
+let zoom = 1;
+let panX = 0;
+let panY = 0;
+let lastVp                           = null;
+const overlay                     = {
+  measureStart: null,
+  measureEnd: null,
+  aiPath: [],
+  hoverWorld: null,
+};
+
+// Drag interaction state
+let dragKind                                                                          = 'none';
+let dragLastWorld              = null;
+let dragLastScreen              = null;
+let dragObjId                = null;
+let dragMoved = false;
+
+function createInitialState(scale           )                {
+  const { width, height } = getTableDimensions(scale);
+  return {
+    phase: 'setup',
+    scale,
+    tableWidth: width,
+    tableHeight: height,
+    round: 1,
+    maxRounds: 4,
+    turnSide: 'player',
+    rollMode: 'auto',
+    dragMode: 'unit',
+    playerRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_PLAYER : DEMO_FULL_PLAYER,
+    aiRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_AI : DEMO_FULL_AI,
+    terrains: generateBalancedTerrain(scale),
+    objectives: createDefaultObjectives(scale),
+    units: [],
+    selectedUnitId: null,
+    selectedModelId: null,
+    targetUnitId: null,
+    selectedWeaponId: null,
+    selectedTerrainId: null,
+    showRanges: true,
+    showLos: true,
+    measureMode: false,
+    log: [],
+  };
+}
+
+function escapeHtml(text        )         {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pushUndo()       {
+  undoStack.push(JSON.stringify(state));
+  if (undoStack.length > 25) undoStack.shift();
+}
+
+function saveState()       {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadState()       {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw)                 ;
+      if (parsed && parsed.phase && Array.isArray(parsed.terrains)) {
+        state = parsed;
+      }
+    }
+  } catch {
+    // ignore corrupted save
+  }
+}
+
+function addLog(side                            , summary        , details         )       {
+  state.log.unshift({
+    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    round: state.round,
+    side,
+    summary,
+    details,
+  });
+  if (state.log.length > 60) state.log.pop();
+}
+
+function buildUnitsFromRosters()       {
+  const detected =
+    detectScaleFromRoster(state.playerRosterRaw) ?? detectScaleFromRoster(state.aiRosterRaw);
+  if (detected && detected !== state.scale) {
+    state.scale = detected;
+    const dim = getTableDimensions(detected);
+    state.tableWidth = dim.width;
+    state.tableHeight = dim.height;
+    state.terrains = generateBalancedTerrain(detected);
+    state.objectives = createDefaultObjectives(detected);
+  }
+
+  const playerUnits = parseRosterToUnits(
+    state.playerRosterRaw,
+    'player',
+    state.scale,
+    state.tableWidth,
+    state.tableHeight,
+  );
+  const aiUnits = parseRosterToUnits(
+    state.aiRosterRaw,
+    'ai',
+    state.scale,
+    state.tableWidth,
+    state.tableHeight,
+  );
+  state.units = [...playerUnits, ...aiUnits];
+  state.round = 1;
+  state.turnSide = 'player';
+  state.selectedUnitId = playerUnits[0]?.id ?? null;
+  state.selectedModelId = null;
+  state.targetUnitId = null;
+  state.selectedWeaponId = playerUnits[0]?.weapons[0]?.id ?? null;
+  state.log = [];
+  overlay.aiPath = [];
+  addLog(
+    'system',
+    `Załadowano bitwę (${state.scale === 'skirmish' ? 'Skirmish 48"×48"' : 'Pełna Skala 72"×48"'}): Gracz ${playerUnits.length} unitów vs AI ${aiUnits.length} unitów.`,
+  );
+}
+
+function renderSetupView()         {
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <h1>⚔️ OPR Tabletop 2D (Co-Op vs AI)</h1>
+        <span class="pill">Widok z góry • LOS • Osłony • Auto/Ręczne kości</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
+        <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
+      </div>
+    </header>
+    <div class="setup-container">
+      <div class="card">
+        <h2>1. Wybierz skalę stołu i wklej rozpiski z ArmyForge</h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <button class="btn ${state.scale === 'skirmish' ? 'btn-active' : ''}" data-action="set-scale" data-scale="skirmish">
+            Skirmish — GFF / AoFS (48"×48")
+          </button>
+          <button class="btn ${state.scale === 'full' ? 'btn-active' : ''}" data-action="set-scale" data-scale="full">
+            Pełna Skala — GF / AoF (72"×48")
+          </button>
+          <span class="muted">Skala jest też wykrywana automatycznie z nagłówka [GFF]/[AOFS]/[GF]/[AOF].</span>
+        </div>
+
+        <div class="setup-grid">
+          <div>
+            <div class="row-between" style="margin-bottom:6px;">
+              <strong style="color:#93c5fd;">🔵 Rozpiska Gracza (ArmyForge Text)</strong>
+            </div>
+            <textarea class="roster-input" id="player-roster-input">${escapeHtml(state.playerRosterRaw)}</textarea>
+          </div>
+          <div>
+            <div class="row-between" style="margin-bottom:6px;">
+              <strong style="color:#fca5a5;">🔴 Rozpiska AI (ArmyForge Text)</strong>
+            </div>
+            <textarea class="roster-input" id="ai-roster-input">${escapeHtml(state.aiRosterRaw)}</textarea>
+          </div>
+        </div>
+
+        <div class="row-between">
+          <span class="muted">Wskazówka: w edytorze stołu możesz przesuwać/obracać 4 typy terenów (Blocking, Cover, Difficult, Dangerous) oraz ustawić początkowe pozycje modeli.</span>
+          <div class="row">
+            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu i Terenów</button>
+            <button class="btn btn-primary" data-action="go-play">▶️ Rozpocznij Bitwę</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTerrainSidebar()         {
+  const selected = state.terrains.find((t) => t.id === state.selectedTerrainId);
+  return `
+    <div class="card">
+      <h2>🗺️ Edytor Stołu (${state.tableWidth}"×${state.tableHeight}")</h2>
+      <p class="muted" style="margin-top:0;">Przeciągaj tereny, znaczniki celów lub modele bezpośrednio na mapie. Kółko myszy = zoom.</p>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-primary" data-action="regen-terrain">🎲 Losuj nowy stół</button>
+        <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="blocking">+ 🧱 Blocking</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="cover">+ 🛡️ Cover</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="difficult">+ 🌲 Difficult</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-kind="dangerous">+ ☢️ Dangerous</button>
+      </div>
+    </div>
+
+    ${
+      selected
+        ? `
+      <div class="card">
+        <h3>Wybrany teren: ${escapeHtml(selected.name)}</h3>
+        <div class="muted" style="margin-bottom:8px;">${escapeHtml(TERRAIN_META[selected.kind].shortDesc)}</div>
+        <div class="row" style="margin-bottom:6px;">
+          <button class="btn btn-sm" data-action="rotate-terrain" data-delta="-15">↺ -15°</button>
+          <button class="btn btn-sm" data-action="rotate-terrain" data-delta="15">↻ +15°</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="1" data-dh="0">Szer. +1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="-1" data-dh="0">Szer. -1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="0" data-dh="1">Wys. +1"</button>
+          <button class="btn btn-sm" data-action="resize-terrain" data-dw="0" data-dh="-1">Wys. -1"</button>
+        </div>
+        <button class="btn btn-danger btn-sm" data-action="delete-terrain">Usuń teren</button>
+      </div>
+    `
+        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby go obrócić, zmienić rozmiar lub usunąć.</span></div>`
+    }
+
+    <div class="card">
+      <h3>Legenda terenów OPR</h3>
+      <div class="legend-grid">
+        <div>🧱 <strong>Blocking:</strong> blokuje LOS i ruch</div>
+        <div>🛡️ <strong>Cover:</strong> +1 Defense w ostrzale</div>
+        <div>🌲 <strong>Difficult:</strong> ruch maks. 6"</div>
+        <div>☢️ <strong>Dangerous:</strong> test na 1 przy wejściu</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <button class="btn" data-action="go-setup">← Rozpiski</button>
+        <button class="btn btn-success" data-action="start-battle-from-terrain">⚔️ Start Bitwy</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSelectedUnitCard(unit              )         {
+  const alive = unit.models.filter((m) => m.alive).length;
+  const moved = getUnitMaxMovedDistance(unit);
+  const coherency = checkUnitCoherency(unit);
+  const target = state.units.find((u) => u.id === state.targetUnitId && u.id !== unit.id);
+  const selectedWeapon =
+    unit.weapons.find((w) => w.id === state.selectedWeaponId) ?? unit.weapons[0] ?? null;
+
+  const weaponOptions = unit.weapons
+    .map(
+      (w) =>
+        `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}</option>`,
+    )
+    .join('');
+
+  let combatHtml = `<div class="muted" style="margin-top:6px;">Kliknij wrogą jednostkę na mapie (lub na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+  if (target && selectedWeapon && target.activity !== 'destroyed') {
+    const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
+    const los = evaluateUnitLOS(
+      unit,
+      target,
+      state.terrains,
+      selectedWeapon.range > 0 ? selectedWeapon.range : undefined,
+    );
+    const losLabel =
+      selectedWeapon.range === 0
+        ? `Walka wręcz (${los.minDistance.toFixed(1)}")`
+        : los.status === 'clear'
+          ? `🟢 CLEAR (${los.minDistance.toFixed(1)}", ${los.shootersWithLos}/${los.totalAliveShooters} modeli)`
+          : los.status === 'cover'
+            ? `🟡 COVER +1 Def (${los.minDistance.toFixed(1)}", ${los.shootersWithLos}/${los.totalAliveShooters} modeli)`
+            : `🔴 BLOCKED / poza zasięgiem (${los.minDistance.toFixed(1)}")`;
+
+    const notesHtml =
+      plan.notes.length > 0
+        ? `<div class="muted">Modyfikatory: ${escapeHtml(plan.notes.join(' • '))}</div>`
+        : '';
+
+    const rollControls =
+      state.rollMode === 'auto'
+        ? `<button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
+             🎲 Rzuć automatycznie (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+           </button>`
+        : `
+          <div class="small" style="color:#fde68a;">
+            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu na <strong>${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
+          </div>
+          <div class="manual-grid">
+            <label>Trafienia (Hits)
+              <input type="number" id="manual-hits" min="0" max="200" value="${Math.round(plan.totalAttacks * ((7 - plan.hitTarget) / 6))}" />
+            </label>
+            <label>Nieudane obrony (Wounds)
+              <input type="number" id="manual-wounds" min="0" max="200" value="0" />
+            </label>
+            ${
+              plan.targetRegeneration
+                ? `<label>Obronione przez Regen (5+)
+                     <input type="number" id="manual-regen" min="0" max="200" value="0" />
+                   </label>`
+                : ''
+            }
+          </div>
+          <button class="btn btn-success" data-action="execute-manual-attack">
+            ✅ Zastosuj wynik z fizycznych kości
+          </button>
+        `;
+
+    combatHtml = `
+      <div class="attack-box">
+        <div class="row-between">
+          <strong>Cel: ${escapeHtml(target.name)}</strong>
+          <span class="small">${losLabel}</span>
+        </div>
+        <div class="small">
+          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
+        </div>
+        ${notesHtml}
+        ${rollControls}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <h2>
+        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)}</span>
+        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${alive}/${unit.models.length}</span>
+      </h2>
+      ${unit.rawRules ? `<div class="muted" style="margin-bottom:6px;">${escapeHtml(unit.rawRules)}</div>` : ''}
+      <div class="row-between small" style="margin-bottom:6px;">
+        <span>Przebyty ruch: <strong>${moved.toFixed(1)}"</strong></span>
+        ${
+          !coherency.coherent
+            ? `<span style="color:#f87171;font-weight:700;">⚠️ Złamana kohezja (&gt;1")!</span>`
+            : `<span style="color:#4ade80;">✓ Kohezja OK</span>`
+        }
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn btn-sm ${unit.morale === 'shaken' ? 'btn-danger' : ''}" data-action="toggle-morale" data-unit-id="${escapeHtml(unit.id)}">
+          Morale: ${unit.morale === 'shaken' ? 'SHAKEN' : 'Normal'}
+        </button>
+        <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
+        <button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">
+          ✓ Zakończ aktywację
+        </button>
+      </div>
+      ${
+        unit.weapons.length > 0
+          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń do ataku / zasięgu:</label>
+             <select id="weapon-select">${weaponOptions}</select>`
+          : ''
+      }
+      ${combatHtml}
+    </div>
+  `;
+}
+
+function renderPlaySidebar()         {
+  const selected = state.units.find((u) => u.id === state.selectedUnitId);
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
+  const roundDone = canEndRound(state);
+
+  const renderList = (side                 ) =>
+    state.units
+      .filter((u) => u.side === side)
+      .map((u) => {
+        const alive = u.models.filter((m) => m.alive).length;
+        const cls = [
+          'unit-list-item',
+          u.id === state.selectedUnitId ? 'is-selected' : '',
+          u.id === state.targetUnitId ? 'is-target' : '',
+          u.activity === 'activated' ? 'is-done' : '',
+          u.activity === 'destroyed' ? 'is-dead' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `
+          <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
+            <div>
+              <strong>${escapeHtml(u.name)}</strong>
+              <span class="muted"> [${alive}/${u.models.length}]</span>
+              ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
+            </div>
+            <button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>
+          </div>
+        `;
+      })
+      .join('');
+
+  const logHtml =
+    state.log.length === 0
+      ? '<div class="muted">Brak wpisów.</div>'
+      : state.log
+          .slice(0, 25)
+          .map(
+            (e) => `
+          <div class="log-entry ${e.side}">
+            <div><strong>[R${e.round}]</strong> ${escapeHtml(e.summary)}</div>
+            ${e.details ? `<div class="muted">${escapeHtml(e.details)}</div>` : ''}
+          </div>
+        `,
+          )
+          .join('');
+
+  return `
+    <div class="card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
+        <span class="pill pill-player">🔵 Znaczniki: ${playerObj}</span>
+        <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 ? 'disabled' : ''}>
+          🤖 Wykonaj Ruch AI (${readyAi})
+        </button>
+        <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round">
+          ⏭️ Zakończ Rundę
+        </button>
+      </div>
+    </div>
+
+    ${
+      selected
+        ? renderSelectedUnitCard(selected)
+        : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
+    }
+
+    <div class="card">
+      <h3>🔵 Jednostki Gracza</h3>
+      ${renderList('player')}
+      <h3 style="margin-top:10px;">🔴 Jednostki AI</h3>
+      ${renderList('ai')}
+    </div>
+
+    <div class="card">
+      <h3>📜 Dziennik Bitwy</h3>
+      <div class="log-list">${logHtml}</div>
+    </div>
+  `;
+}
+
+function renderTabletopShell()         {
+  const isTerrain = state.phase === 'terrain';
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <h1>⚔️ OPR Tabletop 2D</h1>
+        <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
+      </div>
+      <div class="toolbar">
+        <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
+          🧲 Ruch: Cały oddział
+        </button>
+        <button class="btn btn-sm ${state.dragMode === 'model' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="model" title="Przesuwanie pojedynczych podstawek (albo przytrzymaj Shift)">
+          👤 Pojedynczy model
+        </button>
+        <button class="btn btn-sm ${state.rollMode === 'auto' ? 'btn-active' : ''}" data-action="set-roll-mode" data-mode="auto">
+          🎲 Rzuty: Auto
+        </button>
+        <button class="btn btn-sm ${state.rollMode === 'manual' ? 'btn-active' : ''}" data-action="set-roll-mode" data-mode="manual">
+          ✋ Ręczne kości
+        </button>
+        <button class="btn btn-sm ${state.measureMode ? 'btn-active' : ''}" data-action="toggle-measure">
+          📏 Miarka & LOS
+        </button>
+        <button class="btn btn-sm ${state.showRanges ? 'btn-active' : ''}" data-action="toggle-ranges">
+          ⭕ Zasięgi
+        </button>
+        <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
+        <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
+        <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
+          ${isTerrain ? '⚔️ Gra' : '🗺️ Teren'}
+        </button>
+        <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
+      </div>
+    </header>
+    <div class="workspace">
+      <div class="canvas-pane">
+        <canvas id="tabletop-canvas" class="${state.measureMode ? 'is-measuring' : ''}"></canvas>
+        <div class="canvas-hud">
+          <span>LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom</span>
+        </div>
+      </div>
+      <aside class="sidebar">
+        ${isTerrain ? renderTerrainSidebar() : renderPlaySidebar()}
+      </aside>
+    </div>
+  `;
+}
+
+function redrawCanvas()       {
+  const canvas = document.getElementById('tabletop-canvas')                            ;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetW = Math.max(300, Math.floor(rect.width * dpr));
+  const targetH = Math.max(240, Math.floor(rect.height * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  lastVp = computeViewport(
+    canvas.width,
+    canvas.height,
+    state.tableWidth,
+    state.tableHeight,
+    zoom,
+    panX * dpr,
+    panY * dpr,
+  );
+  renderTabletopCanvas(canvas, state, lastVp, overlay);
+}
+
+function getCanvasPoint(canvas                   , e            )                                          {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = canvas.width / Math.max(1, rect.width);
+  const sx = (e.clientX - rect.left) * dpr;
+  const sy = (e.clientY - rect.top) * dpr;
+  const vp =
+    lastVp ??
+    computeViewport(canvas.width, canvas.height, state.tableWidth, state.tableHeight, zoom, panX * dpr, panY * dpr);
+  return { sx, sy, world: screenToWorld(sx, sy, vp) };
+}
+
+function hitTestModel(world      )                                                 {
+  for (let i = state.units.length - 1; i >= 0; i--) {
+    const unit = state.units[i];
+    if (unit.activity === 'destroyed') continue;
+    for (const m of unit.models) {
+      if (!m.alive) continue;
+      if (distPoints(world, m) <= Math.max(m.radius, 0.75)) {
+        return { unit, modelId: m.id };
+      }
+    }
+  }
+  return null;
+}
+
+function attachCanvasEvents()       {
+  const canvas = document.getElementById('tabletop-canvas')                            ;
+  if (!canvas) return;
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    zoom = Math.max(0.6, Math.min(3.5, zoom * factor));
+    redrawCanvas();
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    const { sx, sy, world } = getCanvasPoint(canvas, e);
+    dragMoved = false;
+    dragLastWorld = world;
+    dragLastScreen = { x: sx, y: sy };
+
+    // Right or middle mouse button -> pan camera
+    if (e.button === 1 || e.button === 2) {
+      dragKind = 'pan';
+      return;
+    }
+
+    if (state.measureMode) {
+      dragKind = 'measure';
+      overlay.measureStart = world;
+      overlay.measureEnd = world;
+      redrawCanvas();
+      return;
+    }
+
+    // Check models first
+    const hitModel = hitTestModel(world);
+    if (hitModel) {
+      const prevSelected = state.units.find((u) => u.id === state.selectedUnitId);
+      // In play phase: clicking enemy while player unit is selected sets target!
+      if (
+        state.phase === 'play' &&
+        prevSelected &&
+        prevSelected.side !== hitModel.unit.side &&
+        !e.altKey
+      ) {
+        state.targetUnitId = hitModel.unit.id;
+        saveState();
+        renderApp();
+        return;
+      }
+
+      pushUndo();
+      if (state.selectedUnitId !== hitModel.unit.id) {
+        state.selectedUnitId = hitModel.unit.id;
+        state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
+        if (hitModel.unit.activity === 'ready') {
+          hitModel.unit.activity = 'active';
+          snapshotUnitStartPositions(hitModel.unit);
+        }
+      }
+      state.selectedModelId = hitModel.modelId;
+      state.selectedTerrainId = null;
+      dragKind = state.dragMode === 'model' || e.shiftKey ? 'model' : 'unit';
+      redrawCanvas();
+      return;
+    }
+
+    // Check objectives in terrain editor
+    if (state.phase === 'terrain') {
+      const hitObj = state.objectives.find((o) => distPoints(world, o) <= 1.2);
+      if (hitObj) {
+        pushUndo();
+        dragKind = 'objective';
+        dragObjId = hitObj.id;
+        return;
+      }
+
+      const hitTerrain = [...state.terrains].reverse().find((t) => pointInTerrain(world, t));
+      if (hitTerrain) {
+        pushUndo();
+        state.selectedTerrainId = hitTerrain.id;
+        dragKind = 'terrain';
+        renderApp();
+        return;
+      }
+    }
+
+    // Empty space -> pan
+    dragKind = 'pan';
+  });
+}
+
+function attachGlobalDragListeners()       {
+  window.addEventListener('mousemove', (e) => {
+    if (dragKind === 'none') return;
+    const activeCanvas = document.getElementById('tabletop-canvas')                            ;
+    if (!activeCanvas) return;
+    const { sx, sy, world } = getCanvasPoint(activeCanvas, e);
+
+    if (dragKind === 'pan' && dragLastScreen) {
+      const rect = activeCanvas.getBoundingClientRect();
+      const dpr = activeCanvas.width / Math.max(1, rect.width);
+      panX += (sx - dragLastScreen.x) / dpr;
+      panY += (sy - dragLastScreen.y) / dpr;
+      dragLastScreen = { x: sx, y: sy };
+      redrawCanvas();
+      return;
+    }
+
+    if (dragKind === 'measure') {
+      overlay.measureEnd = world;
+      redrawCanvas();
+      return;
+    }
+
+    if (!dragLastWorld) return;
+    const dx = world.x - dragLastWorld.x;
+    const dy = world.y - dragLastWorld.y;
+    if (Math.hypot(dx, dy) < 0.01) return;
+    dragMoved = true;
+
+    if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
+      const unit = state.units.find((u) => u.id === state.selectedUnitId);
+      if (unit) {
+        moveUnitOrModel(
+          unit,
+          dragKind === 'model' ? state.selectedModelId : null,
+          dx,
+          dy,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+        );
+      }
+    } else if (dragKind === 'terrain' && state.selectedTerrainId) {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (t) {
+        t.x = Math.max(1, Math.min(state.tableWidth - 1, t.x + dx));
+        t.y = Math.max(1, Math.min(state.tableHeight - 1, t.y + dy));
+      }
+    } else if (dragKind === 'objective' && dragObjId !== null) {
+      const o = state.objectives.find((x) => x.id === dragObjId);
+      if (o) {
+        o.x = Math.max(2, Math.min(state.tableWidth - 2, o.x + dx));
+        o.y = Math.max(2, Math.min(state.tableHeight - 2, o.y + dy));
+      }
+    }
+
+    dragLastWorld = world;
+    redrawCanvas();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (dragKind === 'none') return;
+    const ended = dragKind;
+    dragKind = 'none';
+    dragLastWorld = null;
+    dragLastScreen = null;
+    dragObjId = null;
+
+    if (ended === 'unit' || ended === 'model' || ended === 'terrain' || ended === 'objective') {
+      if (!dragMoved && undoStack.length > 0) {
+        undoStack.pop();
+      }
+      saveState();
+      renderApp();
+    }
+  });
+}
+
+function syncSetupTextareas()       {
+  const pEl = document.getElementById('player-roster-input')                              ;
+  const aEl = document.getElementById('ai-roster-input')                              ;
+  if (pEl) state.playerRosterRaw = pEl.value;
+  if (aEl) state.aiRosterRaw = aEl.value;
+}
+
+function handleAction(action        , el             )       {
+  switch (action) {
+    case 'load-demo-skirmish': {
+      state = createInitialState('skirmish');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'load-demo-full': {
+      state = createInitialState('full');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-scale': {
+      syncSetupTextareas();
+      const sc = (el.dataset.scale             ) || 'skirmish';
+      state.scale = sc;
+      const dim = getTableDimensions(sc);
+      state.tableWidth = dim.width;
+      state.tableHeight = dim.height;
+      state.terrains = generateBalancedTerrain(sc);
+      state.objectives = createDefaultObjectives(sc);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-setup': {
+      state.phase = 'setup';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-terrain': {
+      syncSetupTextareas();
+      if (state.units.length === 0) buildUnitsFromRosters();
+      state.phase = 'terrain';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'go-play': {
+      syncSetupTextareas();
+      buildUnitsFromRosters();
+      state.phase = 'play';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'start-battle-from-terrain': {
+      state.phase = 'play';
+      state.selectedTerrainId = null;
+      for (const u of state.units) snapshotUnitStartPositions(u);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'regen-terrain': {
+      pushUndo();
+      state.terrains = generateBalancedTerrain(state.scale);
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'clear-terrain': {
+      pushUndo();
+      state.terrains = [];
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'add-terrain': {
+      pushUndo();
+      const kind = (el.dataset.kind               ) || 'blocking';
+      const id = `ter-${Date.now()}`;
+      state.terrains.push({
+        id,
+        name: TERRAIN_META[kind].label.split('/')[0].trim(),
+        kind,
+        x: state.tableWidth / 2,
+        y: state.tableHeight / 2,
+        w: kind === 'cover' ? 6 : 5,
+        h: kind === 'cover' ? 2 : 4,
+        angle: 0,
+      });
+      state.selectedTerrainId = id;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'rotate-terrain': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.angle = (t.angle + Number(el.dataset.delta || 15)) % 360;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'resize-terrain': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.w = Math.max(1.5, Math.min(18, t.w + Number(el.dataset.dw || 0)));
+      t.h = Math.max(1.5, Math.min(18, t.h + Number(el.dataset.dh || 0)));
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'delete-terrain': {
+      if (!state.selectedTerrainId) return;
+      pushUndo();
+      state.terrains = state.terrains.filter((x) => x.id !== state.selectedTerrainId);
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-drag-mode': {
+      state.dragMode = (el.dataset.mode                    ) || 'unit';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-roll-mode': {
+      state.rollMode = (el.dataset.mode                     ) || 'auto';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-measure': {
+      state.measureMode = !state.measureMode;
+      if (!state.measureMode) {
+        overlay.measureStart = null;
+        overlay.measureEnd = null;
+      }
+      renderApp();
+      return;
+    }
+    case 'toggle-ranges': {
+      state.showRanges = !state.showRanges;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'reset-view': {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      redrawCanvas();
+      return;
+    }
+    case 'undo': {
+      const prev = undoStack.pop();
+      if (prev) {
+        state = JSON.parse(prev)                 ;
+        saveState();
+        renderApp();
+      }
+      return;
+    }
+    case 'pick-unit': {
+      const id = el.dataset.unitId;
+      const u = state.units.find((x) => x.id === id);
+      if (!u || u.activity === 'destroyed') return;
+      state.selectedUnitId = u.id;
+      state.selectedWeaponId = u.weapons[0]?.id ?? null;
+      if (u.activity === 'ready') {
+        u.activity = 'active';
+        snapshotUnitStartPositions(u);
+      }
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-target': {
+      const id = el.dataset.unitId;
+      if (id && id !== state.selectedUnitId) {
+        state.targetUnitId = id;
+        saveState();
+        renderApp();
+      }
+      return;
+    }
+    case 'toggle-morale': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      u.morale = u.morale === 'shaken' ? 'normal' : 'shaken';
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'roll-morale': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      const roll = rollD6(1)[0];
+      const passed = roll >= u.quality;
+      if (!passed) u.morale = 'shaken';
+      addLog(
+        u.side,
+        `Test Morale dla ${u.name}: wyrzucono ${roll} (Q${u.quality}+) → ${passed ? 'ZDANY' : 'OBLANY (Shaken)'}.`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'finish-unit-activation': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      u.activity = 'activated';
+      addLog(u.side, `${u.name} kończy aktywację.`);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'execute-auto-attack': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const weapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !weapon) return;
+      pushUndo();
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, target);
+      attacker.hasAttacked = true;
+      const rollsText = [
+        res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
+        res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
+        res.regenRolls && res.regenRolls.length ? `Regen: [${res.regenRolls.join(', ')}]` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      addLog(
+        attacker.side,
+        `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+        rollsText,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'execute-manual-attack': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const weapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !weapon) return;
+      const hitsEl = document.getElementById('manual-hits')                           ;
+      const woundsEl = document.getElementById('manual-wounds')                           ;
+      const regenEl = document.getElementById('manual-regen')                           ;
+      const hits = Number(hitsEl?.value || 0);
+      const wounds = Number(woundsEl?.value || 0);
+      const regen = Number(regenEl?.value || 0);
+      pushUndo();
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const res = resolveManualAttack(plan, target, hits, wounds, regen);
+      attacker.hasAttacked = true;
+      if (attacker.side === 'ai') attacker.activity = 'activated';
+      addLog(
+        attacker.side,
+        `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'run-ai': {
+      pushUndo();
+      const result = runAiActivation(state);
+      if (result) {
+        overlay.aiPath = result.movedPath;
+        const details = result.autoResolution?.hitRolls
+          ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
+          : undefined;
+        addLog('ai', result.summary, details);
+      }
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'end-round': {
+      pushUndo();
+      const msg = advanceToNextRound(state);
+      overlay.aiPath = [];
+      addLog('system', msg);
+      saveState();
+      renderApp();
+      return;
+    }
+  }
+}
+
+function renderApp()       {
+  const root = document.getElementById('app');
+  if (!root) return;
+  root.innerHTML = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+
+  const weaponSelect = document.getElementById('weapon-select')                            ;
+  if (weaponSelect) {
+    weaponSelect.addEventListener('change', () => {
+      state.selectedWeaponId = weaponSelect.value;
+      saveState();
+      renderApp();
+    });
+  }
+
+  if (state.phase !== 'setup') {
+    attachCanvasEvents();
+    requestAnimationFrame(() => redrawCanvas());
+  }
+}
+
+function bootstrap()       {
+  const styleTag = document.createElement('style');
+  styleTag.textContent = APP_STYLES;
+  document.head.appendChild(styleTag);
+
+  loadState();
+  attachGlobalDragListeners();
+
+  document.addEventListener('click', (e) => {
+    const target = (e.target                      )?.closest('[data-action]')                      ;
+    if (!target) return;
+    e.stopPropagation();
+    const action = target.dataset.action;
+    if (action) handleAction(action, target);
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.phase !== 'setup') redrawCanvas();
+  });
+
+  renderApp();
+}
+
+bootstrap();
+
+})();
+  </script>
+</body>
+</html>
