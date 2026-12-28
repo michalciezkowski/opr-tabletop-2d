@@ -495,7 +495,10 @@ function getCommittedActiveUnit(): TabletopUnit | null {
   if (state.phase !== 'play') return null;
   return (
     state.units.find(
-      (u) => u.activity === 'active' && (u.hasMoved || u.hasAttacked),
+      (u) =>
+        u.activity !== 'activated' &&
+        u.activity !== 'destroyed' &&
+        (u.hasMoved || u.hasAttacked),
     ) ?? null
   );
 }
@@ -611,7 +614,7 @@ function renderTabletopShell(): string {
     <header class="topbar">
       <div class="brand">
         <h1>⚔️ OPR Tabletop 2D</h1>
-        <span class="pill">${state.tableWidth}"×${state.tableHeight}" • v0.6</span>
+        <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
       </div>
       <div class="toolbar">
         <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
@@ -766,10 +769,10 @@ function attachCanvasEvents(): void {
         if (curTarget && curTarget.side === hitModel.unit.side) {
           state.targetUnitId = null;
         }
-        if (hitModel.unit.activity === 'ready' && state.phase === 'play') {
-          hitModel.unit.activity = 'active';
-          snapshotUnitStartPositions(hitModel.unit);
-        }
+      }
+      if (hitModel.unit.activity === 'ready' && state.phase === 'play') {
+        hitModel.unit.activity = 'active';
+        snapshotUnitStartPositions(hitModel.unit);
       }
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
