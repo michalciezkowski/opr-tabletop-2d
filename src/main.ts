@@ -9,11 +9,14 @@ import {
   applyWoundsToUnit,
   buildAttackPlan,
   canUnitUseWeapon,
+  getEffectiveWeaponCount,
+  getUnitFearBonus,
   healUnitOneWound,
   isAssaultWeapon,
   resolveAutoAttack,
   resolveManualAttack,
   resolveMeleeCounterAttack,
+  resolveMoraleTest,
   rollD6,
 } from './combat.ts';
 import {
@@ -324,32 +327,46 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const isRushing = moved > maxAdvance + 0.15 || unit.currentAction === 'rush';
   const isInMelee = unit.currentAction === 'charge' || unit.attackKindUsed === 'melee';
 
+  const isShaken = unit.morale === 'shaken';
+
   const weaponOptions = unit.weapons
     .map((w) => {
       const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
+      const effCount = getEffectiveWeaponCount(unit, w);
+      const countNote =
+        unit.models.length > 1 && effCount !== w.count ? ` (${effCount}/${w.count} żywych)` : '';
       const assault = isAssaultWeapon(w);
       const rangedBlocked = w.range > 0 && !assault && (isRushing || isInMelee);
-      const blockTag = rangedBlocked
-        ? isInMelee
-          ? ' [⛔ Szarża — tylko Assault/Wręcz]'
-          : ' [⛔ Rush — brak strzału]'
-        : '';
-      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rangedBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${blockTag}</option>`;
+      const noCarrier = effCount <= 0;
+      const blockTag = isShaken
+        ? ' [⛔ SHAKEN]'
+        : noCarrier
+          ? ' [⛔ 0 modeli]'
+          : rangedBlocked
+            ? isInMelee
+              ? ' [⛔ Szarża — tylko Assault/Wręcz]'
+              : ' [⛔ Rush — brak strzału]'
+            : '';
+      const disabledAttr =
+        isShaken || noCarrier || rangedBlocked ? 'disabled style="color:#64748b;"' : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${disabledAttr}>${escapeHtml(w.raw)}${countNote}${usedTag}${blockTag}</option>`;
     })
     .join('');
 
   const selectedWeaponGrayed = Boolean(
     selectedWeapon &&
-      selectedWeapon.range > 0 &&
-      !isAssaultWeapon(selectedWeapon) &&
-      (isRushing || isInMelee),
+      (isShaken ||
+        getEffectiveWeaponCount(unit, selectedWeapon) <= 0 ||
+        (selectedWeapon.range > 0 && !isAssaultWeapon(selectedWeapon) && (isRushing || isInMelee))),
   );
 
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
-    : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+    : isShaken
+      ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
+      : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
-  if (target && selectedWeapon && !isActivated) {
+  if (target && selectedWeapon && !isActivated && !isShaken) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
     const los = evaluateUnitLOS(
@@ -477,7 +494,9 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         ${
           isActivated
             ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
-            : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ aktywację</button>`
+            : isShaken
+              ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}">🛡️ Odpocznij (zdejmij Shaken)</button>`
+              : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -777,10 +796,12 @@ function attachCanvasEvents(): void {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated units or units that already attacked cannot be dragged in play phase
+      // Hard lock: activated, Shaken, or units that already attacked cannot be dragged in play phase
       if (
         state.phase === 'play' &&
-        (hitModel.unit.activity === 'activated' || hitModel.unit.hasAttacked)
+        (hitModel.unit.activity === 'activated' ||
+          hitModel.unit.hasAttacked ||
+          hitModel.unit.morale === 'shaken')
       ) {
         saveState();
         renderApp();
@@ -1188,6 +1209,18 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
+    case 'rally-shaken': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
+      pushUndo();
+      u.morale = 'normal';
+      u.activity = 'activated';
+      u.currentAction = 'hold';
+      addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
+      saveState();
+      renderApp();
+      return;
+    }
     case 'finish-unit-activation': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
@@ -1245,21 +1278,37 @@ function handleAction(action: string, el: HTMLElement): void {
         .join(' | ');
       addLog(
         attacker.side,
-        `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+        `${attacker.name} → ${target.name}: ${res.summary}`,
         rollsText,
       );
-      // If melee and no more unused melee weapons left on attacker -> defender strikes back!
+      // Automatic Morale Test after shooting when target took casualties and is <= 50% strength
+      if (!isMelee && res.moraleTestNeeded && target.activity !== 'destroyed') {
+        const mRes = resolveMoraleTest(target, 'shooting');
+        addLog(target.side, mRes.summary);
+      }
+      // If melee and no more unused melee weapons left on attacker -> defender strikes back + melee Morale Test!
       const moreMeleeLeft = attacker.weapons.some(
         (w) => w.range === 0 && canUnitUseWeapon(attacker, w, state.terrains).ok,
       );
       if (isMelee && !moreMeleeLeft) {
+        const attackerWoundsDealt = res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        const defenderWoundsDealt = counter?.woundsDealt ?? 0;
         if (counter) {
           addLog(
             target.side,
             `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
             counter.details.join(' ; '),
           );
+        }
+        const attackerScore = attackerWoundsDealt + getUnitFearBonus(attacker);
+        const defenderScore = defenderWoundsDealt + getUnitFearBonus(target);
+        if (attackerScore > defenderScore && target.activity !== 'destroyed') {
+          const mRes = resolveMoraleTest(target, 'melee');
+          addLog(target.side, mRes.summary);
+        } else if (defenderScore > attackerScore && attacker.activity !== 'destroyed') {
+          const mRes = resolveMoraleTest(attacker, 'melee');
+          addLog(attacker.side, mRes.summary);
         }
       }
       saveState();
@@ -1278,11 +1327,15 @@ function handleAction(action: string, el: HTMLElement): void {
       );
       if (weaponsToFire.length === 0) return;
       pushUndo();
+      let totalAttackerWounds = 0;
+      let anyShootingMorale = false;
       for (const w of weaponsToFire) {
         if (target.activity === 'destroyed') break;
         const plan = buildAttackPlan(attacker, target, w, state.terrains);
         if (plan.totalAttacks === 0) continue;
         const res = resolveAutoAttack(plan, target);
+        totalAttackerWounds += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
+        if (res.moraleTestNeeded) anyShootingMorale = true;
         attacker.hasAttacked = true;
         attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), w.id];
         attacker.attackKindUsed = isRanged ? 'ranged' : 'melee';
@@ -1294,20 +1347,34 @@ function handleAction(action: string, el: HTMLElement): void {
           .join(' | ');
         addLog(
           attacker.side,
-          `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+          `${attacker.name} → ${target.name}: ${res.summary}`,
           rollsText,
         );
+      }
+      if (isRanged && anyShootingMorale && target.activity !== 'destroyed') {
+        const mRes = resolveMoraleTest(target, 'shooting');
+        addLog(target.side, mRes.summary);
       }
       if (!isRanged) {
         attacker.currentAction = 'charge';
         attacker.fatigued = true;
         const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        const defenderWounds = counter?.woundsDealt ?? 0;
         if (counter) {
           addLog(
             target.side,
             `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
             counter.details.join(' ; '),
           );
+        }
+        const attackerScore = totalAttackerWounds + getUnitFearBonus(attacker);
+        const defenderScore = defenderWounds + getUnitFearBonus(target);
+        if (attackerScore > defenderScore && target.activity !== 'destroyed') {
+          const mRes = resolveMoraleTest(target, 'melee');
+          addLog(target.side, mRes.summary);
+        } else if (defenderScore > attackerScore && attacker.activity !== 'destroyed') {
+          const mRes = resolveMoraleTest(attacker, 'melee');
+          addLog(attacker.side, mRes.summary);
         }
       }
       saveState();

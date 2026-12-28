@@ -4,10 +4,12 @@ import { runAiActivation, scoreTargetForWeapon } from '../src/ai.ts';
 import {
   buildAttackPlan,
   canUnitUseWeapon,
+  getEffectiveWeaponCount,
   healUnitOneWound,
   resolveAutoAttack,
   resolveManualAttack,
   resolveMeleeCounterAttack,
+  resolveMoraleTest,
 } from '../src/combat.ts';
 import { evictUnitFromBlocking, moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
 import {
@@ -435,5 +437,45 @@ describe('combat engine & AI', () => {
       false,
       'Flying model must not end its move on Blocking terrain',
     );
+  });
+
+  it('utrata broni wraz ze strata modeli (najpierw najwiekszy mnoznik, bron specjalna na koncu) + Shaken + Morale', () => {
+    const squad = parseRosterToUnits(
+      `Warrior Sisters [10] Q4+ D4+ | 240pts |\n8x Battle Rifle (24", A1), 2x Heavy Flamer (12", A1, Blast(3)), 10x Strike (A1)`,
+      'player',
+      'full',
+      72,
+      48,
+    )[0];
+    const [rifle, flamer, strike] = squad.weapons;
+
+    // 10 alive -> 8 rifles, 2 flamers, 10 strikes
+    assert.equal(getEffectiveWeaponCount(squad, rifle), 8);
+    assert.equal(getEffectiveWeaponCount(squad, flamer), 2);
+    assert.equal(getEffectiveWeaponCount(squad, strike), 10);
+
+    // Lose 6 models (4 alive) -> lose 6 rifles & 6 strikes, keep both flamers!
+    for (let i = 0; i < 6; i++) squad.models[i].alive = false;
+    assert.equal(getEffectiveWeaponCount(squad, rifle), 2);
+    assert.equal(getEffectiveWeaponCount(squad, flamer), 2);
+    assert.equal(getEffectiveWeaponCount(squad, strike), 4);
+
+    // Lose 3 more models (1 alive) -> 0 rifles, 1 flamer, 1 strike!
+    for (let i = 6; i < 9; i++) squad.models[i].alive = false;
+    assert.equal(getEffectiveWeaponCount(squad, rifle), 0);
+    assert.equal(getEffectiveWeaponCount(squad, flamer), 1);
+    assert.equal(getEffectiveWeaponCount(squad, strike), 1);
+
+    // Failed shooting morale test -> Shaken (blocks weapon usage)
+    const shootMorale = resolveMoraleTest(squad, 'shooting', () => 0.01);
+    assert.equal(shootMorale.passed, false);
+    assert.equal(squad.morale, 'shaken');
+    assert.equal(canUnitUseWeapon(squad, flamer, []).ok, false);
+
+    // Failed melee morale test at <= 50% strength -> Routed (destroyed)
+    squad.morale = 'normal';
+    const meleeMorale = resolveMoraleTest(squad, 'melee', () => 0.01);
+    assert.equal(meleeMorale.routed, true);
+    assert.equal(squad.activity, 'destroyed');
   });
 });

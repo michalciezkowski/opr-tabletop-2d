@@ -1,9 +1,11 @@
 import {
   buildAttackPlan,
   estimateExpectedWounds,
+  getUnitFearBonus,
   isAssaultWeapon,
   resolveAutoAttack,
   resolveMeleeCounterAttack,
+  resolveMoraleTest,
 } from './combat.ts';
 import type { AttackResolution } from './combat.ts';
 import {
@@ -222,31 +224,26 @@ function fireAllRangedWeapons(
   let lastRes: AttackResolution | null = null;
 
   for (const { weapon, target } of usablePairs) {
-    if (target.activity === 'destroyed') {
-      const rePick = pickBestRangedTarget(unit, weapon, enemies, state);
-      if (!rePick) continue;
-      const plan = buildAttackPlan(unit, rePick.enemy, weapon, state.terrains);
-      const res = resolveAutoAttack(plan, rePick.enemy, rng);
-      unit.usedWeaponIds.push(weapon.id);
-      unit.attackKindUsed = 'ranged';
-      summaries.push(`→ ${rePick.enemy.name}: ${res.summary}`);
-      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
-      lastTarget = rePick.enemy;
-      lastWeapon = weapon;
-      lastPlan = plan;
-      lastRes = res;
-    } else {
-      const plan = buildAttackPlan(unit, target, weapon, state.terrains);
-      const res = resolveAutoAttack(plan, target, rng);
-      unit.usedWeaponIds.push(weapon.id);
-      unit.attackKindUsed = 'ranged';
-      summaries.push(`→ ${target.name}: ${res.summary}`);
-      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
-      lastTarget = target;
-      lastWeapon = weapon;
-      lastPlan = plan;
-      lastRes = res;
+    const actualTarget =
+      target.activity === 'destroyed'
+        ? pickBestRangedTarget(unit, weapon, enemies, state)?.enemy ?? null
+        : target;
+    if (!actualTarget) continue;
+    const plan = buildAttackPlan(unit, actualTarget, weapon, state.terrains);
+    const res = resolveAutoAttack(plan, actualTarget, rng);
+    unit.usedWeaponIds.push(weapon.id);
+    unit.attackKindUsed = 'ranged';
+    let moraleSuffix = '';
+    if (res.moraleTestNeeded && actualTarget.activity !== 'destroyed') {
+      const mRes = resolveMoraleTest(actualTarget, 'shooting', rng);
+      moraleSuffix = ` ${mRes.summary}`;
     }
+    summaries.push(`→ ${actualTarget.name}: ${res.summary}${moraleSuffix}`);
+    if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+    lastTarget = actualTarget;
+    lastWeapon = weapon;
+    lastPlan = plan;
+    lastRes = res;
   }
 
   unit.hasAttacked = true;
@@ -428,12 +425,14 @@ export function runAiActivation(
       const rollDetails: string[] = [];
       let lastPlan: AttackPlan | null = null;
       let lastRes: AttackResolution | null = null;
+      let attackerWoundsDealt = 0;
 
       for (const cw of chargeWeapons) {
         if (nearest.enemy.activity === 'destroyed') break;
         const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains);
         if (plan.totalAttacks === 0) continue;
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
+        attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         unit.usedWeaponIds.push(cw.id);
         unit.attackKindUsed = 'melee';
         chargeSummaries.push(res.summary);
@@ -449,11 +448,24 @@ export function runAiActivation(
 
       // Defender strikes back in melee if alive and has melee weapons!
       const counter = resolveMeleeCounterAttack(nearest.enemy, unit, state.terrains, rng);
+      const defenderWoundsDealt = counter?.woundsDealt ?? 0;
       const counterText = counter
         ? ` | ⚔️ Kontratak ${nearest.enemy.name}: ${counter.summaries.join(' ; ')}`
         : '';
       if (counter && counter.details.length > 0) {
         rollDetails.push(`Kontratak: ${counter.details.join(' ; ')}`);
+      }
+
+      // Automatic Melee Morale Test for the loser (who took more wounds, including Fear(X))
+      let moraleText = '';
+      const attackerScore = attackerWoundsDealt + getUnitFearBonus(unit);
+      const defenderScore = defenderWoundsDealt + getUnitFearBonus(nearest.enemy);
+      if (attackerScore > defenderScore && nearest.enemy.activity !== 'destroyed') {
+        const mRes = resolveMoraleTest(nearest.enemy, 'melee', rng);
+        moraleText = ` | ${mRes.summary}`;
+      } else if (defenderScore > attackerScore && unit.activity !== 'destroyed') {
+        const mRes = resolveMoraleTest(unit, 'melee', rng);
+        moraleText = ` | ${mRes.summary}`;
       }
 
       return {
@@ -467,7 +479,7 @@ export function runAiActivation(
         attackPlan: lastPlan,
         autoResolution: lastRes,
         needsManualRoll: false,
-        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}`,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}`,
         details: rollDetails.join(' ; '),
       };
     }

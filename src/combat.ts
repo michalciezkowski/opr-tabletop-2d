@@ -81,8 +81,9 @@ export function buildAttackPlan(
     }
   }
 
-  // Cap shooters to how many models actually carry this weapon
-  const effectiveWeaponCarriers = Math.min(eligibleShooters, weapon.count);
+  // Cap shooters to how many living models still carry this weapon (special weapons kept last)
+  const remainingWeaponCopies = getEffectiveWeaponCount(attacker, weapon);
+  const effectiveWeaponCarriers = Math.min(eligibleShooters, remainingWeaponCopies);
   const totalAttacks = effectiveWeaponCarriers * weapon.attacks;
 
   const reliable = weapon.rules.some((r) => /\bReliable\b/i.test(r));
@@ -186,17 +187,13 @@ export function applyWoundsToUnit(
     unit.activity = 'destroyed';
   }
 
-  const totalModels = unit.models.length;
-  const crossedHalf =
-    afterAlive > 0 &&
-    ((totalModels > 1 && afterAlive <= Math.floor(totalModels / 2) && beforeAlive > Math.floor(totalModels / 2)) ||
-      (totalModels === 1 &&
-        unit.models[0].maxWounds > 1 &&
-        unit.models[0].wounds >= Math.ceil(unit.models[0].maxWounds / 2)));
+  // OPR v3.6.1: after shooting, any time a unit takes at least 1 wound/casualty AND is at <= 50% strength -> Morale Test
+  const atOrBelowHalf = afterAlive > 0 && isUnitAtOrBelowHalf(unit);
+  const tookCasualtyOrWound = modelsKilled > 0 || (unit.models.length === 1 && wounds > 0);
 
   return {
     modelsKilled,
-    moraleTestNeeded: crossedHalf && modelsKilled + wounds > 0,
+    moraleTestNeeded: atOrBelowHalf && tookCasualtyOrWound,
   };
 }
 
@@ -225,6 +222,119 @@ export function isAssaultWeapon(weapon: ParsedWeapon): boolean {
   return weapon.rules.some((r) => /\bAssault\b/i.test(r));
 }
 
+/**
+ * Computes how many copies of a given weapon remain alive in a unit after casualties:
+ * - Weapons carried by all models (count >= totalModels) scale directly to aliveCount.
+ * - Sub-unit weapons (count < totalModels, e.g. 8x Carbine + 2x Flamer in a 10-model unit)
+ *   lose casualties from the largest multiplier first, keeping special weapons (smallest count) last!
+ */
+export function getEffectiveWeaponCount(unit: TabletopUnit, weapon: ParsedWeapon): number {
+  const totalModels = unit.models.length;
+  const aliveCount = unit.models.filter((m) => m.alive).length;
+  if (aliveCount <= 0) return 0;
+  if (totalModels <= 1) return weapon.count;
+
+  if (weapon.count >= totalModels) {
+    return Math.min(weapon.count, aliveCount);
+  }
+
+  const isRanged = weapon.range > 0;
+  const sameCategorySubWeapons = unit.weapons
+    .filter((w) => (w.range > 0) === isRanged && w.count < totalModels)
+    .sort((a, b) => b.count - a.count);
+
+  const totalSubCount = sameCategorySubWeapons.reduce((sum, w) => sum + w.count, 0);
+  let surplusToRemove = Math.max(0, totalSubCount - aliveCount);
+
+  for (const w of sameCategorySubWeapons) {
+    const removed = Math.min(w.count, surplusToRemove);
+    surplusToRemove -= removed;
+    if (w.id === weapon.id) {
+      return Math.max(0, w.count - removed);
+    }
+  }
+
+  return Math.min(weapon.count, aliveCount);
+}
+
+export function isUnitAtOrBelowHalf(unit: TabletopUnit): boolean {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return true;
+  if (unit.models.length > 1) {
+    return alive.length <= Math.floor(unit.models.length / 2);
+  }
+  const m = alive[0];
+  return m.maxWounds > 1 && m.wounds >= Math.ceil(m.maxWounds / 2);
+}
+
+export function getUnitFearBonus(unit: TabletopUnit): number {
+  let maxFear = 0;
+  for (const r of unit.rules) {
+    const m = r.match(/\bFear\((\d+)\)/i);
+    if (m) maxFear = Math.max(maxFear, parseInt(m[1], 10));
+  }
+  return maxFear;
+}
+
+/**
+ * Resolves an automatic OPR v3.6.1 Morale Test:
+ * - Roll 1D6 >= Quality (Fearless re-rolls failed test on 4+).
+ * - On fail after shooting: becomes Shaken.
+ * - On fail after melee: if <= 50% strength -> Routed (destroyed), else Shaken.
+ */
+export function resolveMoraleTest(
+  unit: TabletopUnit,
+  cause: 'shooting' | 'melee',
+  rng: () => number = Math.random,
+): { passed: boolean; routed: boolean; roll: number; summary: string } {
+  if (unit.activity === 'destroyed') {
+    return { passed: true, routed: false, roll: 6, summary: '' };
+  }
+  const roll = rollD6(1, rng)[0];
+  let passed = roll >= unit.quality;
+  let fearlessNote = '';
+
+  if (!passed && unitHasRule(unit, /\bFearless\b/i)) {
+    const reroll = rollD6(1, rng)[0];
+    if (reroll >= 4) {
+      passed = true;
+      fearlessNote = ` (Fearless: ${reroll} → ZDANY)`;
+    } else {
+      fearlessNote = ` (Fearless: ${reroll} → oblany)`;
+    }
+  }
+
+  if (passed) {
+    return {
+      passed: true,
+      routed: false,
+      roll,
+      summary: `🎲 Test Morale (${unit.name}, Q${unit.quality}+): rzut [${roll}]${fearlessNote} → ZDANY.`,
+    };
+  }
+
+  const belowHalf = isUnitAtOrBelowHalf(unit);
+  if (cause === 'melee' && belowHalf) {
+    for (const m of unit.models) m.alive = false;
+    unit.morale = 'routed';
+    unit.activity = 'destroyed';
+    return {
+      passed: false,
+      routed: true,
+      roll,
+      summary: `🎲 Test Morale po walce wręcz (${unit.name}, Q${unit.quality}+, ≤50% stanu): rzut [${roll}]${fearlessNote} → ROUTED (jednostka uciekła ze stołu!).`,
+    };
+  }
+
+  unit.morale = 'shaken';
+  return {
+    passed: false,
+    routed: false,
+    roll,
+    summary: `🎲 Test Morale (${unit.name}, Q${unit.quality}+): rzut [${roll}]${fearlessNote} → OBLANY (SHAKEN).`,
+  };
+}
+
 export function estimateExpectedWounds(plan: AttackPlan, target: TabletopUnit): number {
   if (plan.totalAttacks <= 0) return 0;
   const aliveTargets = Math.max(1, target.models.filter((m) => m.alive).length);
@@ -246,6 +356,15 @@ export function canUnitUseWeapon(
 } {
   if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
   if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
+  if (unit.morale === 'shaken') {
+    return {
+      ok: false,
+      reason: 'Jednostka jest SHAKEN — w tej aktywacji może tylko odpocząć i zdjąć status',
+    };
+  }
+  if (getEffectiveWeaponCount(unit, weapon) <= 0) {
+    return { ok: false, reason: 'Brak żywych modeli z tą bronią' };
+  }
   const assault = isAssaultWeapon(weapon);
   if (weapon.range > 0 && !assault) {
     if (unit.currentAction === 'rush') {
@@ -392,19 +511,21 @@ export function resolveMeleeCounterAttack(
   attacker: TabletopUnit,
   terrains: TerrainPiece[],
   rng: () => number = Math.random,
-): { summaries: string[]; details: string[] } | null {
+): { summaries: string[]; details: string[]; woundsDealt: number } | null {
   if (defender.activity === 'destroyed' || attacker.activity === 'destroyed') return null;
   const meleeWeapons = defender.weapons.filter((w) => w.range === 0);
   if (meleeWeapons.length === 0) return null;
 
   const summaries: string[] = [];
   const details: string[] = [];
+  let woundsDealt = 0;
 
   for (const mw of meleeWeapons) {
     if (attacker.activity === 'destroyed') break;
     const plan = buildAttackPlan(defender, attacker, mw, terrains);
     if (plan.totalAttacks === 0) continue;
     const res = resolveAutoAttack(plan, attacker, rng);
+    woundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
     summaries.push(res.summary);
     if (res.hitRolls) {
       const savePart = res.saveRolls && res.saveRolls.length ? ` | Obrony: [${res.saveRolls.join(', ')}]` : '';
@@ -414,7 +535,7 @@ export function resolveMeleeCounterAttack(
 
   if (summaries.length === 0) return null;
   defender.fatigued = true;
-  return { summaries, details };
+  return { summaries, details, woundsDealt };
 }
 
 /**
