@@ -7,6 +7,7 @@ import {
   healUnitOneWound,
   resolveAutoAttack,
   resolveManualAttack,
+  resolveMeleeCounterAttack,
 } from '../src/combat.ts';
 import { moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
 import {
@@ -115,6 +116,12 @@ describe('parser ArmyForge & coherency', () => {
     // Move a single model far away -> breaks coherency
     moveUnitOrModel(sisters, sisters.models[0].id, 0, -6, [], 72, 48);
     assert.equal(checkUnitCoherency(sisters).coherent, false);
+
+    // Dragging the whole unit again automatically re-glues models back into coherent formation
+    for (let step = 0; step < 6; step++) {
+      moveUnitOrModel(sisters, null, 0, -0.5, [], 72, 48);
+    }
+    assert.equal(checkUnitCoherency(sisters).coherent, true);
   });
 });
 
@@ -269,5 +276,122 @@ describe('combat engine & AI', () => {
     walker.models[0].wounds = 4;
     assert.equal(healUnitOneWound(walker), true);
     assert.equal(walker.models[0].wounds, 3);
+  });
+
+  it('AI podchodzi (Advance) by wejsc w zasieg krotszej broni 12" mimo ze ma bron 30", a z Assault szarzuje i uzywa obu broni', () => {
+    const mixedAi = parseRosterToUnits(
+      `Mixed Squad [2] Q4+ D4+ | 100pts | Relentless\n1x Sniper (30", A1), 1x Flamer (12", A3), 2x Strike (A1)`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const targetPlayer = parseRosterToUnits(
+      `Target [1] Q4+ D4+ | 50pts | Tough(6)\nRifle (24", A1)`,
+      'player',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    // Place 13" apart (base-to-base ~13"): Sniper 30" is in range, Flamer 12" needs Advance!
+    mixedAi.models[0].x = 20;
+    mixedAi.models[0].y = 10;
+    mixedAi.models[1].x = 21.5;
+    mixedAi.models[1].y = 10;
+    targetPlayer.models[0].x = 20;
+    targetPlayer.models[0].y = 24.5;
+
+    const st1: TabletopState = {
+      phase: 'play',
+      scale: 'skirmish',
+      tableWidth: 48,
+      tableHeight: 48,
+      round: 1,
+      maxRounds: 4,
+      turnSide: 'ai',
+      rollMode: 'auto',
+      dragMode: 'unit',
+      playerRosterRaw: '',
+      aiRosterRaw: '',
+      terrains: [],
+      objectives: [],
+      units: [mixedAi, targetPlayer],
+      selectedUnitId: null,
+      selectedModelId: null,
+      targetUnitId: null,
+      selectedWeaponId: null,
+      selectedTerrainId: null,
+      showRanges: true,
+      showLos: true,
+      measureMode: false,
+      log: [],
+    };
+
+    const res1 = runAiActivation(st1, () => 0.9);
+    assert.equal(res1?.action, 'advance', 'AI powinno podejsc, aby odpalic tez krotsza bron 12"');
+    assert.equal(mixedAi.usedWeaponIds.length, 2, 'Obie bronie strzeleckie (30" i 12") powinny wystrzelic');
+
+    // Assault + Melee unit within charge range -> always Charge and use BOTH weapons
+    const assaultAi = parseRosterToUnits(
+      `Assault Orc [1] Q4+ D4+ | 60pts |\nAssault Pistol (12", A2, Assault), Choppa (A2)`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    assaultAi.models[0].x = 20;
+    assaultAi.models[0].y = 16;
+    targetPlayer.models[0].wounds = 0;
+    targetPlayer.models[0].alive = true;
+    targetPlayer.activity = 'ready';
+
+    const st2: TabletopState = { ...st1, units: [assaultAi, targetPlayer] };
+    const res2 = runAiActivation(st2, () => 0.9);
+    assert.equal(res2?.action, 'charge', 'Jednostka z bronia Assault w zasiegu szarzy powinna szarzowac');
+    assert.equal(assaultAi.usedWeaponIds.length, 2, 'Powinna zaatakowac bronia Assault i bronia wrecz');
+    assert.equal(assaultAi.fatigued, true, 'Szarza powinna nalozyc Fatigued na atakujacego');
+  });
+
+  it('modele z roznych oddzialow nie nachodza na siebie, a kontratak wrecz naklada Fatigued (6+)', () => {
+    const u1 = parseRosterToUnits(
+      `Charger [1] Q4+ D4+ | 60pts | Tough(6)\nSword (A2), Pistol (12", A1), Assault Gun (12", A1, Assault)`,
+      'player',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const u2 = parseRosterToUnits(
+      `Defender [1] Q4+ D4+ | 60pts | Tough(6)\nAxe (A2)`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    u1.models[0].x = 20;
+    u1.models[0].y = 20;
+    u1.models[0].startX = 20;
+    u1.models[0].startY = 20;
+    u2.models[0].x = 23;
+    u2.models[0].y = 20;
+
+    // Trying to drag u1 right onto u2's center stops at base-to-base contact (no overlap!)
+    moveUnitOrModel(u1, null, 3, 0, [], 48, 48, 12, [u1, u2]);
+    const centerDist = Math.hypot(u1.models[0].x - u2.models[0].x, u1.models[0].y - u2.models[0].y);
+    assert.ok(
+      centerDist >= u1.models[0].radius + u2.models[0].radius - 0.01,
+      `Bases must not overlap (dist=${centerDist})`,
+    );
+
+    // During Charge, normal ranged Pistol is blocked, but Assault Gun is allowed
+    u1.currentAction = 'charge';
+    assert.equal(canUnitUseWeapon(u1, u1.weapons[1], []).ok, false); // Pistol
+    assert.equal(canUnitUseWeapon(u1, u1.weapons[2], []).ok, true); // Assault Gun
+
+    // Counter-attack strikes back and marks defender as Fatigued -> next melee hits only on 6+
+    const counter = resolveMeleeCounterAttack(u2, u1, [], () => 0.9);
+    assert.ok(counter && counter.summaries.length === 1);
+    assert.equal(u2.fatigued, true);
+    const fatiguedPlan = buildAttackPlan(u2, u1, u2.weapons[0], []);
+    assert.equal(fatiguedPlan.hitTarget, 6);
   });
 });

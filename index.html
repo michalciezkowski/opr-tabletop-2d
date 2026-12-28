@@ -1129,8 +1129,160 @@ function getUnitMaxMovedDistance(unit              )         {
 }
 
 /**
- * Moves either a whole unit formation (sticky/glued) or a single model,
- * resolving collisions with 'blocking' terrain and table boundaries.
+ * Computes tight coherent formation slot offsets around (0,0) for N models.
+ */
+function computeFormationOffsets(count        , radius        )         {
+  const spacing = radius * 2 + 0.25;
+  const cols = Math.min(count, Math.max(1, Math.ceil(Math.sqrt(count * 1.6))));
+  const rows = Math.ceil(count / cols);
+  const offsets         = [];
+  for (let i = 0; i < count; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    offsets.push({
+      x: (col - (cols - 1) / 2) * spacing,
+      y: (row - (rows - 1) / 2) * spacing,
+    });
+  }
+  return offsets;
+}
+
+function clampToStartRadius(pt      , m            , maxMoveRadius         )       {
+  if (maxMoveRadius === undefined || maxMoveRadius < 0) return pt;
+  const fx = pt.x - m.startX;
+  const fy = pt.y - m.startY;
+  const d = Math.hypot(fx, fy);
+  if (d > maxMoveRadius && d > 1e-6) {
+    const s = maxMoveRadius / d;
+    return { x: m.startX + fx * s, y: m.startY + fy * s };
+  }
+  return pt;
+}
+
+function pushOutOfOtherModels(
+  pos      ,
+  self            ,
+  allUnits                ,
+)       {
+  let x = pos.x;
+  let y = pos.y;
+  for (let iter = 0; iter < 3; iter++) {
+    for (const u of allUnits) {
+      if (u.activity === 'destroyed') continue;
+      for (const other of u.models) {
+        if (!other.alive || other.id === self.id) continue;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = self.radius + other.radius + 0.04;
+        if (dist < minDist) {
+          const nx = dist > 1e-4 ? dx / dist : 1;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          x = other.x + nx * minDist;
+          y = other.y + ny * minDist;
+        }
+      }
+    }
+  }
+  return { x, y };
+}
+
+/**
+ * Regroups alive models of a unit into a tight coherent formation around its current centroid,
+ * respecting blocking terrain, other units' bases, table bounds, and optional movement cap.
+ */
+function regroupUnitFormation(
+  unit              ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  maxMoveRadius         ,
+  strength = 1.0,
+  allUnits                 = [],
+)       {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length <= 1) return;
+
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const centroid = getUnitCentroid(unit);
+  const offsets = computeFormationOffsets(alive.length, alive[0].radius);
+
+  // Pull each model toward its formation slot around centroid
+  for (let i = 0; i < alive.length; i++) {
+    const m = alive[i];
+    const targetX = centroid.x + offsets[i].x;
+    const targetY = centroid.y + offsets[i].y;
+    const blended = {
+      x: m.x + (targetX - m.x) * strength,
+      y: m.y + (targetY - m.y) * strength,
+    };
+    const clamped = clampToStartRadius(blended, m, maxMoveRadius);
+    const separated = allUnits.length > 0 ? pushOutOfOtherModels(clamped, m, allUnits) : clamped;
+    const resolved = resolveBlockingCollision(separated, m.radius, terrains, tableW, tableH, isFlying);
+    if (
+      maxMoveRadius !== undefined &&
+      Math.hypot(resolved.x - m.startX, resolved.y - m.startY) > maxMoveRadius + 0.08
+    ) {
+      // Do not let obstacle push exceed maxMoveRadius
+      continue;
+    }
+    m.x = resolved.x;
+    m.y = resolved.y;
+  }
+
+  // Separate overlapping bases so models never stack on top of each other
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < alive.length; i++) {
+      for (let j = i + 1; j < alive.length; j++) {
+        const a = alive[i];
+        const b = alive[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.radius + b.radius + 0.08;
+        if (dist < minDist) {
+          const nx = dist > 1e-4 ? dx / dist : 1;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          const push = (minDist - dist) * 0.5;
+          const nextA = resolveBlockingCollision(
+            clampToStartRadius({ x: a.x - nx * push, y: a.y - ny * push }, a, maxMoveRadius),
+            a.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          );
+          const nextB = resolveBlockingCollision(
+            clampToStartRadius({ x: b.x + nx * push, y: b.y + ny * push }, b, maxMoveRadius),
+            b.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          );
+          if (
+            maxMoveRadius === undefined ||
+            Math.hypot(nextA.x - a.startX, nextA.y - a.startY) <= maxMoveRadius + 0.08
+          ) {
+            a.x = nextA.x;
+            a.y = nextA.y;
+          }
+          if (
+            maxMoveRadius === undefined ||
+            Math.hypot(nextB.x - b.startX, nextB.y - b.startY) <= maxMoveRadius + 0.08
+          ) {
+            b.x = nextB.x;
+            b.y = nextB.y;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Moves either a whole unit formation (sticky/glued with automatic re-cohesion after obstacles)
+ * or a single model, resolving collisions with 'blocking' terrain, table bounds, and movement cap.
  */
 function moveUnitOrModel(
   unit              ,
@@ -1141,6 +1293,7 @@ function moveUnitOrModel(
   tableW        ,
   tableH        ,
   maxMoveRadius         ,
+  allUnits                 = [],
 )                                                           {
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
@@ -1151,38 +1304,45 @@ function moveUnitOrModel(
     ? unit.models.filter((m) => m.alive && m.id === modelId)
     : unit.models.filter((m) => m.alive);
 
+  const otherUnits = allUnits.filter((u) => u.id !== unit.id);
+
   for (const m of targets) {
     const prev = { x: m.x, y: m.y };
-    let desiredX = m.x + dx;
-    let desiredY = m.y + dy;
-
-    if (maxMoveRadius !== undefined && maxMoveRadius >= 0) {
-      const fromStartX = desiredX - m.startX;
-      const fromStartY = desiredY - m.startY;
-      const distFromStart = Math.hypot(fromStartX, fromStartY);
-      if (distFromStart > maxMoveRadius && distFromStart > 1e-6) {
-        const scale = maxMoveRadius / distFromStart;
-        desiredX = m.startX + fromStartX * scale;
-        desiredY = m.startY + fromStartY * scale;
-      }
-    }
-
+    const clamped = clampToStartRadius({ x: m.x + dx, y: m.y + dy }, m, maxMoveRadius);
+    const noOverlap =
+      otherUnits.length > 0 ? pushOutOfOtherModels(clamped, m, otherUnits) : clamped;
     const next = resolveBlockingCollision(
-      { x: desiredX, y: desiredY },
+      noOverlap,
       m.radius,
       terrains,
       tableW,
       tableH,
       isFlying,
     );
-    if (!isFlying && !isStrider && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'difficult')) {
+    // Hard guarantee: obstacle/base push cannot push a model outside its allowed movement radius
+    const finalPos =
+      maxMoveRadius !== undefined &&
+      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08
+        ? prev
+        : next;
+
+    if (
+      !isFlying &&
+      !isStrider &&
+      movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'difficult')
+    ) {
       enteredDifficult = true;
     }
-    if (!isFlying && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'dangerous')) {
+    if (!isFlying && movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'dangerous')) {
       enteredDangerous = true;
     }
-    m.x = next.x;
-    m.y = next.y;
+    m.x = finalPos.x;
+    m.y = finalPos.y;
+  }
+
+  // In group/sticky mode, gently pull models back together into formation after passing obstacles
+  if (modelId === null && targets.length > 1) {
+    regroupUnitFormation(unit, terrains, tableW, tableH, maxMoveRadius, 0.35, allUnits);
   }
 
   unit.hasMoved = true;
@@ -1478,6 +1638,21 @@ function healUnitOneWound(unit              )          {
   return false;
 }
 
+function isAssaultWeapon(weapon              )          {
+  return weapon.rules.some((r) => /\bAssault\b/i.test(r));
+}
+
+function estimateExpectedWounds(plan            , target              )         {
+  if (plan.totalAttacks <= 0) return 0;
+  const aliveTargets = Math.max(1, target.models.filter((m) => m.alive).length);
+  const pHit = (7 - plan.hitTarget) / 6;
+  const pFailSave = (plan.defenseTarget - 1) / 6;
+  const blastMult = plan.blast > 0 ? Math.min(plan.blast, aliveTargets) : 1;
+  const deadlyMult = plan.deadly > 0 ? Math.min(plan.deadly, target.tough) : 1;
+  const regenMult = plan.targetRegeneration ? 4 / 6 : 1;
+  return plan.totalAttacks * pHit * blastMult * pFailSave * regenMult * deadlyMult;
+}
+
 function canUnitUseWeapon(
   unit              ,
   weapon              ,
@@ -1488,9 +1663,13 @@ function canUnitUseWeapon(
   {
   if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
   if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
-  if (weapon.range > 0) {
+  const assault = isAssaultWeapon(weapon);
+  if (weapon.range > 0 && !assault) {
     if (unit.currentAction === 'rush') {
       return { ok: false, reason: 'Po akcji Rush nie można strzelać' };
+    }
+    if (unit.currentAction === 'charge') {
+      return { ok: false, reason: 'Podczas szarży (Charge) można strzelać tylko bronią z cechą Assault' };
     }
     const moved = getUnitMaxMovedDistance(unit);
     const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
@@ -1504,7 +1683,8 @@ function canUnitUseWeapon(
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind                     = weapon.range > 0 ? 'ranged' : 'melee';
-  if (unit.attackKindUsed && unit.attackKindUsed !== kind) {
+  // Assault weapons may be fired alongside melee during a Charge
+  if (unit.attackKindUsed && unit.attackKindUsed !== kind && !assault) {
     return {
       ok: false,
       reason:
@@ -1618,6 +1798,40 @@ function resolveAutoAttack(
     regenRolls,
     summary,
   };
+}
+
+/**
+ * Executes a melee counter-attack (Strike Back) from defender against the charger,
+ * applying Fatigued to the defender afterwards (so subsequent melee attacks this round hit only on 6+).
+ */
+function resolveMeleeCounterAttack(
+  defender              ,
+  attacker              ,
+  terrains                ,
+  rng               = Math.random,
+)                                                    {
+  if (defender.activity === 'destroyed' || attacker.activity === 'destroyed') return null;
+  const meleeWeapons = defender.weapons.filter((w) => w.range === 0);
+  if (meleeWeapons.length === 0) return null;
+
+  const summaries           = [];
+  const details           = [];
+
+  for (const mw of meleeWeapons) {
+    if (attacker.activity === 'destroyed') break;
+    const plan = buildAttackPlan(defender, attacker, mw, terrains);
+    if (plan.totalAttacks === 0) continue;
+    const res = resolveAutoAttack(plan, attacker, rng);
+    summaries.push(res.summary);
+    if (res.hitRolls) {
+      const savePart = res.saveRolls && res.saveRolls.length ? ` | Obrony: [${res.saveRolls.join(', ')}]` : '';
+      details.push(`${mw.name}: [${res.hitRolls.join(', ')}]${savePart}`);
+    }
+  }
+
+  if (summaries.length === 0) return null;
+  defender.fatigued = true;
+  return { summaries, details };
 }
 
 /**
@@ -1772,7 +1986,7 @@ function moveFormationAlongPath(
   const end = path[path.length - 1];
   const dx = end.x - start.x;
   const dy = end.y - start.y;
-  moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight);
+  moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
 }
 
 /**
@@ -1925,7 +2139,43 @@ function runAiActivation(
 
   const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
   const meleeWeapons = unit.weapons.filter((w) => w.range === 0);
+  const assaultWeapons = rangedWeapons.filter((w) => isAssaultWeapon(w));
   const nearest = findNearestEnemy(unit, enemies);
+
+  // Helper: estimate total expected ranged wounds from current position
+  const estimateCurrentRangedDamage = ()         => {
+    let total = 0;
+    for (const w of rangedWeapons) {
+      const best = pickBestRangedTarget(unit, w, enemies, state);
+      if (!best) continue;
+      const plan = buildAttackPlan(unit, best.enemy, w, state.terrains);
+      total += estimateExpectedWounds(plan, best.enemy);
+    }
+    return total;
+  };
+
+  // Helper: check if advancing toward nearest enemy brings additional shorter-range weapons into range
+  const needsAdvanceToMaximizeShooting = ()          => {
+    if (!nearest || rangedWeapons.length === 0) return false;
+    return rangedWeapons.some(
+      (w) => nearest.distance > w.range + 0.05 && nearest.distance <= w.range + advanceMax + 0.2,
+    );
+  };
+
+  // Helper: estimate total expected melee (+ Assault) wounds if charging nearest enemy
+  const estimateChargeDamage = (targetEnemy              )         => {
+    let total = 0;
+    const chargeWeapons = [...meleeWeapons, ...assaultWeapons];
+    for (const w of chargeWeapons) {
+      const aliveCount = unit.models.filter((m) => m.alive).length;
+      const approxPlan             = {
+        ...buildAttackPlan(unit, targetEnemy, w, state.terrains),
+        totalAttacks: Math.min(aliveCount, w.count) * w.attacks,
+      };
+      total += estimateExpectedWounds(approxPlan, targetEnemy);
+    }
+    return total;
+  };
 
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
@@ -1943,40 +2193,90 @@ function runAiActivation(
     goalLabel = nearest.enemy.name;
   }
 
-  // 1) CHARGE if melee-oriented or enemy is very close
-  const wantsMelee =
-    meleeWeapons.length > 0 &&
-    (rangedWeapons.length === 0 ||
-      unit.role === 'flanker' ||
-      unit.role === 'heavy' ||
-      (nearest && nearest.distance <= 8));
+  // 1) CHARGE decision:
+  // - If enemy is in Charge range AND unit has Assault weapons -> ALWAYS Charge (fires Assault + Melee!)
+  // - Otherwise compare expected Charge damage vs expected Ranged damage (pick whichever deals more)
+  if (meleeWeapons.length > 0 && nearest && nearest.distance <= rushMax + 0.5) {
+    const chargeDmg = estimateChargeDamage(nearest.enemy);
+    const rangedDmg = estimateCurrentRangedDamage();
+    const shouldCharge =
+      assaultWeapons.length > 0 || rangedWeapons.length === 0 || chargeDmg >= rangedDmg;
 
-  if (wantsMelee && nearest && nearest.distance <= rushMax + 0.5) {
-    const enemyCenter = getUnitCentroid(nearest.enemy);
-    const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
-    const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
-    const chargeDest       = {
-      x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
-      y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
-    };
-    const path = findPathAvoidingBlocking(
-      centroid,
-      chargeDest,
-      rushMax,
-      leadRadius,
-      state.terrains,
-      state.tableWidth,
-      state.tableHeight,
-      isFlying,
-    );
-    moveFormationAlongPath(unit, path, state);
-    unit.currentAction = 'charge';
-    unit.fatigued = true;
-    state.targetUnitId = nearest.enemy.id;
-    state.selectedWeaponId = meleeWeapons[0].id;
+    if (shouldCharge) {
+      const enemyCenter = getUnitCentroid(nearest.enemy);
+      const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
+      const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
+      const chargeDest       = {
+        x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
+        y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
+      };
+      const path = findPathAvoidingBlocking(
+        centroid,
+        chargeDest,
+        rushMax,
+        leadRadius,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        isFlying,
+      );
+      moveFormationAlongPath(unit, path, state);
+      unit.currentAction = 'charge';
 
-    if (state.rollMode === 'manual') {
-      const firstPlan = buildAttackPlan(unit, nearest.enemy, meleeWeapons[0], state.terrains);
+      // On Charge: use ALL Assault ranged weapons AND all melee weapons!
+      const chargeWeapons = [...assaultWeapons, ...meleeWeapons];
+      state.targetUnitId = nearest.enemy.id;
+      state.selectedWeaponId = chargeWeapons[0].id;
+
+      if (state.rollMode === 'manual') {
+        const firstPlan = buildAttackPlan(unit, nearest.enemy, chargeWeapons[0], state.terrains);
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'charge',
+          movedPath: path,
+          targetId: nearest.enemy.id,
+          targetName: nearest.enemy.name,
+          weaponId: chargeWeapons[0].id,
+          attackPlan: firstPlan,
+          autoResolution: null,
+          needsManualRoll: true,
+          summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+        };
+      }
+
+      const chargeSummaries           = [];
+      const rollDetails           = [];
+      let lastPlan                    = null;
+      let lastRes                          = null;
+
+      for (const cw of chargeWeapons) {
+        if (nearest.enemy.activity === 'destroyed') break;
+        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains);
+        if (plan.totalAttacks === 0) continue;
+        const res = resolveAutoAttack(plan, nearest.enemy, rng);
+        unit.usedWeaponIds.push(cw.id);
+        unit.attackKindUsed = 'melee';
+        chargeSummaries.push(res.summary);
+        if (res.hitRolls) rollDetails.push(`${cw.name}: [${res.hitRolls.join(', ')}]`);
+        lastPlan = plan;
+        lastRes = res;
+      }
+
+      // Charging in melee causes Fatigued until end of round
+      unit.fatigued = true;
+      unit.hasAttacked = true;
+      unit.activity = 'activated';
+
+      // Defender strikes back in melee if alive and has melee weapons!
+      const counter = resolveMeleeCounterAttack(nearest.enemy, unit, state.terrains, rng);
+      const counterText = counter
+        ? ` | ⚔️ Kontratak ${nearest.enemy.name}: ${counter.summaries.join(' ; ')}`
+        : '';
+      if (counter && counter.details.length > 0) {
+        rollDetails.push(`Kontratak: ${counter.details.join(' ; ')}`);
+      }
+
       return {
         unitId: unit.id,
         unitName: unit.name,
@@ -1984,51 +2284,24 @@ function runAiActivation(
         movedPath: path,
         targetId: nearest.enemy.id,
         targetName: nearest.enemy.name,
-        weaponId: meleeWeapons[0].id,
-        attackPlan: firstPlan,
-        autoResolution: null,
-        needsManualRoll: true,
-        summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+        weaponId: chargeWeapons[0].id,
+        attackPlan: lastPlan,
+        autoResolution: lastRes,
+        needsManualRoll: false,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}`,
+        details: rollDetails.join(' ; '),
       };
     }
-
-    const meleeSummaries           = [];
-    const rollDetails           = [];
-    let lastPlan                    = null;
-    let lastRes                          = null;
-
-    for (const mw of meleeWeapons) {
-      if (nearest.enemy.activity === 'destroyed') break;
-      const plan = buildAttackPlan(unit, nearest.enemy, mw, state.terrains);
-      const res = resolveAutoAttack(plan, nearest.enemy, rng);
-      unit.usedWeaponIds.push(mw.id);
-      unit.attackKindUsed = 'melee';
-      meleeSummaries.push(res.summary);
-      if (res.hitRolls) rollDetails.push(`${mw.name}: [${res.hitRolls.join(', ')}]`);
-      lastPlan = plan;
-      lastRes = res;
-    }
-
-    unit.hasAttacked = true;
-    unit.activity = 'activated';
-    return {
-      unitId: unit.id,
-      unitName: unit.name,
-      action: 'charge',
-      movedPath: path,
-      targetId: nearest.enemy.id,
-      targetName: nearest.enemy.name,
-      weaponId: meleeWeapons[0].id,
-      attackPlan: lastPlan,
-      autoResolution: lastRes,
-      needsManualRoll: false,
-      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}: ${meleeSummaries.join(' | ')}`,
-      details: rollDetails.join(' ; '),
-    };
   }
 
   // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
-  if (rangedWeapons.length > 0 && unit.role === 'fire_support' && enemies.length > 0) {
+  // ONLY if advancing wouldn't bring additional shorter-range weapons into range!
+  if (
+    rangedWeapons.length > 0 &&
+    unit.role === 'fire_support' &&
+    enemies.length > 0 &&
+    !needsAdvanceToMaximizeShooting()
+  ) {
     const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold', [centroid], rng);
     if (holdRes) {
       unit.currentAction = 'hold';
@@ -2036,11 +2309,18 @@ function runAiActivation(
     }
   }
 
-  // 3) Advance toward goal and fire all ranged weapons in range; otherwise Rush
-  if (goalPoint) {
+  // 3) Advance toward enemy (if that unlocks shorter-range weapons!) or toward strategic goal
+  const advanceGoal =
+    needsAdvanceToMaximizeShooting() && nearest
+      ? { pt: getUnitCentroid(nearest.enemy), label: `${nearest.enemy.name} (zasięg broni)` }
+      : goalPoint
+        ? { pt: goalPoint, label: goalLabel }
+        : null;
+
+  if (advanceGoal) {
     const advPath = findPathAvoidingBlocking(
       centroid,
-      goalPoint,
+      advanceGoal.pt,
       advanceMax,
       leadRadius,
       state.terrains,
@@ -2055,7 +2335,7 @@ function runAiActivation(
         unit,
         enemies,
         state,
-        `Advance → ${goalLabel}`,
+        `Advance → ${advanceGoal.label}`,
         advPath,
         rng,
       );
@@ -2069,10 +2349,10 @@ function runAiActivation(
     const extraMove = Math.max(0, rushMax - advanceMax);
     const currentCenter = getUnitCentroid(unit);
     let fullPath = advPath;
-    if (extraMove > 0.2 && distPoints(currentCenter, goalPoint) > 1.5) {
+    if (extraMove > 0.2 && distPoints(currentCenter, advanceGoal.pt) > 1.5) {
       const rushPart = findPathAvoidingBlocking(
         currentCenter,
-        goalPoint,
+        advanceGoal.pt,
         extraMove,
         leadRadius,
         state.terrains,
@@ -2096,7 +2376,7 @@ function runAiActivation(
       attackPlan: null,
       autoResolution: null,
       needsManualRoll: false,
-      summary: `${unit.name} wykonuje Rush (${rushMax}") w stronę: ${goalLabel}.`,
+      summary: `${unit.name} wykonuje Rush (${rushMax}") w stronę: ${advanceGoal.label}.`,
     };
   }
 
@@ -3236,17 +3516,28 @@ function renderSelectedUnitCard(unit              )         {
   const maxAdvance = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const maxRush = getEffectiveMaxMove(unit, 'rush', state.terrains);
   const isRushing = moved > maxAdvance + 0.15 || unit.currentAction === 'rush';
+  const isInMelee = unit.currentAction === 'charge' || unit.attackKindUsed === 'melee';
 
   const weaponOptions = unit.weapons
     .map((w) => {
       const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
-      const rushBlocked = isRushing && w.range > 0;
-      const rushTag = rushBlocked ? ' [⛔ Rush — brak strzału]' : '';
-      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rushBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${rushTag}</option>`;
+      const assault = isAssaultWeapon(w);
+      const rangedBlocked = w.range > 0 && !assault && (isRushing || isInMelee);
+      const blockTag = rangedBlocked
+        ? isInMelee
+          ? ' [⛔ Szarża — tylko Assault/Wręcz]'
+          : ' [⛔ Rush — brak strzału]'
+        : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rangedBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${blockTag}</option>`;
     })
     .join('');
 
-  const selectedWeaponGrayed = Boolean(selectedWeapon && isRushing && selectedWeapon.range > 0);
+  const selectedWeaponGrayed = Boolean(
+    selectedWeapon &&
+      selectedWeapon.range > 0 &&
+      !isAssaultWeapon(selectedWeapon) &&
+      (isRushing || isInMelee),
+  );
 
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
@@ -3356,6 +3647,7 @@ function renderSelectedUnitCard(unit              )         {
         <span>
           Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
           ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
+          ${unit.fatigued ? ' <span class="pill pill-ai" style="padding:1px 6px;font-size:10.5px;">⚡ FATIGUED (melee 6+)</span>' : ''}
           ${unit.hasAttacked && !isActivated ? ' <span class="pill" style="padding:1px 6px;font-size:10.5px;">🔒 Po ataku (brak ruchu)</span>' : ''}
         </span>
         ${
@@ -3371,6 +3663,11 @@ function renderSelectedUnitCard(unit              )         {
         <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
         <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
         <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
+        ${
+          alive > 1 && !isActivated && !unit.hasAttacked
+            ? `<button class="btn btn-sm" data-action="regroup-unit" data-unit-id="${escapeHtml(unit.id)}" title="Zbierz rozbite modele z powrotem w zwartą formację">🧲 Sklej oddział</button>`
+            : ''
+        }
         ${
           isActivated
             ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
@@ -3423,6 +3720,7 @@ function renderPlaySidebar()         {
               <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
               <span ${statColor}> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
+              ${u.fatigued ? '<span style="color:#f87171;font-size:11px;"> ⚡FATIGUED</span>' : ''}
             </div>
             ${
               canTarget
@@ -3735,6 +4033,7 @@ function attachGlobalDragListeners()       {
           state.tableWidth,
           state.tableHeight,
           maxMove,
+          state.units,
         );
       }
     } else if (dragKind === 'terrain' && state.selectedTerrainId) {
@@ -3997,6 +4296,25 @@ function handleAction(action        , el             )       {
       renderApp();
       return;
     }
+    case 'regroup-unit': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity === 'activated' || u.hasAttacked) return;
+      pushUndo();
+      const maxMove =
+        state.phase === 'play' ? getEffectiveMaxMove(u, 'rush', state.terrains) : undefined;
+      regroupUnitFormation(
+        u,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        maxMove,
+        1.0,
+        state.units,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
     case 'toggle-morale': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
       if (!u) return;
@@ -4054,12 +4372,19 @@ function handleAction(action        , el             )       {
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
+      const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
-      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
-      // Auto-select next unused weapon of same kind if any
+      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      if (isMelee) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+      }
+      // Auto-select next unused weapon of same kind (or Assault during melee)
       const nextWeapon = attacker.weapons.find(
-        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+        (w) =>
+          canUnitUseWeapon(attacker, w, state.terrains).ok &&
+          ((w.range > 0) === !isMelee || (isMelee && isAssaultWeapon(w))),
       );
       if (nextWeapon) state.selectedWeaponId = nextWeapon.id;
       const rollsText = [
@@ -4074,6 +4399,20 @@ function handleAction(action        , el             )       {
         `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
         rollsText,
       );
+      // If melee and no more unused melee weapons left on attacker -> defender strikes back!
+      const moreMeleeLeft = attacker.weapons.some(
+        (w) => w.range === 0 && canUnitUseWeapon(attacker, w, state.terrains).ok,
+      );
+      if (isMelee && !moreMeleeLeft) {
+        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        if (counter) {
+          addLog(
+            target.side,
+            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
+            counter.details.join(' ; '),
+          );
+        }
+      }
       saveState();
       renderApp();
       return;
@@ -4110,6 +4449,18 @@ function handleAction(action        , el             )       {
           rollsText,
         );
       }
+      if (!isRanged) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        if (counter) {
+          addLog(
+            target.side,
+            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
+            counter.details.join(' ; '),
+          );
+        }
+      }
       saveState();
       renderApp();
       return;
@@ -4130,9 +4481,14 @@ function handleAction(action        , el             )       {
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
+      const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
-      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      if (isMelee) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+      }
       const nextWeapon = attacker.weapons.find(
         (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
       );

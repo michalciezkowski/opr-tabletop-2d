@@ -43,8 +43,160 @@ export function getUnitMaxMovedDistance(unit: TabletopUnit): number {
 }
 
 /**
- * Moves either a whole unit formation (sticky/glued) or a single model,
- * resolving collisions with 'blocking' terrain and table boundaries.
+ * Computes tight coherent formation slot offsets around (0,0) for N models.
+ */
+function computeFormationOffsets(count: number, radius: number): Vec2[] {
+  const spacing = radius * 2 + 0.25;
+  const cols = Math.min(count, Math.max(1, Math.ceil(Math.sqrt(count * 1.6))));
+  const rows = Math.ceil(count / cols);
+  const offsets: Vec2[] = [];
+  for (let i = 0; i < count; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    offsets.push({
+      x: (col - (cols - 1) / 2) * spacing,
+      y: (row - (rows - 1) / 2) * spacing,
+    });
+  }
+  return offsets;
+}
+
+function clampToStartRadius(pt: Vec2, m: ModelToken, maxMoveRadius?: number): Vec2 {
+  if (maxMoveRadius === undefined || maxMoveRadius < 0) return pt;
+  const fx = pt.x - m.startX;
+  const fy = pt.y - m.startY;
+  const d = Math.hypot(fx, fy);
+  if (d > maxMoveRadius && d > 1e-6) {
+    const s = maxMoveRadius / d;
+    return { x: m.startX + fx * s, y: m.startY + fy * s };
+  }
+  return pt;
+}
+
+function pushOutOfOtherModels(
+  pos: Vec2,
+  self: ModelToken,
+  allUnits: TabletopUnit[],
+): Vec2 {
+  let x = pos.x;
+  let y = pos.y;
+  for (let iter = 0; iter < 3; iter++) {
+    for (const u of allUnits) {
+      if (u.activity === 'destroyed') continue;
+      for (const other of u.models) {
+        if (!other.alive || other.id === self.id) continue;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = self.radius + other.radius + 0.04;
+        if (dist < minDist) {
+          const nx = dist > 1e-4 ? dx / dist : 1;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          x = other.x + nx * minDist;
+          y = other.y + ny * minDist;
+        }
+      }
+    }
+  }
+  return { x, y };
+}
+
+/**
+ * Regroups alive models of a unit into a tight coherent formation around its current centroid,
+ * respecting blocking terrain, other units' bases, table bounds, and optional movement cap.
+ */
+export function regroupUnitFormation(
+  unit: TabletopUnit,
+  terrains: TerrainPiece[],
+  tableW: number,
+  tableH: number,
+  maxMoveRadius?: number,
+  strength = 1.0,
+  allUnits: TabletopUnit[] = [],
+): void {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length <= 1) return;
+
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const centroid = getUnitCentroid(unit);
+  const offsets = computeFormationOffsets(alive.length, alive[0].radius);
+
+  // Pull each model toward its formation slot around centroid
+  for (let i = 0; i < alive.length; i++) {
+    const m = alive[i];
+    const targetX = centroid.x + offsets[i].x;
+    const targetY = centroid.y + offsets[i].y;
+    const blended = {
+      x: m.x + (targetX - m.x) * strength,
+      y: m.y + (targetY - m.y) * strength,
+    };
+    const clamped = clampToStartRadius(blended, m, maxMoveRadius);
+    const separated = allUnits.length > 0 ? pushOutOfOtherModels(clamped, m, allUnits) : clamped;
+    const resolved = resolveBlockingCollision(separated, m.radius, terrains, tableW, tableH, isFlying);
+    if (
+      maxMoveRadius !== undefined &&
+      Math.hypot(resolved.x - m.startX, resolved.y - m.startY) > maxMoveRadius + 0.08
+    ) {
+      // Do not let obstacle push exceed maxMoveRadius
+      continue;
+    }
+    m.x = resolved.x;
+    m.y = resolved.y;
+  }
+
+  // Separate overlapping bases so models never stack on top of each other
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < alive.length; i++) {
+      for (let j = i + 1; j < alive.length; j++) {
+        const a = alive[i];
+        const b = alive[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.radius + b.radius + 0.08;
+        if (dist < minDist) {
+          const nx = dist > 1e-4 ? dx / dist : 1;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          const push = (minDist - dist) * 0.5;
+          const nextA = resolveBlockingCollision(
+            clampToStartRadius({ x: a.x - nx * push, y: a.y - ny * push }, a, maxMoveRadius),
+            a.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          );
+          const nextB = resolveBlockingCollision(
+            clampToStartRadius({ x: b.x + nx * push, y: b.y + ny * push }, b, maxMoveRadius),
+            b.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          );
+          if (
+            maxMoveRadius === undefined ||
+            Math.hypot(nextA.x - a.startX, nextA.y - a.startY) <= maxMoveRadius + 0.08
+          ) {
+            a.x = nextA.x;
+            a.y = nextA.y;
+          }
+          if (
+            maxMoveRadius === undefined ||
+            Math.hypot(nextB.x - b.startX, nextB.y - b.startY) <= maxMoveRadius + 0.08
+          ) {
+            b.x = nextB.x;
+            b.y = nextB.y;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Moves either a whole unit formation (sticky/glued with automatic re-cohesion after obstacles)
+ * or a single model, resolving collisions with 'blocking' terrain, table bounds, and movement cap.
  */
 export function moveUnitOrModel(
   unit: TabletopUnit,
@@ -55,6 +207,7 @@ export function moveUnitOrModel(
   tableW: number,
   tableH: number,
   maxMoveRadius?: number,
+  allUnits: TabletopUnit[] = [],
 ): { enteredDifficult: boolean; enteredDangerous: boolean } {
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
@@ -65,38 +218,45 @@ export function moveUnitOrModel(
     ? unit.models.filter((m) => m.alive && m.id === modelId)
     : unit.models.filter((m) => m.alive);
 
+  const otherUnits = allUnits.filter((u) => u.id !== unit.id);
+
   for (const m of targets) {
     const prev = { x: m.x, y: m.y };
-    let desiredX = m.x + dx;
-    let desiredY = m.y + dy;
-
-    if (maxMoveRadius !== undefined && maxMoveRadius >= 0) {
-      const fromStartX = desiredX - m.startX;
-      const fromStartY = desiredY - m.startY;
-      const distFromStart = Math.hypot(fromStartX, fromStartY);
-      if (distFromStart > maxMoveRadius && distFromStart > 1e-6) {
-        const scale = maxMoveRadius / distFromStart;
-        desiredX = m.startX + fromStartX * scale;
-        desiredY = m.startY + fromStartY * scale;
-      }
-    }
-
+    const clamped = clampToStartRadius({ x: m.x + dx, y: m.y + dy }, m, maxMoveRadius);
+    const noOverlap =
+      otherUnits.length > 0 ? pushOutOfOtherModels(clamped, m, otherUnits) : clamped;
     const next = resolveBlockingCollision(
-      { x: desiredX, y: desiredY },
+      noOverlap,
       m.radius,
       terrains,
       tableW,
       tableH,
       isFlying,
     );
-    if (!isFlying && !isStrider && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'difficult')) {
+    // Hard guarantee: obstacle/base push cannot push a model outside its allowed movement radius
+    const finalPos =
+      maxMoveRadius !== undefined &&
+      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08
+        ? prev
+        : next;
+
+    if (
+      !isFlying &&
+      !isStrider &&
+      movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'difficult')
+    ) {
       enteredDifficult = true;
     }
-    if (!isFlying && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'dangerous')) {
+    if (!isFlying && movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'dangerous')) {
       enteredDangerous = true;
     }
-    m.x = next.x;
-    m.y = next.y;
+    m.x = finalPos.x;
+    m.y = finalPos.y;
+  }
+
+  // In group/sticky mode, gently pull models back together into formation after passing obstacles
+  if (modelId === null && targets.length > 1) {
+    regroupUnitFormation(unit, terrains, tableW, tableH, maxMoveRadius, 0.35, allUnits);
   }
 
   unit.hasMoved = true;

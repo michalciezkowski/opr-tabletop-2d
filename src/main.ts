@@ -10,8 +10,10 @@ import {
   buildAttackPlan,
   canUnitUseWeapon,
   healUnitOneWound,
+  isAssaultWeapon,
   resolveAutoAttack,
   resolveManualAttack,
+  resolveMeleeCounterAttack,
   rollD6,
 } from './combat.ts';
 import {
@@ -20,6 +22,7 @@ import {
   getEffectiveMaxMove,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
+  regroupUnitFormation,
   snapshotUnitStartPositions,
 } from './engine.ts';
 import {
@@ -318,17 +321,28 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const maxAdvance = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const maxRush = getEffectiveMaxMove(unit, 'rush', state.terrains);
   const isRushing = moved > maxAdvance + 0.15 || unit.currentAction === 'rush';
+  const isInMelee = unit.currentAction === 'charge' || unit.attackKindUsed === 'melee';
 
   const weaponOptions = unit.weapons
     .map((w) => {
       const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
-      const rushBlocked = isRushing && w.range > 0;
-      const rushTag = rushBlocked ? ' [⛔ Rush — brak strzału]' : '';
-      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rushBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${rushTag}</option>`;
+      const assault = isAssaultWeapon(w);
+      const rangedBlocked = w.range > 0 && !assault && (isRushing || isInMelee);
+      const blockTag = rangedBlocked
+        ? isInMelee
+          ? ' [⛔ Szarża — tylko Assault/Wręcz]'
+          : ' [⛔ Rush — brak strzału]'
+        : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rangedBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${blockTag}</option>`;
     })
     .join('');
 
-  const selectedWeaponGrayed = Boolean(selectedWeapon && isRushing && selectedWeapon.range > 0);
+  const selectedWeaponGrayed = Boolean(
+    selectedWeapon &&
+      selectedWeapon.range > 0 &&
+      !isAssaultWeapon(selectedWeapon) &&
+      (isRushing || isInMelee),
+  );
 
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
@@ -438,6 +452,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         <span>
           Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
           ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
+          ${unit.fatigued ? ' <span class="pill pill-ai" style="padding:1px 6px;font-size:10.5px;">⚡ FATIGUED (melee 6+)</span>' : ''}
           ${unit.hasAttacked && !isActivated ? ' <span class="pill" style="padding:1px 6px;font-size:10.5px;">🔒 Po ataku (brak ruchu)</span>' : ''}
         </span>
         ${
@@ -453,6 +468,11 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
         <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
         <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
+        ${
+          alive > 1 && !isActivated && !unit.hasAttacked
+            ? `<button class="btn btn-sm" data-action="regroup-unit" data-unit-id="${escapeHtml(unit.id)}" title="Zbierz rozbite modele z powrotem w zwartą formację">🧲 Sklej oddział</button>`
+            : ''
+        }
         ${
           isActivated
             ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
@@ -505,6 +525,7 @@ function renderPlaySidebar(): string {
               <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
               <span ${statColor}> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
+              ${u.fatigued ? '<span style="color:#f87171;font-size:11px;"> ⚡FATIGUED</span>' : ''}
             </div>
             ${
               canTarget
@@ -817,6 +838,7 @@ function attachGlobalDragListeners(): void {
           state.tableWidth,
           state.tableHeight,
           maxMove,
+          state.units,
         );
       }
     } else if (dragKind === 'terrain' && state.selectedTerrainId) {
@@ -1079,6 +1101,25 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
+    case 'regroup-unit': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity === 'activated' || u.hasAttacked) return;
+      pushUndo();
+      const maxMove =
+        state.phase === 'play' ? getEffectiveMaxMove(u, 'rush', state.terrains) : undefined;
+      regroupUnitFormation(
+        u,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        maxMove,
+        1.0,
+        state.units,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
     case 'toggle-morale': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
       if (!u) return;
@@ -1136,12 +1177,19 @@ function handleAction(action: string, el: HTMLElement): void {
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
+      const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
-      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
-      // Auto-select next unused weapon of same kind if any
+      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      if (isMelee) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+      }
+      // Auto-select next unused weapon of same kind (or Assault during melee)
       const nextWeapon = attacker.weapons.find(
-        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+        (w) =>
+          canUnitUseWeapon(attacker, w, state.terrains).ok &&
+          ((w.range > 0) === !isMelee || (isMelee && isAssaultWeapon(w))),
       );
       if (nextWeapon) state.selectedWeaponId = nextWeapon.id;
       const rollsText = [
@@ -1156,6 +1204,20 @@ function handleAction(action: string, el: HTMLElement): void {
         `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
         rollsText,
       );
+      // If melee and no more unused melee weapons left on attacker -> defender strikes back!
+      const moreMeleeLeft = attacker.weapons.some(
+        (w) => w.range === 0 && canUnitUseWeapon(attacker, w, state.terrains).ok,
+      );
+      if (isMelee && !moreMeleeLeft) {
+        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        if (counter) {
+          addLog(
+            target.side,
+            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
+            counter.details.join(' ; '),
+          );
+        }
+      }
       saveState();
       renderApp();
       return;
@@ -1192,6 +1254,18 @@ function handleAction(action: string, el: HTMLElement): void {
           rollsText,
         );
       }
+      if (!isRanged) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
+        if (counter) {
+          addLog(
+            target.side,
+            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
+            counter.details.join(' ; '),
+          );
+        }
+      }
       saveState();
       renderApp();
       return;
@@ -1212,9 +1286,14 @@ function handleAction(action: string, el: HTMLElement): void {
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
+      const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
-      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      if (isMelee) {
+        attacker.currentAction = 'charge';
+        attacker.fatigued = true;
+      }
       const nextWeapon = attacker.weapons.find(
         (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
       );

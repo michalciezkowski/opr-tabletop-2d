@@ -1,4 +1,10 @@
-import { buildAttackPlan, resolveAutoAttack } from './combat.ts';
+import {
+  buildAttackPlan,
+  estimateExpectedWounds,
+  isAssaultWeapon,
+  resolveAutoAttack,
+  resolveMeleeCounterAttack,
+} from './combat.ts';
 import type { AttackResolution } from './combat.ts';
 import {
   distBaseToBase,
@@ -157,7 +163,7 @@ function moveFormationAlongPath(
   const end = path[path.length - 1];
   const dx = end.x - start.x;
   const dy = end.y - start.y;
-  moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight);
+  moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
 }
 
 /**
@@ -310,7 +316,43 @@ export function runAiActivation(
 
   const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
   const meleeWeapons = unit.weapons.filter((w) => w.range === 0);
+  const assaultWeapons = rangedWeapons.filter((w) => isAssaultWeapon(w));
   const nearest = findNearestEnemy(unit, enemies);
+
+  // Helper: estimate total expected ranged wounds from current position
+  const estimateCurrentRangedDamage = (): number => {
+    let total = 0;
+    for (const w of rangedWeapons) {
+      const best = pickBestRangedTarget(unit, w, enemies, state);
+      if (!best) continue;
+      const plan = buildAttackPlan(unit, best.enemy, w, state.terrains);
+      total += estimateExpectedWounds(plan, best.enemy);
+    }
+    return total;
+  };
+
+  // Helper: check if advancing toward nearest enemy brings additional shorter-range weapons into range
+  const needsAdvanceToMaximizeShooting = (): boolean => {
+    if (!nearest || rangedWeapons.length === 0) return false;
+    return rangedWeapons.some(
+      (w) => nearest.distance > w.range + 0.05 && nearest.distance <= w.range + advanceMax + 0.2,
+    );
+  };
+
+  // Helper: estimate total expected melee (+ Assault) wounds if charging nearest enemy
+  const estimateChargeDamage = (targetEnemy: TabletopUnit): number => {
+    let total = 0;
+    const chargeWeapons = [...meleeWeapons, ...assaultWeapons];
+    for (const w of chargeWeapons) {
+      const aliveCount = unit.models.filter((m) => m.alive).length;
+      const approxPlan: AttackPlan = {
+        ...buildAttackPlan(unit, targetEnemy, w, state.terrains),
+        totalAttacks: Math.min(aliveCount, w.count) * w.attacks,
+      };
+      total += estimateExpectedWounds(approxPlan, targetEnemy);
+    }
+    return total;
+  };
 
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
@@ -328,40 +370,90 @@ export function runAiActivation(
     goalLabel = nearest.enemy.name;
   }
 
-  // 1) CHARGE if melee-oriented or enemy is very close
-  const wantsMelee =
-    meleeWeapons.length > 0 &&
-    (rangedWeapons.length === 0 ||
-      unit.role === 'flanker' ||
-      unit.role === 'heavy' ||
-      (nearest && nearest.distance <= 8));
+  // 1) CHARGE decision:
+  // - If enemy is in Charge range AND unit has Assault weapons -> ALWAYS Charge (fires Assault + Melee!)
+  // - Otherwise compare expected Charge damage vs expected Ranged damage (pick whichever deals more)
+  if (meleeWeapons.length > 0 && nearest && nearest.distance <= rushMax + 0.5) {
+    const chargeDmg = estimateChargeDamage(nearest.enemy);
+    const rangedDmg = estimateCurrentRangedDamage();
+    const shouldCharge =
+      assaultWeapons.length > 0 || rangedWeapons.length === 0 || chargeDmg >= rangedDmg;
 
-  if (wantsMelee && nearest && nearest.distance <= rushMax + 0.5) {
-    const enemyCenter = getUnitCentroid(nearest.enemy);
-    const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
-    const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
-    const chargeDest: Vec2 = {
-      x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
-      y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
-    };
-    const path = findPathAvoidingBlocking(
-      centroid,
-      chargeDest,
-      rushMax,
-      leadRadius,
-      state.terrains,
-      state.tableWidth,
-      state.tableHeight,
-      isFlying,
-    );
-    moveFormationAlongPath(unit, path, state);
-    unit.currentAction = 'charge';
-    unit.fatigued = true;
-    state.targetUnitId = nearest.enemy.id;
-    state.selectedWeaponId = meleeWeapons[0].id;
+    if (shouldCharge) {
+      const enemyCenter = getUnitCentroid(nearest.enemy);
+      const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
+      const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
+      const chargeDest: Vec2 = {
+        x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
+        y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
+      };
+      const path = findPathAvoidingBlocking(
+        centroid,
+        chargeDest,
+        rushMax,
+        leadRadius,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        isFlying,
+      );
+      moveFormationAlongPath(unit, path, state);
+      unit.currentAction = 'charge';
 
-    if (state.rollMode === 'manual') {
-      const firstPlan = buildAttackPlan(unit, nearest.enemy, meleeWeapons[0], state.terrains);
+      // On Charge: use ALL Assault ranged weapons AND all melee weapons!
+      const chargeWeapons = [...assaultWeapons, ...meleeWeapons];
+      state.targetUnitId = nearest.enemy.id;
+      state.selectedWeaponId = chargeWeapons[0].id;
+
+      if (state.rollMode === 'manual') {
+        const firstPlan = buildAttackPlan(unit, nearest.enemy, chargeWeapons[0], state.terrains);
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'charge',
+          movedPath: path,
+          targetId: nearest.enemy.id,
+          targetName: nearest.enemy.name,
+          weaponId: chargeWeapons[0].id,
+          attackPlan: firstPlan,
+          autoResolution: null,
+          needsManualRoll: true,
+          summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+        };
+      }
+
+      const chargeSummaries: string[] = [];
+      const rollDetails: string[] = [];
+      let lastPlan: AttackPlan | null = null;
+      let lastRes: AttackResolution | null = null;
+
+      for (const cw of chargeWeapons) {
+        if (nearest.enemy.activity === 'destroyed') break;
+        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains);
+        if (plan.totalAttacks === 0) continue;
+        const res = resolveAutoAttack(plan, nearest.enemy, rng);
+        unit.usedWeaponIds.push(cw.id);
+        unit.attackKindUsed = 'melee';
+        chargeSummaries.push(res.summary);
+        if (res.hitRolls) rollDetails.push(`${cw.name}: [${res.hitRolls.join(', ')}]`);
+        lastPlan = plan;
+        lastRes = res;
+      }
+
+      // Charging in melee causes Fatigued until end of round
+      unit.fatigued = true;
+      unit.hasAttacked = true;
+      unit.activity = 'activated';
+
+      // Defender strikes back in melee if alive and has melee weapons!
+      const counter = resolveMeleeCounterAttack(nearest.enemy, unit, state.terrains, rng);
+      const counterText = counter
+        ? ` | ⚔️ Kontratak ${nearest.enemy.name}: ${counter.summaries.join(' ; ')}`
+        : '';
+      if (counter && counter.details.length > 0) {
+        rollDetails.push(`Kontratak: ${counter.details.join(' ; ')}`);
+      }
+
       return {
         unitId: unit.id,
         unitName: unit.name,
@@ -369,51 +461,24 @@ export function runAiActivation(
         movedPath: path,
         targetId: nearest.enemy.id,
         targetName: nearest.enemy.name,
-        weaponId: meleeWeapons[0].id,
-        attackPlan: firstPlan,
-        autoResolution: null,
-        needsManualRoll: true,
-        summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+        weaponId: chargeWeapons[0].id,
+        attackPlan: lastPlan,
+        autoResolution: lastRes,
+        needsManualRoll: false,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}`,
+        details: rollDetails.join(' ; '),
       };
     }
-
-    const meleeSummaries: string[] = [];
-    const rollDetails: string[] = [];
-    let lastPlan: AttackPlan | null = null;
-    let lastRes: AttackResolution | null = null;
-
-    for (const mw of meleeWeapons) {
-      if (nearest.enemy.activity === 'destroyed') break;
-      const plan = buildAttackPlan(unit, nearest.enemy, mw, state.terrains);
-      const res = resolveAutoAttack(plan, nearest.enemy, rng);
-      unit.usedWeaponIds.push(mw.id);
-      unit.attackKindUsed = 'melee';
-      meleeSummaries.push(res.summary);
-      if (res.hitRolls) rollDetails.push(`${mw.name}: [${res.hitRolls.join(', ')}]`);
-      lastPlan = plan;
-      lastRes = res;
-    }
-
-    unit.hasAttacked = true;
-    unit.activity = 'activated';
-    return {
-      unitId: unit.id,
-      unitName: unit.name,
-      action: 'charge',
-      movedPath: path,
-      targetId: nearest.enemy.id,
-      targetName: nearest.enemy.name,
-      weaponId: meleeWeapons[0].id,
-      attackPlan: lastPlan,
-      autoResolution: lastRes,
-      needsManualRoll: false,
-      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}: ${meleeSummaries.join(' | ')}`,
-      details: rollDetails.join(' ; '),
-    };
   }
 
   // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
-  if (rangedWeapons.length > 0 && unit.role === 'fire_support' && enemies.length > 0) {
+  // ONLY if advancing wouldn't bring additional shorter-range weapons into range!
+  if (
+    rangedWeapons.length > 0 &&
+    unit.role === 'fire_support' &&
+    enemies.length > 0 &&
+    !needsAdvanceToMaximizeShooting()
+  ) {
     const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold', [centroid], rng);
     if (holdRes) {
       unit.currentAction = 'hold';
@@ -421,11 +486,18 @@ export function runAiActivation(
     }
   }
 
-  // 3) Advance toward goal and fire all ranged weapons in range; otherwise Rush
-  if (goalPoint) {
+  // 3) Advance toward enemy (if that unlocks shorter-range weapons!) or toward strategic goal
+  const advanceGoal =
+    needsAdvanceToMaximizeShooting() && nearest
+      ? { pt: getUnitCentroid(nearest.enemy), label: `${nearest.enemy.name} (zasięg broni)` }
+      : goalPoint
+        ? { pt: goalPoint, label: goalLabel }
+        : null;
+
+  if (advanceGoal) {
     const advPath = findPathAvoidingBlocking(
       centroid,
-      goalPoint,
+      advanceGoal.pt,
       advanceMax,
       leadRadius,
       state.terrains,
@@ -440,7 +512,7 @@ export function runAiActivation(
         unit,
         enemies,
         state,
-        `Advance → ${goalLabel}`,
+        `Advance → ${advanceGoal.label}`,
         advPath,
         rng,
       );
@@ -454,10 +526,10 @@ export function runAiActivation(
     const extraMove = Math.max(0, rushMax - advanceMax);
     const currentCenter = getUnitCentroid(unit);
     let fullPath = advPath;
-    if (extraMove > 0.2 && distPoints(currentCenter, goalPoint) > 1.5) {
+    if (extraMove > 0.2 && distPoints(currentCenter, advanceGoal.pt) > 1.5) {
       const rushPart = findPathAvoidingBlocking(
         currentCenter,
-        goalPoint,
+        advanceGoal.pt,
         extraMove,
         leadRadius,
         state.terrains,
@@ -481,7 +553,7 @@ export function runAiActivation(
       attackPlan: null,
       autoResolution: null,
       needsManualRoll: false,
-      summary: `${unit.name} wykonuje Rush (${rushMax}") w stronę: ${goalLabel}.`,
+      summary: `${unit.name} wykonuje Rush (${rushMax}") w stronę: ${advanceGoal.label}.`,
     };
   }
 

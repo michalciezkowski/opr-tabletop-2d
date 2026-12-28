@@ -221,6 +221,21 @@ export function healUnitOneWound(unit: TabletopUnit): boolean {
   return false;
 }
 
+export function isAssaultWeapon(weapon: ParsedWeapon): boolean {
+  return weapon.rules.some((r) => /\bAssault\b/i.test(r));
+}
+
+export function estimateExpectedWounds(plan: AttackPlan, target: TabletopUnit): number {
+  if (plan.totalAttacks <= 0) return 0;
+  const aliveTargets = Math.max(1, target.models.filter((m) => m.alive).length);
+  const pHit = (7 - plan.hitTarget) / 6;
+  const pFailSave = (plan.defenseTarget - 1) / 6;
+  const blastMult = plan.blast > 0 ? Math.min(plan.blast, aliveTargets) : 1;
+  const deadlyMult = plan.deadly > 0 ? Math.min(plan.deadly, target.tough) : 1;
+  const regenMult = plan.targetRegeneration ? 4 / 6 : 1;
+  return plan.totalAttacks * pHit * blastMult * pFailSave * regenMult * deadlyMult;
+}
+
 export function canUnitUseWeapon(
   unit: TabletopUnit,
   weapon: ParsedWeapon,
@@ -231,9 +246,13 @@ export function canUnitUseWeapon(
 } {
   if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
   if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
-  if (weapon.range > 0) {
+  const assault = isAssaultWeapon(weapon);
+  if (weapon.range > 0 && !assault) {
     if (unit.currentAction === 'rush') {
       return { ok: false, reason: 'Po akcji Rush nie można strzelać' };
+    }
+    if (unit.currentAction === 'charge') {
+      return { ok: false, reason: 'Podczas szarży (Charge) można strzelać tylko bronią z cechą Assault' };
     }
     const moved = getUnitMaxMovedDistance(unit);
     const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
@@ -247,7 +266,8 @@ export function canUnitUseWeapon(
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind: 'ranged' | 'melee' = weapon.range > 0 ? 'ranged' : 'melee';
-  if (unit.attackKindUsed && unit.attackKindUsed !== kind) {
+  // Assault weapons may be fired alongside melee during a Charge
+  if (unit.attackKindUsed && unit.attackKindUsed !== kind && !assault) {
     return {
       ok: false,
       reason:
@@ -361,6 +381,40 @@ export function resolveAutoAttack(
     regenRolls,
     summary,
   };
+}
+
+/**
+ * Executes a melee counter-attack (Strike Back) from defender against the charger,
+ * applying Fatigued to the defender afterwards (so subsequent melee attacks this round hit only on 6+).
+ */
+export function resolveMeleeCounterAttack(
+  defender: TabletopUnit,
+  attacker: TabletopUnit,
+  terrains: TerrainPiece[],
+  rng: () => number = Math.random,
+): { summaries: string[]; details: string[] } | null {
+  if (defender.activity === 'destroyed' || attacker.activity === 'destroyed') return null;
+  const meleeWeapons = defender.weapons.filter((w) => w.range === 0);
+  if (meleeWeapons.length === 0) return null;
+
+  const summaries: string[] = [];
+  const details: string[] = [];
+
+  for (const mw of meleeWeapons) {
+    if (attacker.activity === 'destroyed') break;
+    const plan = buildAttackPlan(defender, attacker, mw, terrains);
+    if (plan.totalAttacks === 0) continue;
+    const res = resolveAutoAttack(plan, attacker, rng);
+    summaries.push(res.summary);
+    if (res.hitRolls) {
+      const savePart = res.saveRolls && res.saveRolls.length ? ` | Obrony: [${res.saveRolls.join(', ')}]` : '';
+      details.push(`${mw.name}: [${res.hitRolls.join(', ')}]${savePart}`);
+    }
+  }
+
+  if (summaries.length === 0) return null;
+  defender.fatigued = true;
+  return { summaries, details };
 }
 
 /**
