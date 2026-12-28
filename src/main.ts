@@ -17,6 +17,7 @@ import {
 import {
   advanceToNextRound,
   canEndRound,
+  getEffectiveMaxMove,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
   snapshotUnitStartPositions,
@@ -314,12 +315,20 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       ? `HP ${Math.max(0, unit.models[0].maxWounds - unit.models[0].wounds)}/${unit.models[0].maxWounds}`
       : `${alive}/${unit.models.length} mod.`;
 
+  const maxAdvance = getEffectiveMaxMove(unit, 'advance', state.terrains);
+  const maxRush = getEffectiveMaxMove(unit, 'rush', state.terrains);
+  const isRushing = moved > maxAdvance + 0.15 || unit.currentAction === 'rush';
+
   const weaponOptions = unit.weapons
     .map((w) => {
       const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
-      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}${usedTag}</option>`;
+      const rushBlocked = isRushing && w.range > 0;
+      const rushTag = rushBlocked ? ' [⛔ Rush — brak strzału]' : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${rushBlocked ? 'disabled style="color:#64748b;"' : ''}>${escapeHtml(w.raw)}${usedTag}${rushTag}</option>`;
     })
     .join('');
+
+  const selectedWeaponGrayed = Boolean(selectedWeapon && isRushing && selectedWeapon.range > 0);
 
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
@@ -426,7 +435,10 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       </h2>
       ${unit.rawRules ? `<div class="muted" style="margin-bottom:6px;">${escapeHtml(unit.rawRules)}</div>` : ''}
       <div class="row-between small" style="margin-bottom:6px;">
-        <span>Przebyty ruch: <strong>${moved.toFixed(1)}"</strong></span>
+        <span>
+          Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
+          ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
+        </span>
         ${
           !coherency.coherent
             ? `<span style="color:#f87171;font-weight:700;">⚠️ Złamana kohezja (&gt;1")!</span>`
@@ -449,7 +461,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       ${
         unit.weapons.length > 0
           ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń (w jednej aktywacji możesz użyć wszystkich broni tego samego typu):</label>
-             <select id="weapon-select">${weaponOptions}</select>`
+             <select id="weapon-select" ${selectedWeaponGrayed ? 'style="opacity:0.5;color:#94a3b8;"' : ''}>${weaponOptions}</select>`
           : ''
       }
       ${combatHtml}
@@ -788,6 +800,10 @@ function attachGlobalDragListeners(): void {
     if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
       const unit = state.units.find((u) => u.id === state.selectedUnitId);
       if (unit) {
+        const maxMove =
+          state.phase === 'play'
+            ? getEffectiveMaxMove(unit, 'rush', state.terrains)
+            : undefined;
         moveUnitOrModel(
           unit,
           dragKind === 'model' ? state.selectedModelId : null,
@@ -796,6 +812,7 @@ function attachGlobalDragListeners(): void {
           state.terrains,
           state.tableWidth,
           state.tableHeight,
+          maxMove,
         );
       }
     } else if (dragKind === 'terrain' && state.selectedTerrainId) {

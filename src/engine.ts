@@ -54,6 +54,7 @@ export function moveUnitOrModel(
   terrains: TerrainPiece[],
   tableW: number,
   tableH: number,
+  maxMoveRadius?: number,
 ): { enteredDifficult: boolean; enteredDangerous: boolean } {
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
@@ -66,8 +67,22 @@ export function moveUnitOrModel(
 
   for (const m of targets) {
     const prev = { x: m.x, y: m.y };
+    let desiredX = m.x + dx;
+    let desiredY = m.y + dy;
+
+    if (maxMoveRadius !== undefined && maxMoveRadius >= 0) {
+      const fromStartX = desiredX - m.startX;
+      const fromStartY = desiredY - m.startY;
+      const distFromStart = Math.hypot(fromStartX, fromStartY);
+      if (distFromStart > maxMoveRadius && distFromStart > 1e-6) {
+        const scale = maxMoveRadius / distFromStart;
+        desiredX = m.startX + fromStartX * scale;
+        desiredY = m.startY + fromStartY * scale;
+      }
+    }
+
     const next = resolveBlockingCollision(
-      { x: m.x + dx, y: m.y + dy },
+      { x: desiredX, y: desiredY },
       m.radius,
       terrains,
       tableW,

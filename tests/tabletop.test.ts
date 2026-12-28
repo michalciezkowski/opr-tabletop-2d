@@ -224,9 +224,16 @@ describe('combat engine & AI', () => {
     sisters.activity = 'active';
     sisters.usedWeaponIds = [];
     sisters.attackKindUsed = null;
-    moveUnitOrModel(sisters, null, 0, -9, [], 72, 48);
+    moveUnitOrModel(sisters, null, 0, -9, [], 72, 48, 12);
     assert.equal(canUnitUseWeapon(sisters, rifle, []).ok, false);
     assert.equal(canUnitUseWeapon(sisters, strike, []).ok, true);
+
+    // Hard movement cap: trying to drag 30" further still clamps at 12" from start
+    moveUnitOrModel(sisters, null, 0, -30, [], 72, 48, 12);
+    const maxMoved = Math.max(
+      ...sisters.models.map((m) => Math.hypot(m.x - m.startX, m.y - m.startY)),
+    );
+    assert.ok(maxMoved <= 12.05, `Expected <= 12", got ${maxMoved}`);
   });
 
   it('priorytet celow AI: AP/Deadly celuje w Tough/ciężki pancerz, a Blast w liczny oddzial', () => {
