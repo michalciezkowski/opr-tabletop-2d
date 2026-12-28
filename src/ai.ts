@@ -15,10 +15,12 @@ import {
 import { unitHasRule } from './parser.ts';
 import type {
   AttackPlan,
+  ObjectiveMarker,
   ParsedWeapon,
   TabletopState,
   TabletopUnit,
   UnitActionType,
+  UnitLosResult,
   Vec2,
 } from './types.ts';
 
@@ -34,6 +36,7 @@ export interface AiTurnResult {
   autoResolution: AttackResolution | null;
   needsManualRoll: boolean;
   summary: string;
+  details?: string;
 }
 
 function pickBestAiUnit(state: TabletopState): TabletopUnit | null {
@@ -41,22 +44,83 @@ function pickBestAiUnit(state: TabletopState): TabletopUnit | null {
   if (ready.length === 0) return null;
   const normal = ready.filter((u) => u.morale === 'normal');
   const pool = normal.length > 0 ? normal : ready;
-  // Pick unit closest to an enemy or objective for dynamic action
   return pool[0];
 }
 
-function findBestRangedWeapon(unit: TabletopUnit): ParsedWeapon | null {
-  const ranged = unit.weapons.filter((w) => w.range > 0);
-  if (ranged.length === 0) return null;
-  return ranged.sort((a, b) => b.range * b.attacks * b.count - a.range * a.attacks * a.count)[0];
+/**
+ * Scores a visible enemy target for a specific weapon according to OPR tactical priorities:
+ * - AP(2+) / Deadly -> heavy armor (D2+/D3+) and high Tough(X)
+ * - Blast(X) -> largest model count squads
+ * - Enemies contesting/holding objectives (within 3") -> tactical bonus
+ * - Clear LOS preferred over Cover
+ * - Closer distance breaks ties
+ */
+export function scoreTargetForWeapon(
+  target: TabletopUnit,
+  weapon: ParsedWeapon,
+  los: UnitLosResult,
+  objectives: ObjectiveMarker[],
+): number {
+  const aliveCount = target.models.filter((m) => m.alive).length;
+  if (aliveCount === 0) return -Infinity;
+
+  let score = 100 - los.minDistance * 1.2;
+
+  // Prefer clear LOS over Cover (+1 Def)
+  if (!los.coverApplies) {
+    score += 18;
+  }
+
+  // Anti-armor / Anti-monster weapons (AP 2+ or Deadly) prioritize Tough & high Defense
+  if (weapon.ap >= 2 || weapon.deadly > 0) {
+    if (target.tough >= 3) score += 25 + target.tough * 3;
+    if (target.defense <= 3) score += 22;
+    else if (target.defense === 4) score += 8;
+  }
+
+  // Blast weapons prioritize multi-model squads
+  if (weapon.blast > 0) {
+    score += Math.min(aliveCount, weapon.blast) * 14 + aliveCount * 2;
+  }
+
+  // Tactical bonus for enemies near an objective marker (<= 3.5")
+  const nearObjective = target.models.some(
+    (m) =>
+      m.alive &&
+      objectives.some((o) => distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.5),
+  );
+  if (nearObjective) {
+    score += 20;
+  }
+
+  return score;
 }
 
-function findBestMeleeWeapon(unit: TabletopUnit): ParsedWeapon | null {
-  const melee = unit.weapons.filter((w) => w.range === 0);
-  if (melee.length === 0) return null;
-  return melee.sort(
-    (a, b) => (b.attacks * b.count) * (1 + b.ap * 0.5) - (a.attacks * a.count) * (1 + a.ap * 0.5),
-  )[0];
+export function pickBestRangedTarget(
+  attacker: TabletopUnit,
+  weapon: ParsedWeapon,
+  enemies: TabletopUnit[],
+  state: TabletopState,
+): { enemy: TabletopUnit; los: UnitLosResult; score: number } | null {
+  const candidates = enemies
+    .filter((e) => e.activity !== 'destroyed')
+    .map((enemy) => {
+      const los = evaluateUnitLOS(attacker, enemy, state.terrains, weapon.range);
+      const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
+      const inRange = indirect
+        ? los.minDistance <= weapon.range + 0.05
+        : los.shootersWithLos > 0;
+      return {
+        enemy,
+        los,
+        inRange,
+        score: inRange ? scoreTargetForWeapon(enemy, weapon, los, state.objectives) : -Infinity,
+      };
+    })
+    .filter((c) => c.inRange)
+    .sort((a, b) => b.score - a.score);
+
+  return candidates[0] ?? null;
 }
 
 function findNearestEnemy(unit: TabletopUnit, enemies: TabletopUnit[]): {
@@ -97,11 +161,109 @@ function moveFormationAlongPath(
 }
 
 /**
- * Executes one autonomous AI unit activation on the 2D tabletop:
- * - Recovers from Shaken if needed
- * - Navigates around Blocking terrain using A*
- * - Evaluates LOS & Cover, then shoots or charges
- * - In 'auto' rollMode resolves dice immediately; in 'manual' rollMode prepares AttackPlan for user dice input.
+ * Fires ALL eligible ranged weapons of an AI unit (each choosing its optimal target).
+ */
+function fireAllRangedWeapons(
+  unit: TabletopUnit,
+  enemies: TabletopUnit[],
+  state: TabletopState,
+  actionLabel: string,
+  path: Vec2[],
+  rng: () => number,
+): AiTurnResult | null {
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
+  if (rangedWeapons.length === 0) return null;
+
+  const usablePairs: Array<{ weapon: ParsedWeapon; target: TabletopUnit; plan: AttackPlan }> = [];
+  for (const weapon of rangedWeapons) {
+    const best = pickBestRangedTarget(unit, weapon, enemies, state);
+    if (!best) continue;
+    const plan = buildAttackPlan(unit, best.enemy, weapon, state.terrains);
+    if (plan.totalAttacks > 0) {
+      usablePairs.push({ weapon, target: best.enemy, plan });
+    }
+  }
+
+  if (usablePairs.length === 0) return null;
+
+  // Manual dice mode: prepare first weapon & leave unit active so user enters rolls for each weapon
+  if (state.rollMode === 'manual') {
+    const first = usablePairs[0];
+    state.targetUnitId = first.target.id;
+    state.selectedWeaponId = first.weapon.id;
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: actionLabel === 'Hold' ? 'hold' : 'advance',
+      movedPath: path,
+      targetId: first.target.id,
+      targetName: first.target.name,
+      weaponId: first.weapon.id,
+      attackPlan: first.plan,
+      autoResolution: null,
+      needsManualRoll: true,
+      summary: `${unit.name} (${actionLabel}) ma ${usablePairs.length} broń/bronie w zasięgu — wpisz wyniki fizycznych kości w panelu walki.`,
+    };
+  }
+
+  const summaries: string[] = [];
+  const rollDetails: string[] = [];
+  let lastTarget = usablePairs[0].target;
+  let lastWeapon = usablePairs[0].weapon;
+  let lastPlan = usablePairs[0].plan;
+  let lastRes: AttackResolution | null = null;
+
+  for (const { weapon, target } of usablePairs) {
+    if (target.activity === 'destroyed') {
+      const rePick = pickBestRangedTarget(unit, weapon, enemies, state);
+      if (!rePick) continue;
+      const plan = buildAttackPlan(unit, rePick.enemy, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, rePick.enemy, rng);
+      unit.usedWeaponIds.push(weapon.id);
+      unit.attackKindUsed = 'ranged';
+      summaries.push(`→ ${rePick.enemy.name}: ${res.summary}`);
+      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+      lastTarget = rePick.enemy;
+      lastWeapon = weapon;
+      lastPlan = plan;
+      lastRes = res;
+    } else {
+      const plan = buildAttackPlan(unit, target, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, target, rng);
+      unit.usedWeaponIds.push(weapon.id);
+      unit.attackKindUsed = 'ranged';
+      summaries.push(`→ ${target.name}: ${res.summary}`);
+      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+      lastTarget = target;
+      lastWeapon = weapon;
+      lastPlan = plan;
+      lastRes = res;
+    }
+  }
+
+  unit.hasAttacked = true;
+  unit.activity = 'activated';
+  state.targetUnitId = lastTarget.id;
+  state.selectedWeaponId = lastWeapon.id;
+
+  return {
+    unitId: unit.id,
+    unitName: unit.name,
+    action: actionLabel === 'Hold' ? 'hold' : 'advance',
+    movedPath: path,
+    targetId: lastTarget.id,
+    targetName: lastTarget.name,
+    weaponId: lastWeapon.id,
+    attackPlan: lastPlan,
+    autoResolution: lastRes,
+    needsManualRoll: false,
+    summary: `${unit.name} (${actionLabel}) strzela: ${summaries.join(' | ')}`,
+    details: rollDetails.join(' ; '),
+  };
+}
+
+/**
+ * Executes one autonomous AI unit activation on the 2D tabletop.
  */
 export function runAiActivation(
   state: TabletopState,
@@ -111,6 +273,8 @@ export function runAiActivation(
   if (!unit) return null;
 
   snapshotUnitStartPositions(unit);
+  unit.usedWeaponIds = [];
+  unit.attackKindUsed = null;
   unit.activity = 'active';
   state.selectedUnitId = unit.id;
 
@@ -142,8 +306,8 @@ export function runAiActivation(
   const advanceMax = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const rushMax = getEffectiveMaxMove(unit, 'rush', state.terrains);
 
-  const rangedWeapon = findBestRangedWeapon(unit);
-  const meleeWeapon = findBestMeleeWeapon(unit);
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
+  const meleeWeapons = unit.weapons.filter((w) => w.range === 0);
   const nearest = findNearestEnemy(unit, enemies);
 
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
@@ -162,10 +326,13 @@ export function runAiActivation(
     goalLabel = nearest.enemy.name;
   }
 
-  // 1) Check if AI should CHARGE an enemy in range
+  // 1) CHARGE if melee-oriented or enemy is very close
   const wantsMelee =
-    meleeWeapon &&
-    (!rangedWeapon || unit.role === 'flanker' || unit.role === 'heavy' || (nearest && nearest.distance <= 8));
+    meleeWeapons.length > 0 &&
+    (rangedWeapons.length === 0 ||
+      unit.role === 'flanker' ||
+      unit.role === 'heavy' ||
+      (nearest && nearest.distance <= 8));
 
   if (wantsMelee && nearest && nearest.distance <= rushMax + 0.5) {
     const enemyCenter = getUnitCentroid(nearest.enemy);
@@ -188,12 +355,11 @@ export function runAiActivation(
     moveFormationAlongPath(unit, path, state);
     unit.currentAction = 'charge';
     unit.fatigued = true;
-
-    const plan = buildAttackPlan(unit, nearest.enemy, meleeWeapon, state.terrains);
     state.targetUnitId = nearest.enemy.id;
-    state.selectedWeaponId = meleeWeapon.id;
+    state.selectedWeaponId = meleeWeapons[0].id;
 
     if (state.rollMode === 'manual') {
+      const firstPlan = buildAttackPlan(unit, nearest.enemy, meleeWeapons[0], state.terrains);
       return {
         unitId: unit.id,
         unitName: unit.name,
@@ -201,15 +367,31 @@ export function runAiActivation(
         movedPath: path,
         targetId: nearest.enemy.id,
         targetName: nearest.enemy.name,
-        weaponId: meleeWeapon.id,
-        attackPlan: plan,
+        weaponId: meleeWeapons[0].id,
+        attackPlan: firstPlan,
         autoResolution: null,
         needsManualRoll: true,
         summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
       };
     }
 
-    const res = resolveAutoAttack(plan, nearest.enemy, rng);
+    const meleeSummaries: string[] = [];
+    const rollDetails: string[] = [];
+    let lastPlan: AttackPlan | null = null;
+    let lastRes: AttackResolution | null = null;
+
+    for (const mw of meleeWeapons) {
+      if (nearest.enemy.activity === 'destroyed') break;
+      const plan = buildAttackPlan(unit, nearest.enemy, mw, state.terrains);
+      const res = resolveAutoAttack(plan, nearest.enemy, rng);
+      unit.usedWeaponIds.push(mw.id);
+      unit.attackKindUsed = 'melee';
+      meleeSummaries.push(res.summary);
+      if (res.hitRolls) rollDetails.push(`${mw.name}: [${res.hitRolls.join(', ')}]`);
+      lastPlan = plan;
+      lastRes = res;
+    }
+
     unit.hasAttacked = true;
     unit.activity = 'activated';
     return {
@@ -219,63 +401,25 @@ export function runAiActivation(
       movedPath: path,
       targetId: nearest.enemy.id,
       targetName: nearest.enemy.name,
-      weaponId: meleeWeapon.id,
-      attackPlan: plan,
-      autoResolution: res,
+      weaponId: meleeWeapons[0].id,
+      attackPlan: lastPlan,
+      autoResolution: lastRes,
       needsManualRoll: false,
-      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}. ${res.summary}`,
+      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}: ${meleeSummaries.join(' | ')}`,
+      details: rollDetails.join(' ; '),
     };
   }
 
-  // 2) Fire Support with existing LOS & range -> HOLD & SHOOT
-  if (rangedWeapon && unit.role === 'fire_support' && enemies.length > 0) {
-    const visibleTarget = enemies
-      .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
-      .filter((x) => x.los.shootersWithLos > 0)
-      .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
-
-    if (visibleTarget) {
+  // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
+  if (rangedWeapons.length > 0 && unit.role === 'fire_support' && enemies.length > 0) {
+    const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold', [centroid], rng);
+    if (holdRes) {
       unit.currentAction = 'hold';
-      const plan = buildAttackPlan(unit, visibleTarget.enemy, rangedWeapon, state.terrains);
-      state.targetUnitId = visibleTarget.enemy.id;
-      state.selectedWeaponId = rangedWeapon.id;
-
-      if (state.rollMode === 'manual') {
-        return {
-          unitId: unit.id,
-          unitName: unit.name,
-          action: 'hold',
-          movedPath: [centroid],
-          targetId: visibleTarget.enemy.id,
-          targetName: visibleTarget.enemy.name,
-          weaponId: rangedWeapon.id,
-          attackPlan: plan,
-          autoResolution: null,
-          needsManualRoll: true,
-          summary: `${unit.name} (Hold) strzela z ${rangedWeapon.name} do ${visibleTarget.enemy.name} — wpisz wynik rzutu kośćmi.`,
-        };
-      }
-
-      const res = resolveAutoAttack(plan, visibleTarget.enemy, rng);
-      unit.hasAttacked = true;
-      unit.activity = 'activated';
-      return {
-        unitId: unit.id,
-        unitName: unit.name,
-        action: 'hold',
-        movedPath: [centroid],
-        targetId: visibleTarget.enemy.id,
-        targetName: visibleTarget.enemy.name,
-        weaponId: rangedWeapon.id,
-        attackPlan: plan,
-        autoResolution: res,
-        needsManualRoll: false,
-        summary: `${unit.name} (Hold) ostrzeliwuje ${visibleTarget.enemy.name}. ${res.summary}`,
-      };
+      return holdRes;
     }
   }
 
-  // 3) Advance toward goal and check if we can shoot; otherwise Rush toward goal
+  // 3) Advance toward goal and fire all ranged weapons in range; otherwise Rush
   if (goalPoint) {
     const advPath = findPathAvoidingBlocking(
       centroid,
@@ -289,54 +433,22 @@ export function runAiActivation(
     );
     moveFormationAlongPath(unit, advPath, state);
 
-    if (rangedWeapon && enemies.length > 0) {
-      const visibleAfterMove = enemies
-        .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
-        .filter((x) => x.los.shootersWithLos > 0)
-        .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
-
-      if (visibleAfterMove) {
+    if (rangedWeapons.length > 0 && enemies.length > 0) {
+      const advRes = fireAllRangedWeapons(
+        unit,
+        enemies,
+        state,
+        `Advance → ${goalLabel}`,
+        advPath,
+        rng,
+      );
+      if (advRes) {
         unit.currentAction = 'advance';
-        const plan = buildAttackPlan(unit, visibleAfterMove.enemy, rangedWeapon, state.terrains);
-        state.targetUnitId = visibleAfterMove.enemy.id;
-        state.selectedWeaponId = rangedWeapon.id;
-
-        if (state.rollMode === 'manual') {
-          return {
-            unitId: unit.id,
-            unitName: unit.name,
-            action: 'advance',
-            movedPath: advPath,
-            targetId: visibleAfterMove.enemy.id,
-            targetName: visibleAfterMove.enemy.name,
-            weaponId: rangedWeapon.id,
-            attackPlan: plan,
-            autoResolution: null,
-            needsManualRoll: true,
-            summary: `${unit.name} (Advance → ${goalLabel}) strzela do ${visibleAfterMove.enemy.name} — wpisz wynik rzutu kośćmi.`,
-          };
-        }
-
-        const res = resolveAutoAttack(plan, visibleAfterMove.enemy, rng);
-        unit.hasAttacked = true;
-        unit.activity = 'activated';
-        return {
-          unitId: unit.id,
-          unitName: unit.name,
-          action: 'advance',
-          movedPath: advPath,
-          targetId: visibleAfterMove.enemy.id,
-          targetName: visibleAfterMove.enemy.name,
-          weaponId: rangedWeapon.id,
-          attackPlan: plan,
-          autoResolution: res,
-          needsManualRoll: false,
-          summary: `${unit.name} (Advance → ${goalLabel}) ostrzeliwuje ${visibleAfterMove.enemy.name}. ${res.summary}`,
-        };
+        return advRes;
       }
     }
 
-    // No target in range after Advance -> upgrade to Rush for extra distance
+    // No target in range after Advance -> upgrade to Rush
     const extraMove = Math.max(0, rushMax - advanceMax);
     const currentCenter = getUnitCentroid(unit);
     let fullPath = advPath;

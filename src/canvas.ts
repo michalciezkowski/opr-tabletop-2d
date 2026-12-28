@@ -443,29 +443,45 @@ export function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(m.label, mp.x, mp.y);
 
-      // Tough HP bar above model if maxWounds > 1
+      // Tough HP bar + numeric label above model if maxWounds > 1
       if (m.maxWounds > 1) {
-        const bw = Math.max(18, rPx * 1.8);
+        const bw = Math.max(22, rPx * 2.0);
         const bh = 4;
         const bx = mp.x - bw / 2;
         const by = mp.y - rPx - 8;
-        const hpRatio = Math.max(0, (m.maxWounds - m.wounds) / m.maxWounds);
+        const curHp = Math.max(0, m.maxWounds - m.wounds);
+        const hpRatio = curHp / m.maxWounds;
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(bx, by, bw, bh);
         ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
         ctx.fillRect(bx, by, bw * hpRatio, bh);
+
+        ctx.font = 'bold 9.5px system-ui, sans-serif';
+        ctx.fillStyle = m.wounds > 0 ? '#fde68a' : '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`${curHp}/${m.maxWounds}`, mp.x, mp.y + rPx + 2);
       }
       ctx.restore();
     }
 
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
-    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 14;
+    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 15;
     const moved = isSelected ? getUnitMaxMovedDistance(unit) : 0;
+    const doneMark = unit.activity === 'activated' ? '✓ ' : '';
+    const damagedModel = alive.find((m) => m.wounds > 0);
+    let statusSuffix = `[${alive.length}/${unit.models.length}]`;
+    if (unit.models.length === 1 && unit.models[0].maxWounds > 1) {
+      const curHp = Math.max(0, unit.models[0].maxWounds - unit.models[0].wounds);
+      statusSuffix = `HP ${curHp}/${unit.models[0].maxWounds}`;
+    } else if (damagedModel) {
+      statusSuffix = `[${alive.length}/${unit.models.length}] • -${damagedModel.wounds}HP`;
+    }
     const plateText =
       isSelected && moved > 0.1
-        ? `${unit.name} (${moved.toFixed(1)}")`
-        : `${unit.name} [${alive.length}/${unit.models.length}]`;
+        ? `${doneMark}${unit.name} (${moved.toFixed(1)}")`
+        : `${doneMark}${unit.name} ${statusSuffix}`;
     ctx.save();
     ctx.font = '600 10.5px system-ui, sans-serif';
     const pw = ctx.measureText(plateText).width + 10;

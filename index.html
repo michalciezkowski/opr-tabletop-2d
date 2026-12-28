@@ -856,6 +856,8 @@ function parseRosterToUnits(
       currentAction: null,
       hasMoved: false,
       hasAttacked: false,
+      usedWeaponIds: [],
+      attackKindUsed: null,
     };
   });
 }
@@ -1284,6 +1286,48 @@ function applyWoundsToUnit(
 }
 
 /**
+ * Heals 1 wound on a damaged living model (or revives 1 dead model with maxWounds-1 wounds).
+ */
+function healUnitOneWound(unit              )          {
+  const damagedAlive = unit.models.find((m) => m.alive && m.wounds > 0);
+  if (damagedAlive) {
+    damagedAlive.wounds = Math.max(0, damagedAlive.wounds - 1);
+    return true;
+  }
+  const dead = [...unit.models].reverse().find((m) => !m.alive);
+  if (dead) {
+    dead.alive = true;
+    dead.wounds = Math.max(0, dead.maxWounds - 1);
+    if (unit.activity === 'destroyed') {
+      unit.activity = 'ready';
+    }
+    return true;
+  }
+  return false;
+}
+
+function canUnitUseWeapon(unit              , weapon              )   
+              
+                  
+  {
+  if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
+  if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
+  const used = unit.usedWeaponIds ?? [];
+  if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
+  const kind                     = weapon.range > 0 ? 'ranged' : 'melee';
+  if (unit.attackKindUsed && unit.attackKindUsed !== kind) {
+    return {
+      ok: false,
+      reason:
+        kind === 'melee'
+          ? 'Jednostka już strzelała w tej aktywacji'
+          : 'Jednostka już walczyła wręcz w tej aktywacji',
+    };
+  }
+  return { ok: true };
+}
+
+/**
  * Auto-resolves an attack plan with simulated D6 rolls.
  */
 function resolveAutoAttack(
@@ -1353,7 +1397,15 @@ function resolveAutoAttack(
     plan.deadly > 0 ? plan.deadly : 1,
   );
 
-  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron (${plan.defenseTarget}+)${
+  const defMods           = [];
+  if (plan.ap > 0) defMods.push(`+${plan.ap} AP`);
+  if (plan.coverBonus) defMods.push('-1 Cover');
+  const defExplain =
+    defMods.length > 0
+      ? `D${target.defense}+ (${defMods.join(', ')}) → ${plan.defenseTarget}+`
+      : `D${plan.defenseTarget}+`;
+
+  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron [${defExplain}]${
     plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
   } → zdjęto ${modelsKilled} model(i).`;
 
@@ -1545,6 +1597,8 @@ function advanceToNextRound(state               )         {
     u.currentAction = null;
     u.hasMoved = false;
     u.hasAttacked = false;
+    u.usedWeaponIds = [];
+    u.attackKindUsed = null;
     snapshotUnitStartPositions(u);
   }
 
@@ -1564,22 +1618,83 @@ function pickBestAiUnit(state               )                      {
   if (ready.length === 0) return null;
   const normal = ready.filter((u) => u.morale === 'normal');
   const pool = normal.length > 0 ? normal : ready;
-  // Pick unit closest to an enemy or objective for dynamic action
   return pool[0];
 }
 
-function findBestRangedWeapon(unit              )                      {
-  const ranged = unit.weapons.filter((w) => w.range > 0);
-  if (ranged.length === 0) return null;
-  return ranged.sort((a, b) => b.range * b.attacks * b.count - a.range * a.attacks * a.count)[0];
+/**
+ * Scores a visible enemy target for a specific weapon according to OPR tactical priorities:
+ * - AP(2+) / Deadly -> heavy armor (D2+/D3+) and high Tough(X)
+ * - Blast(X) -> largest model count squads
+ * - Enemies contesting/holding objectives (within 3") -> tactical bonus
+ * - Clear LOS preferred over Cover
+ * - Closer distance breaks ties
+ */
+function scoreTargetForWeapon(
+  target              ,
+  weapon              ,
+  los               ,
+  objectives                   ,
+)         {
+  const aliveCount = target.models.filter((m) => m.alive).length;
+  if (aliveCount === 0) return -Infinity;
+
+  let score = 100 - los.minDistance * 1.2;
+
+  // Prefer clear LOS over Cover (+1 Def)
+  if (!los.coverApplies) {
+    score += 18;
+  }
+
+  // Anti-armor / Anti-monster weapons (AP 2+ or Deadly) prioritize Tough & high Defense
+  if (weapon.ap >= 2 || weapon.deadly > 0) {
+    if (target.tough >= 3) score += 25 + target.tough * 3;
+    if (target.defense <= 3) score += 22;
+    else if (target.defense === 4) score += 8;
+  }
+
+  // Blast weapons prioritize multi-model squads
+  if (weapon.blast > 0) {
+    score += Math.min(aliveCount, weapon.blast) * 14 + aliveCount * 2;
+  }
+
+  // Tactical bonus for enemies near an objective marker (<= 3.5")
+  const nearObjective = target.models.some(
+    (m) =>
+      m.alive &&
+      objectives.some((o) => distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.5),
+  );
+  if (nearObjective) {
+    score += 20;
+  }
+
+  return score;
 }
 
-function findBestMeleeWeapon(unit              )                      {
-  const melee = unit.weapons.filter((w) => w.range === 0);
-  if (melee.length === 0) return null;
-  return melee.sort(
-    (a, b) => (b.attacks * b.count) * (1 + b.ap * 0.5) - (a.attacks * a.count) * (1 + a.ap * 0.5),
-  )[0];
+function pickBestRangedTarget(
+  attacker              ,
+  weapon              ,
+  enemies                ,
+  state               ,
+)                                                                    {
+  const candidates = enemies
+    .filter((e) => e.activity !== 'destroyed')
+    .map((enemy) => {
+      const los = evaluateUnitLOS(attacker, enemy, state.terrains, weapon.range);
+      const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
+      const inRange = indirect
+        ? los.minDistance <= weapon.range + 0.05
+        : los.shootersWithLos > 0;
+      return {
+        enemy,
+        los,
+        inRange,
+        score: inRange ? scoreTargetForWeapon(enemy, weapon, los, state.objectives) : -Infinity,
+      };
+    })
+    .filter((c) => c.inRange)
+    .sort((a, b) => b.score - a.score);
+
+  return candidates[0] ?? null;
 }
 
 function findNearestEnemy(unit              , enemies                )   
@@ -1620,11 +1735,109 @@ function moveFormationAlongPath(
 }
 
 /**
- * Executes one autonomous AI unit activation on the 2D tabletop:
- * - Recovers from Shaken if needed
- * - Navigates around Blocking terrain using A*
- * - Evaluates LOS & Cover, then shoots or charges
- * - In 'auto' rollMode resolves dice immediately; in 'manual' rollMode prepares AttackPlan for user dice input.
+ * Fires ALL eligible ranged weapons of an AI unit (each choosing its optimal target).
+ */
+function fireAllRangedWeapons(
+  unit              ,
+  enemies                ,
+  state               ,
+  actionLabel        ,
+  path        ,
+  rng              ,
+)                      {
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
+  if (rangedWeapons.length === 0) return null;
+
+  const usablePairs                                                                          = [];
+  for (const weapon of rangedWeapons) {
+    const best = pickBestRangedTarget(unit, weapon, enemies, state);
+    if (!best) continue;
+    const plan = buildAttackPlan(unit, best.enemy, weapon, state.terrains);
+    if (plan.totalAttacks > 0) {
+      usablePairs.push({ weapon, target: best.enemy, plan });
+    }
+  }
+
+  if (usablePairs.length === 0) return null;
+
+  // Manual dice mode: prepare first weapon & leave unit active so user enters rolls for each weapon
+  if (state.rollMode === 'manual') {
+    const first = usablePairs[0];
+    state.targetUnitId = first.target.id;
+    state.selectedWeaponId = first.weapon.id;
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: actionLabel === 'Hold' ? 'hold' : 'advance',
+      movedPath: path,
+      targetId: first.target.id,
+      targetName: first.target.name,
+      weaponId: first.weapon.id,
+      attackPlan: first.plan,
+      autoResolution: null,
+      needsManualRoll: true,
+      summary: `${unit.name} (${actionLabel}) ma ${usablePairs.length} broń/bronie w zasięgu — wpisz wyniki fizycznych kości w panelu walki.`,
+    };
+  }
+
+  const summaries           = [];
+  const rollDetails           = [];
+  let lastTarget = usablePairs[0].target;
+  let lastWeapon = usablePairs[0].weapon;
+  let lastPlan = usablePairs[0].plan;
+  let lastRes                          = null;
+
+  for (const { weapon, target } of usablePairs) {
+    if (target.activity === 'destroyed') {
+      const rePick = pickBestRangedTarget(unit, weapon, enemies, state);
+      if (!rePick) continue;
+      const plan = buildAttackPlan(unit, rePick.enemy, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, rePick.enemy, rng);
+      unit.usedWeaponIds.push(weapon.id);
+      unit.attackKindUsed = 'ranged';
+      summaries.push(`→ ${rePick.enemy.name}: ${res.summary}`);
+      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+      lastTarget = rePick.enemy;
+      lastWeapon = weapon;
+      lastPlan = plan;
+      lastRes = res;
+    } else {
+      const plan = buildAttackPlan(unit, target, weapon, state.terrains);
+      const res = resolveAutoAttack(plan, target, rng);
+      unit.usedWeaponIds.push(weapon.id);
+      unit.attackKindUsed = 'ranged';
+      summaries.push(`→ ${target.name}: ${res.summary}`);
+      if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+      lastTarget = target;
+      lastWeapon = weapon;
+      lastPlan = plan;
+      lastRes = res;
+    }
+  }
+
+  unit.hasAttacked = true;
+  unit.activity = 'activated';
+  state.targetUnitId = lastTarget.id;
+  state.selectedWeaponId = lastWeapon.id;
+
+  return {
+    unitId: unit.id,
+    unitName: unit.name,
+    action: actionLabel === 'Hold' ? 'hold' : 'advance',
+    movedPath: path,
+    targetId: lastTarget.id,
+    targetName: lastTarget.name,
+    weaponId: lastWeapon.id,
+    attackPlan: lastPlan,
+    autoResolution: lastRes,
+    needsManualRoll: false,
+    summary: `${unit.name} (${actionLabel}) strzela: ${summaries.join(' | ')}`,
+    details: rollDetails.join(' ; '),
+  };
+}
+
+/**
+ * Executes one autonomous AI unit activation on the 2D tabletop.
  */
 function runAiActivation(
   state               ,
@@ -1634,6 +1847,8 @@ function runAiActivation(
   if (!unit) return null;
 
   snapshotUnitStartPositions(unit);
+  unit.usedWeaponIds = [];
+  unit.attackKindUsed = null;
   unit.activity = 'active';
   state.selectedUnitId = unit.id;
 
@@ -1665,8 +1880,8 @@ function runAiActivation(
   const advanceMax = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const rushMax = getEffectiveMaxMove(unit, 'rush', state.terrains);
 
-  const rangedWeapon = findBestRangedWeapon(unit);
-  const meleeWeapon = findBestMeleeWeapon(unit);
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
+  const meleeWeapons = unit.weapons.filter((w) => w.range === 0);
   const nearest = findNearestEnemy(unit, enemies);
 
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
@@ -1685,10 +1900,13 @@ function runAiActivation(
     goalLabel = nearest.enemy.name;
   }
 
-  // 1) Check if AI should CHARGE an enemy in range
+  // 1) CHARGE if melee-oriented or enemy is very close
   const wantsMelee =
-    meleeWeapon &&
-    (!rangedWeapon || unit.role === 'flanker' || unit.role === 'heavy' || (nearest && nearest.distance <= 8));
+    meleeWeapons.length > 0 &&
+    (rangedWeapons.length === 0 ||
+      unit.role === 'flanker' ||
+      unit.role === 'heavy' ||
+      (nearest && nearest.distance <= 8));
 
   if (wantsMelee && nearest && nearest.distance <= rushMax + 0.5) {
     const enemyCenter = getUnitCentroid(nearest.enemy);
@@ -1711,12 +1929,11 @@ function runAiActivation(
     moveFormationAlongPath(unit, path, state);
     unit.currentAction = 'charge';
     unit.fatigued = true;
-
-    const plan = buildAttackPlan(unit, nearest.enemy, meleeWeapon, state.terrains);
     state.targetUnitId = nearest.enemy.id;
-    state.selectedWeaponId = meleeWeapon.id;
+    state.selectedWeaponId = meleeWeapons[0].id;
 
     if (state.rollMode === 'manual') {
+      const firstPlan = buildAttackPlan(unit, nearest.enemy, meleeWeapons[0], state.terrains);
       return {
         unitId: unit.id,
         unitName: unit.name,
@@ -1724,15 +1941,31 @@ function runAiActivation(
         movedPath: path,
         targetId: nearest.enemy.id,
         targetName: nearest.enemy.name,
-        weaponId: meleeWeapon.id,
-        attackPlan: plan,
+        weaponId: meleeWeapons[0].id,
+        attackPlan: firstPlan,
         autoResolution: null,
         needsManualRoll: true,
         summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
       };
     }
 
-    const res = resolveAutoAttack(plan, nearest.enemy, rng);
+    const meleeSummaries           = [];
+    const rollDetails           = [];
+    let lastPlan                    = null;
+    let lastRes                          = null;
+
+    for (const mw of meleeWeapons) {
+      if (nearest.enemy.activity === 'destroyed') break;
+      const plan = buildAttackPlan(unit, nearest.enemy, mw, state.terrains);
+      const res = resolveAutoAttack(plan, nearest.enemy, rng);
+      unit.usedWeaponIds.push(mw.id);
+      unit.attackKindUsed = 'melee';
+      meleeSummaries.push(res.summary);
+      if (res.hitRolls) rollDetails.push(`${mw.name}: [${res.hitRolls.join(', ')}]`);
+      lastPlan = plan;
+      lastRes = res;
+    }
+
     unit.hasAttacked = true;
     unit.activity = 'activated';
     return {
@@ -1742,63 +1975,25 @@ function runAiActivation(
       movedPath: path,
       targetId: nearest.enemy.id,
       targetName: nearest.enemy.name,
-      weaponId: meleeWeapon.id,
-      attackPlan: plan,
-      autoResolution: res,
+      weaponId: meleeWeapons[0].id,
+      attackPlan: lastPlan,
+      autoResolution: lastRes,
       needsManualRoll: false,
-      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}. ${res.summary}`,
+      summary: `${unit.name} szarżuje (Charge) na ${nearest.enemy.name}: ${meleeSummaries.join(' | ')}`,
+      details: rollDetails.join(' ; '),
     };
   }
 
-  // 2) Fire Support with existing LOS & range -> HOLD & SHOOT
-  if (rangedWeapon && unit.role === 'fire_support' && enemies.length > 0) {
-    const visibleTarget = enemies
-      .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
-      .filter((x) => x.los.shootersWithLos > 0)
-      .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
-
-    if (visibleTarget) {
+  // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
+  if (rangedWeapons.length > 0 && unit.role === 'fire_support' && enemies.length > 0) {
+    const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold', [centroid], rng);
+    if (holdRes) {
       unit.currentAction = 'hold';
-      const plan = buildAttackPlan(unit, visibleTarget.enemy, rangedWeapon, state.terrains);
-      state.targetUnitId = visibleTarget.enemy.id;
-      state.selectedWeaponId = rangedWeapon.id;
-
-      if (state.rollMode === 'manual') {
-        return {
-          unitId: unit.id,
-          unitName: unit.name,
-          action: 'hold',
-          movedPath: [centroid],
-          targetId: visibleTarget.enemy.id,
-          targetName: visibleTarget.enemy.name,
-          weaponId: rangedWeapon.id,
-          attackPlan: plan,
-          autoResolution: null,
-          needsManualRoll: true,
-          summary: `${unit.name} (Hold) strzela z ${rangedWeapon.name} do ${visibleTarget.enemy.name} — wpisz wynik rzutu kośćmi.`,
-        };
-      }
-
-      const res = resolveAutoAttack(plan, visibleTarget.enemy, rng);
-      unit.hasAttacked = true;
-      unit.activity = 'activated';
-      return {
-        unitId: unit.id,
-        unitName: unit.name,
-        action: 'hold',
-        movedPath: [centroid],
-        targetId: visibleTarget.enemy.id,
-        targetName: visibleTarget.enemy.name,
-        weaponId: rangedWeapon.id,
-        attackPlan: plan,
-        autoResolution: res,
-        needsManualRoll: false,
-        summary: `${unit.name} (Hold) ostrzeliwuje ${visibleTarget.enemy.name}. ${res.summary}`,
-      };
+      return holdRes;
     }
   }
 
-  // 3) Advance toward goal and check if we can shoot; otherwise Rush toward goal
+  // 3) Advance toward goal and fire all ranged weapons in range; otherwise Rush
   if (goalPoint) {
     const advPath = findPathAvoidingBlocking(
       centroid,
@@ -1812,54 +2007,22 @@ function runAiActivation(
     );
     moveFormationAlongPath(unit, advPath, state);
 
-    if (rangedWeapon && enemies.length > 0) {
-      const visibleAfterMove = enemies
-        .map((e) => ({ enemy: e, los: evaluateUnitLOS(unit, e, state.terrains, rangedWeapon.range) }))
-        .filter((x) => x.los.shootersWithLos > 0)
-        .sort((a, b) => a.los.minDistance - b.los.minDistance)[0];
-
-      if (visibleAfterMove) {
+    if (rangedWeapons.length > 0 && enemies.length > 0) {
+      const advRes = fireAllRangedWeapons(
+        unit,
+        enemies,
+        state,
+        `Advance → ${goalLabel}`,
+        advPath,
+        rng,
+      );
+      if (advRes) {
         unit.currentAction = 'advance';
-        const plan = buildAttackPlan(unit, visibleAfterMove.enemy, rangedWeapon, state.terrains);
-        state.targetUnitId = visibleAfterMove.enemy.id;
-        state.selectedWeaponId = rangedWeapon.id;
-
-        if (state.rollMode === 'manual') {
-          return {
-            unitId: unit.id,
-            unitName: unit.name,
-            action: 'advance',
-            movedPath: advPath,
-            targetId: visibleAfterMove.enemy.id,
-            targetName: visibleAfterMove.enemy.name,
-            weaponId: rangedWeapon.id,
-            attackPlan: plan,
-            autoResolution: null,
-            needsManualRoll: true,
-            summary: `${unit.name} (Advance → ${goalLabel}) strzela do ${visibleAfterMove.enemy.name} — wpisz wynik rzutu kośćmi.`,
-          };
-        }
-
-        const res = resolveAutoAttack(plan, visibleAfterMove.enemy, rng);
-        unit.hasAttacked = true;
-        unit.activity = 'activated';
-        return {
-          unitId: unit.id,
-          unitName: unit.name,
-          action: 'advance',
-          movedPath: advPath,
-          targetId: visibleAfterMove.enemy.id,
-          targetName: visibleAfterMove.enemy.name,
-          weaponId: rangedWeapon.id,
-          attackPlan: plan,
-          autoResolution: res,
-          needsManualRoll: false,
-          summary: `${unit.name} (Advance → ${goalLabel}) ostrzeliwuje ${visibleAfterMove.enemy.name}. ${res.summary}`,
-        };
+        return advRes;
       }
     }
 
-    // No target in range after Advance -> upgrade to Rush for extra distance
+    // No target in range after Advance -> upgrade to Rush
     const extraMove = Math.max(0, rushMax - advanceMax);
     const currentCenter = getUnitCentroid(unit);
     let fullPath = advPath;
@@ -2385,29 +2548,45 @@ function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(m.label, mp.x, mp.y);
 
-      // Tough HP bar above model if maxWounds > 1
+      // Tough HP bar + numeric label above model if maxWounds > 1
       if (m.maxWounds > 1) {
-        const bw = Math.max(18, rPx * 1.8);
+        const bw = Math.max(22, rPx * 2.0);
         const bh = 4;
         const bx = mp.x - bw / 2;
         const by = mp.y - rPx - 8;
-        const hpRatio = Math.max(0, (m.maxWounds - m.wounds) / m.maxWounds);
+        const curHp = Math.max(0, m.maxWounds - m.wounds);
+        const hpRatio = curHp / m.maxWounds;
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(bx, by, bw, bh);
         ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
         ctx.fillRect(bx, by, bw * hpRatio, bh);
+
+        ctx.font = 'bold 9.5px system-ui, sans-serif';
+        ctx.fillStyle = m.wounds > 0 ? '#fde68a' : '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`${curHp}/${m.maxWounds}`, mp.x, mp.y + rPx + 2);
       }
       ctx.restore();
     }
 
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
-    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 14;
+    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 15;
     const moved = isSelected ? getUnitMaxMovedDistance(unit) : 0;
+    const doneMark = unit.activity === 'activated' ? '✓ ' : '';
+    const damagedModel = alive.find((m) => m.wounds > 0);
+    let statusSuffix = `[${alive.length}/${unit.models.length}]`;
+    if (unit.models.length === 1 && unit.models[0].maxWounds > 1) {
+      const curHp = Math.max(0, unit.models[0].maxWounds - unit.models[0].wounds);
+      statusSuffix = `HP ${curHp}/${unit.models[0].maxWounds}`;
+    } else if (damagedModel) {
+      statusSuffix = `[${alive.length}/${unit.models.length}] • -${damagedModel.wounds}HP`;
+    }
     const plateText =
       isSelected && moved > 0.1
-        ? `${unit.name} (${moved.toFixed(1)}")`
-        : `${unit.name} [${alive.length}/${unit.models.length}]`;
+        ? `${doneMark}${unit.name} (${moved.toFixed(1)}")`
+        : `${doneMark}${unit.name} ${statusSuffix}`;
     ctx.save();
     ctx.font = '600 10.5px system-ui, sans-serif';
     const pw = ctx.measureText(plateText).width + 10;
@@ -2983,22 +3162,36 @@ function renderTerrainSidebar()         {
 }
 
 function renderSelectedUnitCard(unit              )         {
-  const alive = unit.models.filter((m) => m.alive).length;
+  const aliveModels = unit.models.filter((m) => m.alive);
+  const alive = aliveModels.length;
   const moved = getUnitMaxMovedDistance(unit);
   const coherency = checkUnitCoherency(unit);
-  const target = state.units.find((u) => u.id === state.targetUnitId && u.id !== unit.id);
+  const isActivated = unit.activity === 'activated';
+  const usedIds = unit.usedWeaponIds ?? [];
+  const target = state.units.find(
+    (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
+  );
   const selectedWeapon =
     unit.weapons.find((w) => w.id === state.selectedWeaponId) ?? unit.weapons[0] ?? null;
 
+  const hpBadge =
+    unit.models.length === 1 && unit.models[0].maxWounds > 1
+      ? `HP ${Math.max(0, unit.models[0].maxWounds - unit.models[0].wounds)}/${unit.models[0].maxWounds}`
+      : `${alive}/${unit.models.length} mod.`;
+
   const weaponOptions = unit.weapons
-    .map(
-      (w) =>
-        `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}</option>`,
-    )
+    .map((w) => {
+      const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}${usedTag}</option>`;
+    })
     .join('');
 
-  let combatHtml = `<div class="muted" style="margin-top:6px;">Kliknij wrogą jednostkę na mapie (lub na liście), aby sprawdzić LOS i wykonać atak.</div>`;
-  if (target && selectedWeapon && target.activity !== 'destroyed') {
+  let combatHtml = isActivated
+    ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
+    : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+
+  if (target && selectedWeapon && !isActivated) {
+    const useCheck = canUnitUseWeapon(unit, selectedWeapon);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
     const los = evaluateUnitLOS(
       unit,
@@ -3020,14 +3213,33 @@ function renderSelectedUnitCard(unit              )         {
         ? `<div class="muted">Modyfikatory: ${escapeHtml(plan.notes.join(' • '))}</div>`
         : '';
 
-    const rollControls =
-      state.rollMode === 'auto'
-        ? `<button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
-             🎲 Rzuć automatycznie (${plan.totalAttacks} kości na ${plan.hitTarget}+)
-           </button>`
+    const eligibleOtherWeapons = unit.weapons.filter(
+      (w) =>
+        canUnitUseWeapon(unit, w).ok &&
+        (w.range > 0) === (selectedWeapon.range > 0) &&
+        buildAttackPlan(unit, target, w, state.terrains).totalAttacks > 0,
+    );
+
+    const rollControls = !useCheck.ok
+      ? `<div class="small" style="color:#f59e0b;">⛔ ${escapeHtml(useCheck.reason ?? 'Broń niedostępna')}</div>`
+      : state.rollMode === 'auto'
+        ? `
+          <div class="row">
+            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
+              🎲 Rzuć tą bronią (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+            </button>
+            ${
+              eligibleOtherWeapons.length >= 2
+                ? `<button class="btn btn-success btn-sm" data-action="execute-all-auto-attacks">
+                     🔥 Wszystkie bronie (${eligibleOtherWeapons.length})
+                   </button>`
+                : ''
+            }
+          </div>
+        `
         : `
           <div class="small" style="color:#fde68a;">
-            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu na <strong>${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
+            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
           </div>
           <div class="manual-grid">
             <label>Trafienia (Hits)
@@ -3056,7 +3268,7 @@ function renderSelectedUnitCard(unit              )         {
           <span class="small">${losLabel}</span>
         </div>
         <div class="small">
-          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
+          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
         </div>
         ${notesHtml}
         ${rollControls}
@@ -3067,8 +3279,8 @@ function renderSelectedUnitCard(unit              )         {
   return `
     <div class="card">
       <h2>
-        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)}</span>
-        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${alive}/${unit.models.length}</span>
+        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)} ${isActivated ? '✓' : ''}</span>
+        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${hpBadge}</span>
       </h2>
       ${unit.rawRules ? `<div class="muted" style="margin-bottom:6px;">${escapeHtml(unit.rawRules)}</div>` : ''}
       <div class="row-between small" style="margin-bottom:6px;">
@@ -3084,13 +3296,17 @@ function renderSelectedUnitCard(unit              )         {
           Morale: ${unit.morale === 'shaken' ? 'SHAKEN' : 'Normal'}
         </button>
         <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
-        <button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">
-          ✓ Zakończ aktywację
-        </button>
+        <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
+        <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
+        ${
+          isActivated
+            ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
+            : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ aktywację</button>`
+        }
       </div>
       ${
         unit.weapons.length > 0
-          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń do ataku / zasięgu:</label>
+          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń (w jednej aktywacji możesz użyć wszystkich broni tego samego typu):</label>
              <select id="weapon-select">${weaponOptions}</select>`
           : ''
       }
@@ -3111,6 +3327,12 @@ function renderPlaySidebar()         {
       .filter((u) => u.side === side)
       .map((u) => {
         const alive = u.models.filter((m) => m.alive).length;
+        const canTarget =
+          Boolean(selected) && selected .side !== u.side && u.activity !== 'destroyed';
+        const statText =
+          u.models.length === 1 && u.models[0].maxWounds > 1
+            ? `HP ${Math.max(0, u.models[0].maxWounds - u.models[0].wounds)}/${u.models[0].maxWounds}`
+            : `[${alive}/${u.models.length}]`;
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
@@ -3123,11 +3345,15 @@ function renderPlaySidebar()         {
         return `
           <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
             <div>
-              <strong>${escapeHtml(u.name)}</strong>
-              <span class="muted"> [${alive}/${u.models.length}]</span>
+              <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
+              <span class="muted"> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
             </div>
-            <button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>
+            ${
+              canTarget
+                ? `<button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>`
+                : ''
+            }
           </div>
         `;
       })
@@ -3319,7 +3545,7 @@ function attachCanvasEvents()       {
     const hitModel = hitTestModel(world);
     if (hitModel) {
       const prevSelected = state.units.find((u) => u.id === state.selectedUnitId);
-      // In play phase: clicking enemy while player unit is selected sets target!
+      // In play phase: clicking enemy while a unit is selected sets target!
       if (
         state.phase === 'play' &&
         prevSelected &&
@@ -3332,17 +3558,30 @@ function attachCanvasEvents()       {
         return;
       }
 
-      pushUndo();
       if (state.selectedUnitId !== hitModel.unit.id) {
         state.selectedUnitId = hitModel.unit.id;
         state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
-        if (hitModel.unit.activity === 'ready') {
+        // Never keep a friendly unit as target
+        const curTarget = state.units.find((u) => u.id === state.targetUnitId);
+        if (curTarget && curTarget.side === hitModel.unit.side) {
+          state.targetUnitId = null;
+        }
+        if (hitModel.unit.activity === 'ready' && state.phase === 'play') {
           hitModel.unit.activity = 'active';
           snapshotUnitStartPositions(hitModel.unit);
         }
       }
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
+
+      // Hard lock: activated units cannot be dragged in play phase until unlocked
+      if (state.phase === 'play' && hitModel.unit.activity === 'activated') {
+        saveState();
+        renderApp();
+        return;
+      }
+
+      pushUndo();
       dragKind = state.dragMode === 'model' || e.shiftKey ? 'model' : 'unit';
       redrawCanvas();
       return;
@@ -3626,7 +3865,12 @@ function handleAction(action        , el             )       {
       const u = state.units.find((x) => x.id === id);
       if (!u || u.activity === 'destroyed') return;
       state.selectedUnitId = u.id;
-      state.selectedWeaponId = u.weapons[0]?.id ?? null;
+      const unusedWeapon = u.weapons.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
+      state.selectedWeaponId = unusedWeapon?.id ?? u.weapons[0]?.id ?? null;
+      const curTarget = state.units.find((x) => x.id === state.targetUnitId);
+      if (curTarget && curTarget.side === u.side) {
+        state.targetUnitId = null;
+      }
       if (u.activity === 'ready') {
         u.activity = 'active';
         snapshotUnitStartPositions(u);
@@ -3637,11 +3881,37 @@ function handleAction(action        , el             )       {
     }
     case 'set-target': {
       const id = el.dataset.unitId;
-      if (id && id !== state.selectedUnitId) {
-        state.targetUnitId = id;
+      const attacker = state.units.find((x) => x.id === state.selectedUnitId);
+      const target = state.units.find((x) => x.id === id);
+      if (attacker && target && target.side !== attacker.side && target.activity !== 'destroyed') {
+        state.targetUnitId = id ;
         saveState();
         renderApp();
       }
+      return;
+    }
+    case 'add-wound': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity === 'destroyed') return;
+      pushUndo();
+      const { modelsKilled } = applyWoundsToUnit(u, 1, 1);
+      addLog(
+        u.side,
+        `Korekta ręczna: ${u.name} otrzymuje +1 ranę${modelsKilled > 0 ? ' (model zdjęty)' : ''}.`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'heal-wound': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      if (healUnitOneWound(u)) {
+        addLog(u.side, `Korekta ręczna: ${u.name} cofa 1 ranę.`);
+      }
+      saveState();
+      renderApp();
       return;
     }
     case 'toggle-morale': {
@@ -3670,10 +3940,22 @@ function handleAction(action        , el             )       {
     }
     case 'finish-unit-activation': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
-      if (!u) return;
+      if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
       pushUndo();
       u.activity = 'activated';
       addLog(u.side, `${u.name} kończy aktywację.`);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'unlock-unit-activation': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity !== 'activated') return;
+      pushUndo();
+      u.activity = 'active';
+      u.usedWeaponIds = [];
+      u.attackKindUsed = null;
+      addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);
       saveState();
       renderApp();
       return;
@@ -3683,11 +3965,19 @@ function handleAction(action        , el             )       {
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
-      if (!attacker || !target || !weapon) return;
+      if (!attacker || !target || !weapon || attacker.side === target.side) return;
+      if (!canUnitUseWeapon(attacker, weapon).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
       attacker.hasAttacked = true;
+      attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      // Auto-select next unused weapon of same kind if any
+      const nextWeapon = attacker.weapons.find(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+      );
+      if (nextWeapon) state.selectedWeaponId = nextWeapon.id;
       const rollsText = [
         res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
         res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
@@ -3704,12 +3994,49 @@ function handleAction(action        , el             )       {
       renderApp();
       return;
     }
+    case 'execute-all-auto-attacks': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const selectedWeapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
+      const isRanged = selectedWeapon.range > 0;
+      const weaponsToFire = attacker.weapons.filter(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === isRanged,
+      );
+      if (weaponsToFire.length === 0) return;
+      pushUndo();
+      for (const w of weaponsToFire) {
+        if (target.activity === 'destroyed') break;
+        const plan = buildAttackPlan(attacker, target, w, state.terrains);
+        if (plan.totalAttacks === 0) continue;
+        const res = resolveAutoAttack(plan, target);
+        attacker.hasAttacked = true;
+        attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), w.id];
+        attacker.attackKindUsed = isRanged ? 'ranged' : 'melee';
+        const rollsText = [
+          res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
+          res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        addLog(
+          attacker.side,
+          `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+          rollsText,
+        );
+      }
+      saveState();
+      renderApp();
+      return;
+    }
     case 'execute-manual-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
-      if (!attacker || !target || !weapon) return;
+      if (!attacker || !target || !weapon || attacker.side === target.side) return;
+      if (!canUnitUseWeapon(attacker, weapon).ok) return;
       const hitsEl = document.getElementById('manual-hits')                           ;
       const woundsEl = document.getElementById('manual-wounds')                           ;
       const regenEl = document.getElementById('manual-regen')                           ;
@@ -3720,7 +4047,16 @@ function handleAction(action        , el             )       {
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
       attacker.hasAttacked = true;
-      if (attacker.side === 'ai') attacker.activity = 'activated';
+      attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      const nextWeapon = attacker.weapons.find(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+      );
+      if (nextWeapon) {
+        state.selectedWeaponId = nextWeapon.id;
+      } else if (attacker.side === 'ai') {
+        attacker.activity = 'activated';
+      }
       addLog(
         attacker.side,
         `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
@@ -3734,9 +4070,11 @@ function handleAction(action        , el             )       {
       const result = runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
-        const details = result.autoResolution?.hitRolls
-          ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
-          : undefined;
+        const details =
+          result.details ??
+          (result.autoResolution?.hitRolls
+            ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
+            : undefined);
         addLog('ai', result.summary, details);
       }
       saveState();

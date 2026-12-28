@@ -200,6 +200,48 @@ export function applyWoundsToUnit(
 }
 
 /**
+ * Heals 1 wound on a damaged living model (or revives 1 dead model with maxWounds-1 wounds).
+ */
+export function healUnitOneWound(unit: TabletopUnit): boolean {
+  const damagedAlive = unit.models.find((m) => m.alive && m.wounds > 0);
+  if (damagedAlive) {
+    damagedAlive.wounds = Math.max(0, damagedAlive.wounds - 1);
+    return true;
+  }
+  const dead = [...unit.models].reverse().find((m) => !m.alive);
+  if (dead) {
+    dead.alive = true;
+    dead.wounds = Math.max(0, dead.maxWounds - 1);
+    if (unit.activity === 'destroyed') {
+      unit.activity = 'ready';
+    }
+    return true;
+  }
+  return false;
+}
+
+export function canUnitUseWeapon(unit: TabletopUnit, weapon: ParsedWeapon): {
+  ok: boolean;
+  reason?: string;
+} {
+  if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
+  if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
+  const used = unit.usedWeaponIds ?? [];
+  if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
+  const kind: 'ranged' | 'melee' = weapon.range > 0 ? 'ranged' : 'melee';
+  if (unit.attackKindUsed && unit.attackKindUsed !== kind) {
+    return {
+      ok: false,
+      reason:
+        kind === 'melee'
+          ? 'Jednostka już strzelała w tej aktywacji'
+          : 'Jednostka już walczyła wręcz w tej aktywacji',
+    };
+  }
+  return { ok: true };
+}
+
+/**
  * Auto-resolves an attack plan with simulated D6 rolls.
  */
 export function resolveAutoAttack(
@@ -269,7 +311,15 @@ export function resolveAutoAttack(
     plan.deadly > 0 ? plan.deadly : 1,
   );
 
-  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron (${plan.defenseTarget}+)${
+  const defMods: string[] = [];
+  if (plan.ap > 0) defMods.push(`+${plan.ap} AP`);
+  if (plan.coverBonus) defMods.push('-1 Cover');
+  const defExplain =
+    defMods.length > 0
+      ? `D${target.defense}+ (${defMods.join(', ')}) → ${plan.defenseTarget}+`
+      : `D${plan.defenseTarget}+`;
+
+  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron [${defExplain}]${
     plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
   } → zdjęto ${modelsKilled} model(i).`;
 

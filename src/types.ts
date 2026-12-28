@@ -98,6 +98,8 @@ export interface TabletopUnit {
   currentAction: UnitActionType | null;
   hasMoved: boolean;
   hasAttacked: boolean;
+  usedWeaponIds: string[];
+  attackKindUsed: 'ranged' | 'melee' | null;
 }
 
 export interface LosRay {

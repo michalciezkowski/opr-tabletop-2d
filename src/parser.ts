@@ -288,6 +288,8 @@ export function parseRosterToUnits(
       currentAction: null,
       hasMoved: false,
       hasAttacked: false,
+      usedWeaponIds: [],
+      attackKindUsed: null,
     };
   });
 }

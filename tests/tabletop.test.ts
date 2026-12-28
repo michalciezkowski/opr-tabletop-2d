@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { runAiActivation } from '../src/ai.ts';
-import { buildAttackPlan, resolveAutoAttack, resolveManualAttack } from '../src/combat.ts';
+import { runAiActivation, scoreTargetForWeapon } from '../src/ai.ts';
+import {
+  buildAttackPlan,
+  canUnitUseWeapon,
+  healUnitOneWound,
+  resolveAutoAttack,
+  resolveManualAttack,
+} from '../src/combat.ts';
 import { moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
 import {
   checkUnitCoherency,
@@ -196,5 +202,53 @@ describe('combat engine & AI', () => {
     assert.ok(aiRes.movedPath.length >= 1);
     const movedUnit = state.units.find((u) => u.id === aiRes.unitId);
     assert.equal(movedUnit?.activity, 'activated');
+  });
+
+  it('pozwala uzyc wielu broni tego samego typu w aktywacji, ale blokuje powtorke, mieszanie typow i activated', () => {
+    const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
+    const sisters = units[0]; // Battle Rifle + Heavy Flamer + Strike
+    const [rifle, flamer, strike] = sisters.weapons;
+
+    assert.equal(canUnitUseWeapon(sisters, rifle).ok, true);
+    sisters.usedWeaponIds.push(rifle.id);
+    sisters.attackKindUsed = 'ranged';
+
+    assert.equal(canUnitUseWeapon(sisters, rifle).ok, false); // already used
+    assert.equal(canUnitUseWeapon(sisters, flamer).ok, true); // second ranged weapon allowed
+    assert.equal(canUnitUseWeapon(sisters, strike).ok, false); // melee blocked after shooting
+
+    sisters.activity = 'activated';
+    assert.equal(canUnitUseWeapon(sisters, flamer).ok, false); // hard lock after activation
+  });
+
+  it('priorytet celow AI: AP/Deadly celuje w Tough/ciężki pancerz, a Blast w liczny oddzial', () => {
+    const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
+    const sisters10 = units[0]; // 10 models, D4+, Tough 1
+    const walker = units[2]; // 1 model, D2+, Tough 12
+    const clearLos = {
+      status: 'clear' as const,
+      minDistance: 18,
+      shootersWithLos: 1,
+      totalAliveShooters: 1,
+      coverApplies: false,
+      rays: [],
+    };
+
+    const rocket = parseWeaponsLine('1x Rocket Launcher (24", A1, AP(2), Deadly(3))', 'x')[0];
+    assert.ok(
+      scoreTargetForWeapon(walker, rocket, clearLos, []) >
+        scoreTargetForWeapon(sisters10, rocket, clearLos, []),
+    );
+
+    const flamer = parseWeaponsLine('1x Heavy Flamer (12", A1, Blast(3))', 'x')[0];
+    assert.ok(
+      scoreTargetForWeapon(sisters10, flamer, clearLos, []) >
+        scoreTargetForWeapon(walker, flamer, clearLos, []),
+    );
+
+    // Manual heal test
+    walker.models[0].wounds = 4;
+    assert.equal(healUnitOneWound(walker), true);
+    assert.equal(walker.models[0].wounds, 3);
   });
 });

@@ -6,7 +6,10 @@ import {
 } from './canvas.ts';
 import type { CanvasOverlayState, ViewportTransform } from './canvas.ts';
 import {
+  applyWoundsToUnit,
   buildAttackPlan,
+  canUnitUseWeapon,
+  healUnitOneWound,
   resolveAutoAttack,
   resolveManualAttack,
   rollD6,
@@ -294,22 +297,36 @@ function renderTerrainSidebar(): string {
 }
 
 function renderSelectedUnitCard(unit: TabletopUnit): string {
-  const alive = unit.models.filter((m) => m.alive).length;
+  const aliveModels = unit.models.filter((m) => m.alive);
+  const alive = aliveModels.length;
   const moved = getUnitMaxMovedDistance(unit);
   const coherency = checkUnitCoherency(unit);
-  const target = state.units.find((u) => u.id === state.targetUnitId && u.id !== unit.id);
+  const isActivated = unit.activity === 'activated';
+  const usedIds = unit.usedWeaponIds ?? [];
+  const target = state.units.find(
+    (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
+  );
   const selectedWeapon =
     unit.weapons.find((w) => w.id === state.selectedWeaponId) ?? unit.weapons[0] ?? null;
 
+  const hpBadge =
+    unit.models.length === 1 && unit.models[0].maxWounds > 1
+      ? `HP ${Math.max(0, unit.models[0].maxWounds - unit.models[0].wounds)}/${unit.models[0].maxWounds}`
+      : `${alive}/${unit.models.length} mod.`;
+
   const weaponOptions = unit.weapons
-    .map(
-      (w) =>
-        `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}</option>`,
-    )
+    .map((w) => {
+      const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
+      return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''}>${escapeHtml(w.raw)}${usedTag}</option>`;
+    })
     .join('');
 
-  let combatHtml = `<div class="muted" style="margin-top:6px;">Kliknij wrogą jednostkę na mapie (lub na liście), aby sprawdzić LOS i wykonać atak.</div>`;
-  if (target && selectedWeapon && target.activity !== 'destroyed') {
+  let combatHtml = isActivated
+    ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
+    : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+
+  if (target && selectedWeapon && !isActivated) {
+    const useCheck = canUnitUseWeapon(unit, selectedWeapon);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
     const los = evaluateUnitLOS(
       unit,
@@ -331,14 +348,33 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         ? `<div class="muted">Modyfikatory: ${escapeHtml(plan.notes.join(' • '))}</div>`
         : '';
 
-    const rollControls =
-      state.rollMode === 'auto'
-        ? `<button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
-             🎲 Rzuć automatycznie (${plan.totalAttacks} kości na ${plan.hitTarget}+)
-           </button>`
+    const eligibleOtherWeapons = unit.weapons.filter(
+      (w) =>
+        canUnitUseWeapon(unit, w).ok &&
+        (w.range > 0) === (selectedWeapon.range > 0) &&
+        buildAttackPlan(unit, target, w, state.terrains).totalAttacks > 0,
+    );
+
+    const rollControls = !useCheck.ok
+      ? `<div class="small" style="color:#f59e0b;">⛔ ${escapeHtml(useCheck.reason ?? 'Broń niedostępna')}</div>`
+      : state.rollMode === 'auto'
+        ? `
+          <div class="row">
+            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
+              🎲 Rzuć tą bronią (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+            </button>
+            ${
+              eligibleOtherWeapons.length >= 2
+                ? `<button class="btn btn-success btn-sm" data-action="execute-all-auto-attacks">
+                     🔥 Wszystkie bronie (${eligibleOtherWeapons.length})
+                   </button>`
+                : ''
+            }
+          </div>
+        `
         : `
           <div class="small" style="color:#fde68a;">
-            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu na <strong>${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
+            ✋ Rzuć fizycznymi kośćmi: <strong>${plan.totalAttacks} kości na ${plan.hitTarget}+</strong>, obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong>${plan.targetRegeneration ? ' (+ Regen 5+)' : ''}.
           </div>
           <div class="manual-grid">
             <label>Trafienia (Hits)
@@ -367,7 +403,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
           <span class="small">${losLabel}</span>
         </div>
         <div class="small">
-          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
+          Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
         </div>
         ${notesHtml}
         ${rollControls}
@@ -378,8 +414,8 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   return `
     <div class="card">
       <h2>
-        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)}</span>
-        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${alive}/${unit.models.length}</span>
+        <span>${unit.side === 'player' ? '🔵' : '🔴'} ${escapeHtml(unit.name)} ${isActivated ? '✓' : ''}</span>
+        <span class="pill">Q${unit.quality}+ D${unit.defense}+ • ${hpBadge}</span>
       </h2>
       ${unit.rawRules ? `<div class="muted" style="margin-bottom:6px;">${escapeHtml(unit.rawRules)}</div>` : ''}
       <div class="row-between small" style="margin-bottom:6px;">
@@ -395,13 +431,17 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
           Morale: ${unit.morale === 'shaken' ? 'SHAKEN' : 'Normal'}
         </button>
         <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
-        <button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">
-          ✓ Zakończ aktywację
-        </button>
+        <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
+        <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
+        ${
+          isActivated
+            ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
+            : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ aktywację</button>`
+        }
       </div>
       ${
         unit.weapons.length > 0
-          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń do ataku / zasięgu:</label>
+          ? `<label class="small muted" style="display:block;margin-bottom:4px;">Broń (w jednej aktywacji możesz użyć wszystkich broni tego samego typu):</label>
              <select id="weapon-select">${weaponOptions}</select>`
           : ''
       }
@@ -422,6 +462,12 @@ function renderPlaySidebar(): string {
       .filter((u) => u.side === side)
       .map((u) => {
         const alive = u.models.filter((m) => m.alive).length;
+        const canTarget =
+          Boolean(selected) && selected!.side !== u.side && u.activity !== 'destroyed';
+        const statText =
+          u.models.length === 1 && u.models[0].maxWounds > 1
+            ? `HP ${Math.max(0, u.models[0].maxWounds - u.models[0].wounds)}/${u.models[0].maxWounds}`
+            : `[${alive}/${u.models.length}]`;
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
@@ -434,11 +480,15 @@ function renderPlaySidebar(): string {
         return `
           <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
             <div>
-              <strong>${escapeHtml(u.name)}</strong>
-              <span class="muted"> [${alive}/${u.models.length}]</span>
+              <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
+              <span class="muted"> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
             </div>
-            <button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>
+            ${
+              canTarget
+                ? `<button class="btn btn-sm" data-action="set-target" data-unit-id="${escapeHtml(u.id)}" title="Ustaw jako cel">🎯</button>`
+                : ''
+            }
           </div>
         `;
       })
@@ -630,7 +680,7 @@ function attachCanvasEvents(): void {
     const hitModel = hitTestModel(world);
     if (hitModel) {
       const prevSelected = state.units.find((u) => u.id === state.selectedUnitId);
-      // In play phase: clicking enemy while player unit is selected sets target!
+      // In play phase: clicking enemy while a unit is selected sets target!
       if (
         state.phase === 'play' &&
         prevSelected &&
@@ -643,17 +693,30 @@ function attachCanvasEvents(): void {
         return;
       }
 
-      pushUndo();
       if (state.selectedUnitId !== hitModel.unit.id) {
         state.selectedUnitId = hitModel.unit.id;
         state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
-        if (hitModel.unit.activity === 'ready') {
+        // Never keep a friendly unit as target
+        const curTarget = state.units.find((u) => u.id === state.targetUnitId);
+        if (curTarget && curTarget.side === hitModel.unit.side) {
+          state.targetUnitId = null;
+        }
+        if (hitModel.unit.activity === 'ready' && state.phase === 'play') {
           hitModel.unit.activity = 'active';
           snapshotUnitStartPositions(hitModel.unit);
         }
       }
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
+
+      // Hard lock: activated units cannot be dragged in play phase until unlocked
+      if (state.phase === 'play' && hitModel.unit.activity === 'activated') {
+        saveState();
+        renderApp();
+        return;
+      }
+
+      pushUndo();
       dragKind = state.dragMode === 'model' || e.shiftKey ? 'model' : 'unit';
       redrawCanvas();
       return;
@@ -937,7 +1000,12 @@ function handleAction(action: string, el: HTMLElement): void {
       const u = state.units.find((x) => x.id === id);
       if (!u || u.activity === 'destroyed') return;
       state.selectedUnitId = u.id;
-      state.selectedWeaponId = u.weapons[0]?.id ?? null;
+      const unusedWeapon = u.weapons.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
+      state.selectedWeaponId = unusedWeapon?.id ?? u.weapons[0]?.id ?? null;
+      const curTarget = state.units.find((x) => x.id === state.targetUnitId);
+      if (curTarget && curTarget.side === u.side) {
+        state.targetUnitId = null;
+      }
       if (u.activity === 'ready') {
         u.activity = 'active';
         snapshotUnitStartPositions(u);
@@ -948,11 +1016,37 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'set-target': {
       const id = el.dataset.unitId;
-      if (id && id !== state.selectedUnitId) {
-        state.targetUnitId = id;
+      const attacker = state.units.find((x) => x.id === state.selectedUnitId);
+      const target = state.units.find((x) => x.id === id);
+      if (attacker && target && target.side !== attacker.side && target.activity !== 'destroyed') {
+        state.targetUnitId = id!;
         saveState();
         renderApp();
       }
+      return;
+    }
+    case 'add-wound': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity === 'destroyed') return;
+      pushUndo();
+      const { modelsKilled } = applyWoundsToUnit(u, 1, 1);
+      addLog(
+        u.side,
+        `Korekta ręczna: ${u.name} otrzymuje +1 ranę${modelsKilled > 0 ? ' (model zdjęty)' : ''}.`,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'heal-wound': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u) return;
+      pushUndo();
+      if (healUnitOneWound(u)) {
+        addLog(u.side, `Korekta ręczna: ${u.name} cofa 1 ranę.`);
+      }
+      saveState();
+      renderApp();
       return;
     }
     case 'toggle-morale': {
@@ -981,10 +1075,22 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'finish-unit-activation': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
-      if (!u) return;
+      if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
       pushUndo();
       u.activity = 'activated';
       addLog(u.side, `${u.name} kończy aktywację.`);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'unlock-unit-activation': {
+      const u = state.units.find((x) => x.id === el.dataset.unitId);
+      if (!u || u.activity !== 'activated') return;
+      pushUndo();
+      u.activity = 'active';
+      u.usedWeaponIds = [];
+      u.attackKindUsed = null;
+      addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);
       saveState();
       renderApp();
       return;
@@ -994,11 +1100,19 @@ function handleAction(action: string, el: HTMLElement): void {
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
-      if (!attacker || !target || !weapon) return;
+      if (!attacker || !target || !weapon || attacker.side === target.side) return;
+      if (!canUnitUseWeapon(attacker, weapon).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
       attacker.hasAttacked = true;
+      attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      // Auto-select next unused weapon of same kind if any
+      const nextWeapon = attacker.weapons.find(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+      );
+      if (nextWeapon) state.selectedWeaponId = nextWeapon.id;
       const rollsText = [
         res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
         res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
@@ -1015,12 +1129,49 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
+    case 'execute-all-auto-attacks': {
+      const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const target = state.units.find((u) => u.id === state.targetUnitId);
+      const selectedWeapon =
+        attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
+      if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
+      const isRanged = selectedWeapon.range > 0;
+      const weaponsToFire = attacker.weapons.filter(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === isRanged,
+      );
+      if (weaponsToFire.length === 0) return;
+      pushUndo();
+      for (const w of weaponsToFire) {
+        if (target.activity === 'destroyed') break;
+        const plan = buildAttackPlan(attacker, target, w, state.terrains);
+        if (plan.totalAttacks === 0) continue;
+        const res = resolveAutoAttack(plan, target);
+        attacker.hasAttacked = true;
+        attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), w.id];
+        attacker.attackKindUsed = isRanged ? 'ranged' : 'melee';
+        const rollsText = [
+          res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',
+          res.saveRolls && res.saveRolls.length ? `Obrony: [${res.saveRolls.join(', ')}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        addLog(
+          attacker.side,
+          `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
+          rollsText,
+        );
+      }
+      saveState();
+      renderApp();
+      return;
+    }
     case 'execute-manual-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
-      if (!attacker || !target || !weapon) return;
+      if (!attacker || !target || !weapon || attacker.side === target.side) return;
+      if (!canUnitUseWeapon(attacker, weapon).ok) return;
       const hitsEl = document.getElementById('manual-hits') as HTMLInputElement | null;
       const woundsEl = document.getElementById('manual-wounds') as HTMLInputElement | null;
       const regenEl = document.getElementById('manual-regen') as HTMLInputElement | null;
@@ -1031,7 +1182,16 @@ function handleAction(action: string, el: HTMLElement): void {
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
       attacker.hasAttacked = true;
-      if (attacker.side === 'ai') attacker.activity = 'activated';
+      attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      attacker.attackKindUsed = weapon.range > 0 ? 'ranged' : 'melee';
+      const nextWeapon = attacker.weapons.find(
+        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),
+      );
+      if (nextWeapon) {
+        state.selectedWeaponId = nextWeapon.id;
+      } else if (attacker.side === 'ai') {
+        attacker.activity = 'activated';
+      }
       addLog(
         attacker.side,
         `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
@@ -1045,9 +1205,11 @@ function handleAction(action: string, el: HTMLElement): void {
       const result = runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
-        const details = result.autoResolution?.hitRolls
-          ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
-          : undefined;
+        const details =
+          result.details ??
+          (result.autoResolution?.hitRolls
+            ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
+            : undefined);
         addLog('ai', result.summary, details);
       }
       saveState();

@@ -155,6 +155,8 @@ export function advanceToNextRound(state: TabletopState): string {
     u.currentAction = null;
     u.hasMoved = false;
     u.hasAttacked = false;
+    u.usedWeaponIds = [];
+    u.attackKindUsed = null;
     snapshotUnitStartPositions(u);
   }
 
