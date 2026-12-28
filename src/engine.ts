@@ -58,7 +58,9 @@ function computeFormationOffsets(count: number, radius: number): Vec2[] {
       y: (row - (rows - 1) / 2) * spacing,
     });
   }
-  return offsets;
+  const meanX = offsets.reduce((s, o) => s + o.x, 0) / count;
+  const meanY = offsets.reduce((s, o) => s + o.y, 0) / count;
+  return offsets.map((o) => ({ x: o.x - meanX, y: o.y - meanY }));
 }
 
 function clampToStartRadius(pt: Vec2, m: ModelToken, maxMoveRadius?: number): Vec2 {
