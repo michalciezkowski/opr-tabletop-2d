@@ -761,11 +761,13 @@ function attachCanvasEvents(): void {
     const hitModel = hitTestModel(world);
     if (hitModel) {
       const prevSelected = state.units.find((u) => u.id === state.selectedUnitId);
-      // In play phase: clicking enemy while a unit is selected sets target!
+
+      // In play phase: clicking an AI unit while a Player unit is selected sets it as TARGET!
       if (
         state.phase === 'play' &&
         prevSelected &&
-        prevSelected.side !== hitModel.unit.side &&
+        prevSelected.side === 'player' &&
+        hitModel.unit.side === 'ai' &&
         !e.altKey
       ) {
         state.targetUnitId = hitModel.unit.id;
@@ -774,9 +776,19 @@ function attachCanvasEvents(): void {
         return;
       }
 
-      // Lock unit switching once current unit has moved or attacked (until finished or Undo)
+      // Lock unit switching once a Player unit has moved or attacked (until finished or Undo)
       const committed = getCommittedActiveUnit();
       if (committed && committed.id !== hitModel.unit.id) {
+        return;
+      }
+
+      // Clicking an AI unit in play phase (without Alt) only inspects it — never activates or drags AI units
+      if (state.phase === 'play' && hitModel.unit.side === 'ai' && !e.altKey) {
+        state.selectedUnitId = hitModel.unit.id;
+        state.selectedModelId = hitModel.modelId;
+        state.targetUnitId = null;
+        saveState();
+        renderApp();
         return;
       }
 
@@ -789,7 +801,11 @@ function attachCanvasEvents(): void {
           state.targetUnitId = null;
         }
       }
-      if (hitModel.unit.activity === 'ready' && state.phase === 'play') {
+      if (
+        hitModel.unit.side === 'player' &&
+        hitModel.unit.activity === 'ready' &&
+        state.phase === 'play'
+      ) {
         hitModel.unit.activity = 'active';
         snapshotUnitStartPositions(hitModel.unit);
       }
@@ -1123,7 +1139,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (curTarget && curTarget.side === u.side) {
         state.targetUnitId = null;
       }
-      if (u.activity === 'ready') {
+      if (u.side === 'player' && u.activity === 'ready') {
         u.activity = 'active';
         snapshotUnitStartPositions(u);
       }
