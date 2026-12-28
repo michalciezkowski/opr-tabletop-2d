@@ -337,9 +337,18 @@ export function resolveAutoAttack(
       ? `D${target.defense}+ (${defMods.join(', ')}) → ${plan.defenseTarget}+`
       : `D${plan.defenseTarget}+`;
 
+  const aliveAfter = target.models.filter((m) => m.alive);
+  const firstDamaged = aliveAfter.find((m) => m.wounds > 0);
+  const damageTail =
+    modelsKilled > 0
+      ? `zdjęto ${modelsKilled} model(i) (zostało ${aliveAfter.length}/${target.models.length})`
+      : firstDamaged
+        ? `zadano ${finalWounds} ranę/y (zostało ${firstDamaged.maxWounds - firstDamaged.wounds}/${firstDamaged.maxWounds} HP)`
+        : 'brak obrażeń';
+
   const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron [${defExplain}]${
     plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
-  } → zdjęto ${modelsKilled} model(i).`;
+  } → ${damageTail}.`;
 
   return {
     hits: totalHits,

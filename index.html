@@ -1579,9 +1579,18 @@ function resolveAutoAttack(
       ? `D${target.defense}+ (${defMods.join(', ')}) → ${plan.defenseTarget}+`
       : `D${plan.defenseTarget}+`;
 
+  const aliveAfter = target.models.filter((m) => m.alive);
+  const firstDamaged = aliveAfter.find((m) => m.wounds > 0);
+  const damageTail =
+    modelsKilled > 0
+      ? `zdjęto ${modelsKilled} model(i) (zostało ${aliveAfter.length}/${target.models.length})`
+      : firstDamaged
+        ? `zadano ${finalWounds} ranę/y (zostało ${firstDamaged.maxWounds - firstDamaged.wounds}/${firstDamaged.maxWounds} HP)`
+        : 'brak obrażeń';
+
   const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron [${defExplain}]${
     plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
-  } → zdjęto ${modelsKilled} model(i).`;
+  } → ${damageTail}.`;
 
   return {
     hits: totalHits,
@@ -2565,24 +2574,32 @@ function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(m.label, mp.x, mp.y);
 
-      // Tough HP bar + numeric label above model if maxWounds > 1
+      // Tough HP bar + high-contrast HP pill if maxWounds > 1
       if (m.maxWounds > 1) {
-        const bw = Math.max(22, rPx * 2.0);
-        const bh = 4;
+        const bw = Math.max(26, rPx * 2.2);
+        const bh = 6;
         const bx = mp.x - bw / 2;
-        const by = mp.y - rPx - 8;
+        const by = mp.y - rPx - 10;
         const curHp = Math.max(0, m.maxWounds - m.wounds);
         const hpRatio = curHp / m.maxWounds;
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
         ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
         ctx.fillRect(bx, by, bw * hpRatio, bh);
 
-        ctx.font = 'bold 9.5px system-ui, sans-serif';
-        ctx.fillStyle = m.wounds > 0 ? '#fde68a' : '#cbd5e1';
+        const hpText = m.wounds > 0 ? `${curHp}/${m.maxWounds} HP (-${m.wounds})` : `${curHp}/${m.maxWounds}`;
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        const pillW = ctx.measureText(hpText).width + 8;
+        const pillY = mp.y + rPx + 2;
+        ctx.fillStyle = m.wounds > 0 ? 'rgba(153, 27, 27, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(mp.x - pillW / 2, pillY, pillW, 14);
+        ctx.strokeStyle = m.wounds > 0 ? '#f87171' : '#475569';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mp.x - pillW / 2, pillY, pillW, 14);
+        ctx.fillStyle = m.wounds > 0 ? '#fef2f2' : '#cbd5e1';
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillText(`${curHp}/${m.maxWounds}`, mp.x, mp.y + rPx + 2);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hpText, mp.x, pillY + 7);
       }
       ctx.restore();
     }
@@ -3278,10 +3295,17 @@ function renderSelectedUnitCard(unit              )         {
           </button>
         `;
 
+    const targetAlive = target.models.filter((m) => m.alive);
+    const targetDamaged = targetAlive.find((m) => m.wounds > 0);
+    const targetHpSummary =
+      target.models.length === 1 && target.models[0].maxWounds > 1
+        ? `HP ${Math.max(0, target.models[0].maxWounds - target.models[0].wounds)}/${target.models[0].maxWounds}${target.models[0].wounds > 0 ? ` (-${target.models[0].wounds})` : ''}`
+        : `${targetAlive.length}/${target.models.length} mod.${targetDamaged ? ` (-${targetDamaged.wounds} HP)` : ''}`;
+
     combatHtml = `
       <div class="attack-box">
         <div class="row-between">
-          <strong>Cel: ${escapeHtml(target.name)}</strong>
+          <strong>Cel: ${escapeHtml(target.name)} <span class="pill ${targetDamaged ? 'pill-ai' : ''}">${targetHpSummary}</span></strong>
           <span class="small">${losLabel}</span>
         </div>
         <div class="small">
@@ -3344,12 +3368,14 @@ function renderPlaySidebar()         {
       .filter((u) => u.side === side)
       .map((u) => {
         const alive = u.models.filter((m) => m.alive).length;
+        const damaged = u.models.find((m) => m.alive && m.wounds > 0);
         const canTarget =
           Boolean(selected) && selected .side !== u.side && u.activity !== 'destroyed';
         const statText =
           u.models.length === 1 && u.models[0].maxWounds > 1
             ? `HP ${Math.max(0, u.models[0].maxWounds - u.models[0].wounds)}/${u.models[0].maxWounds}`
-            : `[${alive}/${u.models.length}]`;
+            : `[${alive}/${u.models.length}]${damaged ? ` (-${damaged.wounds} HP)` : ''}`;
+        const statColor = damaged ? 'style="color:#fca5a5;font-weight:700;"' : 'class="muted"';
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
@@ -3363,7 +3389,7 @@ function renderPlaySidebar()         {
           <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
             <div>
               <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
-              <span class="muted"> ${statText}</span>
+              <span ${statColor}> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
             </div>
             ${

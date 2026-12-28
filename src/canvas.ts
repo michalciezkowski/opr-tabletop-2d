@@ -443,24 +443,32 @@ export function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(m.label, mp.x, mp.y);
 
-      // Tough HP bar + numeric label above model if maxWounds > 1
+      // Tough HP bar + high-contrast HP pill if maxWounds > 1
       if (m.maxWounds > 1) {
-        const bw = Math.max(22, rPx * 2.0);
-        const bh = 4;
+        const bw = Math.max(26, rPx * 2.2);
+        const bh = 6;
         const bx = mp.x - bw / 2;
-        const by = mp.y - rPx - 8;
+        const by = mp.y - rPx - 10;
         const curHp = Math.max(0, m.maxWounds - m.wounds);
         const hpRatio = curHp / m.maxWounds;
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
         ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
         ctx.fillRect(bx, by, bw * hpRatio, bh);
 
-        ctx.font = 'bold 9.5px system-ui, sans-serif';
-        ctx.fillStyle = m.wounds > 0 ? '#fde68a' : '#cbd5e1';
+        const hpText = m.wounds > 0 ? `${curHp}/${m.maxWounds} HP (-${m.wounds})` : `${curHp}/${m.maxWounds}`;
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        const pillW = ctx.measureText(hpText).width + 8;
+        const pillY = mp.y + rPx + 2;
+        ctx.fillStyle = m.wounds > 0 ? 'rgba(153, 27, 27, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(mp.x - pillW / 2, pillY, pillW, 14);
+        ctx.strokeStyle = m.wounds > 0 ? '#f87171' : '#475569';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mp.x - pillW / 2, pillY, pillW, 14);
+        ctx.fillStyle = m.wounds > 0 ? '#fef2f2' : '#cbd5e1';
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillText(`${curHp}/${m.maxWounds}`, mp.x, mp.y + rPx + 2);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hpText, mp.x, pillY + 7);
       }
       ctx.restore();
     }

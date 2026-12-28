@@ -396,10 +396,17 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
           </button>
         `;
 
+    const targetAlive = target.models.filter((m) => m.alive);
+    const targetDamaged = targetAlive.find((m) => m.wounds > 0);
+    const targetHpSummary =
+      target.models.length === 1 && target.models[0].maxWounds > 1
+        ? `HP ${Math.max(0, target.models[0].maxWounds - target.models[0].wounds)}/${target.models[0].maxWounds}${target.models[0].wounds > 0 ? ` (-${target.models[0].wounds})` : ''}`
+        : `${targetAlive.length}/${target.models.length} mod.${targetDamaged ? ` (-${targetDamaged.wounds} HP)` : ''}`;
+
     combatHtml = `
       <div class="attack-box">
         <div class="row-between">
-          <strong>Cel: ${escapeHtml(target.name)}</strong>
+          <strong>Cel: ${escapeHtml(target.name)} <span class="pill ${targetDamaged ? 'pill-ai' : ''}">${targetHpSummary}</span></strong>
           <span class="small">${losLabel}</span>
         </div>
         <div class="small">
@@ -462,12 +469,14 @@ function renderPlaySidebar(): string {
       .filter((u) => u.side === side)
       .map((u) => {
         const alive = u.models.filter((m) => m.alive).length;
+        const damaged = u.models.find((m) => m.alive && m.wounds > 0);
         const canTarget =
           Boolean(selected) && selected!.side !== u.side && u.activity !== 'destroyed';
         const statText =
           u.models.length === 1 && u.models[0].maxWounds > 1
             ? `HP ${Math.max(0, u.models[0].maxWounds - u.models[0].wounds)}/${u.models[0].maxWounds}`
-            : `[${alive}/${u.models.length}]`;
+            : `[${alive}/${u.models.length}]${damaged ? ` (-${damaged.wounds} HP)` : ''}`;
+        const statColor = damaged ? 'style="color:#fca5a5;font-weight:700;"' : 'class="muted"';
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
@@ -481,7 +490,7 @@ function renderPlaySidebar(): string {
           <div class="${cls}" data-action="pick-unit" data-unit-id="${escapeHtml(u.id)}">
             <div>
               <strong>${u.activity === 'activated' ? '✓ ' : ''}${escapeHtml(u.name)}</strong>
-              <span class="muted"> ${statText}</span>
+              <span ${statColor}> ${statText}</span>
               ${u.morale === 'shaken' ? '<span style="color:#f59e0b;font-size:11px;"> SHAKEN</span>' : ''}
             </div>
             ${
