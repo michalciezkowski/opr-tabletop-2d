@@ -13,6 +13,7 @@ import {
   findPathAvoidingBlocking,
 } from './geometry.ts';
 import {
+  evictUnitFromBlocking,
   getEffectiveMaxMove,
   getUnitCentroid,
   moveUnitOrModel,
@@ -164,6 +165,7 @@ function moveFormationAlongPath(
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
+  evictUnitFromBlocking(unit, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
 }
 
 /**

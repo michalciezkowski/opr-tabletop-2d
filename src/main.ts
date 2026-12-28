@@ -19,6 +19,7 @@ import {
 import {
   advanceToNextRound,
   canEndRound,
+  evictUnitFromBlocking,
   getEffectiveMaxMove,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
@@ -490,8 +491,18 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   `;
 }
 
+function getCommittedActiveUnit(): TabletopUnit | null {
+  if (state.phase !== 'play') return null;
+  return (
+    state.units.find(
+      (u) => u.activity === 'active' && (u.hasMoved || u.hasAttacked),
+    ) ?? null
+  );
+}
+
 function renderPlaySidebar(): string {
   const selected = state.units.find((u) => u.id === state.selectedUnitId);
+  const committedUnit = getCommittedActiveUnit();
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
@@ -560,13 +571,18 @@ function renderPlaySidebar(): string {
         <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
       </div>
       <div class="row">
-        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 ? 'disabled' : ''}>
+        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 || committedUnit ? 'disabled' : ''} title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : ''}">
           🤖 Wykonaj Ruch AI (${readyAi})
         </button>
-        <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round">
+        <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round" ${committedUnit ? 'disabled' : ''}>
           ⏭️ Zakończ Rundę
         </button>
       </div>
+      ${
+        committedUnit
+          ? `<div class="small" style="color:#fde68a;margin-top:6px;">🔒 Trwa aktywacja: <strong>${escapeHtml(committedUnit.name)}</strong> — kliknij <strong>✓ Zakończ aktywację</strong> lub <strong>↩️ Cofnij</strong>, aby wybrać inną jednostkę.</div>`
+          : ''
+      }
     </div>
 
     ${
@@ -595,7 +611,7 @@ function renderTabletopShell(): string {
     <header class="topbar">
       <div class="brand">
         <h1>⚔️ OPR Tabletop 2D</h1>
-        <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
+        <span class="pill">${state.tableWidth}"×${state.tableHeight}" • v0.6</span>
       </div>
       <div class="toolbar">
         <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
@@ -736,6 +752,12 @@ function attachCanvasEvents(): void {
         return;
       }
 
+      // Lock unit switching once current unit has moved or attacked (until finished or Undo)
+      const committed = getCommittedActiveUnit();
+      if (committed && committed.id !== hitModel.unit.id) {
+        return;
+      }
+
       if (state.selectedUnitId !== hitModel.unit.id) {
         state.selectedUnitId = hitModel.unit.id;
         state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
@@ -868,6 +890,23 @@ function attachGlobalDragListeners(): void {
     dragObjId = null;
 
     if (ended === 'unit' || ended === 'model' || ended === 'terrain' || ended === 'objective') {
+      if ((ended === 'unit' || ended === 'model') && dragMoved && state.selectedUnitId) {
+        const movedUnit = state.units.find((u) => u.id === state.selectedUnitId);
+        if (movedUnit) {
+          const maxMove =
+            state.phase === 'play'
+              ? getEffectiveMaxMove(movedUnit, 'rush', state.terrains)
+              : undefined;
+          evictUnitFromBlocking(
+            movedUnit,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            maxMove,
+            state.units,
+          );
+        }
+      }
       if (!dragMoved && undoStack.length > 0) {
         undoStack.pop();
       }
@@ -1051,6 +1090,8 @@ function handleAction(action: string, el: HTMLElement): void {
       const id = el.dataset.unitId;
       const u = state.units.find((x) => x.id === id);
       if (!u || u.activity === 'destroyed') return;
+      const committed = getCommittedActiveUnit();
+      if (committed && committed.id !== u.id) return;
       state.selectedUnitId = u.id;
       const unusedWeapon = u.weapons.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
       state.selectedWeaponId = unusedWeapon?.id ?? u.weapons[0]?.id ?? null;

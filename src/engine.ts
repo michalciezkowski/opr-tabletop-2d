@@ -75,6 +75,24 @@ function clampToStartRadius(pt: Vec2, m: ModelToken, maxMoveRadius?: number): Ve
   return pt;
 }
 
+function hasAnyBaseOverlap(
+  pos: Vec2,
+  self: ModelToken,
+  allUnits: TabletopUnit[],
+): boolean {
+  for (const u of allUnits) {
+    if (u.activity === 'destroyed') continue;
+    for (const other of u.models) {
+      if (!other.alive || other.id === self.id) continue;
+      const dist = Math.hypot(pos.x - other.x, pos.y - other.y);
+      if (dist < self.radius + other.radius - 0.01) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function pushOutOfOtherModels(
   pos: Vec2,
   self: ModelToken,
@@ -82,7 +100,8 @@ function pushOutOfOtherModels(
 ): Vec2 {
   let x = pos.x;
   let y = pos.y;
-  for (let iter = 0; iter < 3; iter++) {
+  for (let iter = 0; iter < 5; iter++) {
+    let pushed = false;
     for (const u of allUnits) {
       if (u.activity === 'destroyed') continue;
       for (const other of u.models) {
@@ -96,9 +115,11 @@ function pushOutOfOtherModels(
           const ny = dist > 1e-4 ? dy / dist : 0;
           x = other.x + nx * minDist;
           y = other.y + ny * minDist;
+          pushed = true;
         }
       }
     }
+    if (!pushed) break;
   }
   return { x, y };
 }
@@ -146,8 +167,8 @@ export function regroupUnitFormation(
     m.y = resolved.y;
   }
 
-  // Separate overlapping bases so models never stack on top of each other
-  for (let iter = 0; iter < 3; iter++) {
+  // Separate overlapping bases so models never stack on top of each other (even at maxMoveRadius edge)
+  for (let iter = 0; iter < 6; iter++) {
     for (let i = 0; i < alive.length; i++) {
       for (let j = i + 1; j < alive.length; j++) {
         const a = alive[i];
@@ -155,40 +176,61 @@ export function regroupUnitFormation(
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy);
-        const minDist = a.radius + b.radius + 0.08;
+        const minDist = a.radius + b.radius + 0.06;
         if (dist < minDist) {
           const nx = dist > 1e-4 ? dx / dist : 1;
           const ny = dist > 1e-4 ? dy / dist : 0;
-          const push = (minDist - dist) * 0.5;
-          const nextA = resolveBlockingCollision(
-            clampToStartRadius({ x: a.x - nx * push, y: a.y - ny * push }, a, maxMoveRadius),
+          const overlap = minDist - dist;
+          const canMove = (m: ModelToken, cand: Vec2) =>
+            maxMoveRadius === undefined ||
+            Math.hypot(cand.x - m.startX, cand.y - m.startY) <= maxMoveRadius + 0.05;
+
+          const halfA = resolveBlockingCollision(
+            clampToStartRadius({ x: a.x - nx * overlap * 0.5, y: a.y - ny * overlap * 0.5 }, a, maxMoveRadius),
             a.radius,
             terrains,
             tableW,
             tableH,
             isFlying,
           );
-          const nextB = resolveBlockingCollision(
-            clampToStartRadius({ x: b.x + nx * push, y: b.y + ny * push }, b, maxMoveRadius),
+          const halfB = resolveBlockingCollision(
+            clampToStartRadius({ x: b.x + nx * overlap * 0.5, y: b.y + ny * overlap * 0.5 }, b, maxMoveRadius),
             b.radius,
             terrains,
             tableW,
             tableH,
             isFlying,
           );
-          if (
-            maxMoveRadius === undefined ||
-            Math.hypot(nextA.x - a.startX, nextA.y - a.startY) <= maxMoveRadius + 0.08
-          ) {
-            a.x = nextA.x;
-            a.y = nextA.y;
-          }
-          if (
-            maxMoveRadius === undefined ||
-            Math.hypot(nextB.x - b.startX, nextB.y - b.startY) <= maxMoveRadius + 0.08
-          ) {
-            b.x = nextB.x;
-            b.y = nextB.y;
+
+          const okA = canMove(a, halfA);
+          const okB = canMove(b, halfB);
+          if (okA && okB) {
+            a.x = halfA.x;
+            a.y = halfA.y;
+            b.x = halfB.x;
+            b.y = halfB.y;
+          } else if (okA) {
+            const fullA = resolveBlockingCollision(
+              clampToStartRadius({ x: a.x - nx * overlap, y: a.y - ny * overlap }, a, maxMoveRadius),
+              a.radius,
+              terrains,
+              tableW,
+              tableH,
+              isFlying,
+            );
+            a.x = fullA.x;
+            a.y = fullA.y;
+          } else if (okB) {
+            const fullB = resolveBlockingCollision(
+              clampToStartRadius({ x: b.x + nx * overlap, y: b.y + ny * overlap }, b, maxMoveRadius),
+              b.radius,
+              terrains,
+              tableW,
+              tableH,
+              isFlying,
+            );
+            b.x = fullB.x;
+            b.y = fullB.y;
           }
         }
       }
@@ -220,13 +262,16 @@ export function moveUnitOrModel(
     ? unit.models.filter((m) => m.alive && m.id === modelId)
     : unit.models.filter((m) => m.alive);
 
-  const otherUnits = allUnits.filter((u) => u.id !== unit.id);
+  const collisionPool = allUnits.length > 0 ? allUnits : [unit];
+  const otherUnits = collisionPool.filter((u) => u.id !== unit.id);
 
   for (const m of targets) {
     const prev = { x: m.x, y: m.y };
     const clamped = clampToStartRadius({ x: m.x + dx, y: m.y + dy }, m, maxMoveRadius);
+    // In single-model drag, also prevent overlapping teammates; in group drag, avoid other units first
+    const overlapCheckPool = modelId !== null ? collisionPool : otherUnits;
     const noOverlap =
-      otherUnits.length > 0 ? pushOutOfOtherModels(clamped, m, otherUnits) : clamped;
+      overlapCheckPool.length > 0 ? pushOutOfOtherModels(clamped, m, overlapCheckPool) : clamped;
     const next = resolveBlockingCollision(
       noOverlap,
       m.radius,
@@ -235,12 +280,13 @@ export function moveUnitOrModel(
       tableH,
       isFlying,
     );
-    // Hard guarantee: obstacle/base push cannot push a model outside its allowed movement radius
-    const finalPos =
+    // Hard guarantee: cannot exceed movement cap or overlap another base
+    const exceedsCap =
       maxMoveRadius !== undefined &&
-      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08
-        ? prev
-        : next;
+      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08;
+    const stillOverlaps =
+      modelId !== null && hasAnyBaseOverlap(next, m, collisionPool);
+    const finalPos = exceedsCap || stillOverlaps ? prev : next;
 
     if (
       !isFlying &&
@@ -263,6 +309,64 @@ export function moveUnitOrModel(
 
   unit.hasMoved = true;
   return { enteredDifficult, enteredDangerous };
+}
+
+/**
+ * Ensures no model (including Flying units, which may pass OVER Blocking terrain
+ * during movement) ends its movement standing on top of Blocking/Impassable terrain.
+ */
+export function evictUnitFromBlocking(
+  unit: TabletopUnit,
+  terrains: TerrainPiece[],
+  tableW: number,
+  tableH: number,
+  maxMoveRadius?: number,
+  allUnits: TabletopUnit[] = [],
+): void {
+  const pool = allUnits.length > 0 ? allUnits : [unit];
+  for (const m of unit.models) {
+    if (!m.alive) continue;
+    const evicted = resolveBlockingCollision(
+      { x: m.x, y: m.y },
+      m.radius,
+      terrains,
+      tableW,
+      tableH,
+      false, // NEVER allow ending on Blocking, even for Flying
+    );
+    const separated = pushOutOfOtherModels(evicted, m, pool);
+    const finalSafe = resolveBlockingCollision(
+      separated,
+      m.radius,
+      terrains,
+      tableW,
+      tableH,
+      false,
+    );
+    if (
+      maxMoveRadius === undefined ||
+      Math.hypot(finalSafe.x - m.startX, finalSafe.y - m.startY) <= maxMoveRadius + 0.1
+    ) {
+      m.x = finalSafe.x;
+      m.y = finalSafe.y;
+    } else {
+      // If pushing forward would exceed maxMoveRadius, step back toward startX/startY until outside Blocking
+      const dx = m.startX - m.x;
+      const dy = m.startY - m.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1e-4) {
+        for (let step = 0.5; step <= dist; step += 0.5) {
+          const cand = { x: m.x + (dx / dist) * step, y: m.y + (dy / dist) * step };
+          const check = resolveBlockingCollision(cand, m.radius, terrains, tableW, tableH, false);
+          if (Math.hypot(check.x - cand.x, check.y - cand.y) < 0.05) {
+            m.x = cand.x;
+            m.y = cand.y;
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 /**

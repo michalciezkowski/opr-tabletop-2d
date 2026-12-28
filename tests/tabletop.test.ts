@@ -9,9 +9,10 @@ import {
   resolveManualAttack,
   resolveMeleeCounterAttack,
 } from '../src/combat.ts';
-import { moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
+import { evictUnitFromBlocking, moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
 import {
   checkUnitCoherency,
+  circleIntersectsTerrain,
   distBaseToBase,
   evaluateModelLOS,
   findPathAvoidingBlocking,
@@ -112,6 +113,16 @@ describe('parser ArmyForge & coherency', () => {
     for (let i = 0; i < sisters.models.length; i++) {
       assert.ok(Math.abs(sisters.models[i].x - (beforeX[i] + 3)) < 0.05);
     }
+
+    // Dragging a single model onto a teammate inside the same unit must NOT overlap bases
+    const m0 = sisters.models[0];
+    const m1 = sisters.models[1];
+    moveUnitOrModel(sisters, m0.id, m1.x - m0.x, m1.y - m0.y, [], 72, 48, 12, [sisters]);
+    const intraDist = Math.hypot(m0.x - m1.x, m0.y - m1.y);
+    assert.ok(
+      intraDist >= m0.radius + m1.radius - 0.02,
+      `Teammate bases must not overlap (dist=${intraDist})`,
+    );
 
     // Move a single model far away -> breaks coherency
     moveUnitOrModel(sisters, sisters.models[0].id, 0, -6, [], 72, 48);
@@ -393,5 +404,36 @@ describe('combat engine & AI', () => {
     assert.equal(u2.fatigued, true);
     const fatiguedPlan = buildAttackPlan(u2, u1, u2.weapons[0], []);
     assert.equal(fatiguedPlan.hitTarget, 6);
+
+    // Flying model can pass over Blocking terrain during drag, but cannot end its move on it
+    const flyer = parseRosterToUnits(
+      `Flyer [1] Q4+ D4+ | 60pts | Flying, Fast\nSword (A2)`,
+      'player',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const building: TerrainPiece = {
+      id: 'bldg',
+      name: 'Budynek',
+      kind: 'blocking',
+      x: 24,
+      y: 24,
+      w: 6,
+      h: 4,
+      angle: 0,
+    };
+    flyer.models[0].x = 24;
+    flyer.models[0].y = 18;
+    flyer.models[0].startX = 24;
+    flyer.models[0].startY = 18;
+    moveUnitOrModel(flyer, null, 0, 6, [building], 48, 48, 16, [flyer]);
+    // Mid-drag it is over the building; when move ends, evictUnitFromBlocking pushes it off!
+    evictUnitFromBlocking(flyer, [building], 48, 48, 16, [flyer]);
+    assert.equal(
+      circleIntersectsTerrain({ x: flyer.models[0].x, y: flyer.models[0].y }, flyer.models[0].radius, building),
+      false,
+      'Flying model must not end its move on Blocking terrain',
+    );
   });
 });
