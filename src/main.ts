@@ -326,7 +326,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
     : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
   if (target && selectedWeapon && !isActivated) {
-    const useCheck = canUnitUseWeapon(unit, selectedWeapon);
+    const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
     const los = evaluateUnitLOS(
       unit,
@@ -350,7 +350,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
     const eligibleOtherWeapons = unit.weapons.filter(
       (w) =>
-        canUnitUseWeapon(unit, w).ok &&
+        canUnitUseWeapon(unit, w, state.terrains).ok &&
         (w.range > 0) === (selectedWeapon.range > 0) &&
         buildAttackPlan(unit, target, w, state.terrains).totalAttacks > 0,
     );
@@ -1101,7 +1101,7 @@ function handleAction(action: string, el: HTMLElement): void {
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
-      if (!canUnitUseWeapon(attacker, weapon).ok) return;
+      if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
@@ -1137,7 +1137,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
       const isRanged = selectedWeapon.range > 0;
       const weaponsToFire = attacker.weapons.filter(
-        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === isRanged,
+        (w) => canUnitUseWeapon(attacker, w, state.terrains).ok && (w.range > 0) === isRanged,
       );
       if (weaponsToFire.length === 0) return;
       pushUndo();
@@ -1171,7 +1171,7 @@ function handleAction(action: string, el: HTMLElement): void {
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
-      if (!canUnitUseWeapon(attacker, weapon).ok) return;
+      if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       const hitsEl = document.getElementById('manual-hits') as HTMLInputElement | null;
       const woundsEl = document.getElementById('manual-wounds') as HTMLInputElement | null;
       const regenEl = document.getElementById('manual-regen') as HTMLInputElement | null;

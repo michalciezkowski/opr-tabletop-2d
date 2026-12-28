@@ -219,6 +219,14 @@ describe('combat engine & AI', () => {
 
     sisters.activity = 'activated';
     assert.equal(canUnitUseWeapon(sisters, flamer).ok, false); // hard lock after activation
+
+    // Rush (> 6" Advance) blocks shooting, but allows melee (Charge)
+    sisters.activity = 'active';
+    sisters.usedWeaponIds = [];
+    sisters.attackKindUsed = null;
+    moveUnitOrModel(sisters, null, 0, -9, [], 72, 48);
+    assert.equal(canUnitUseWeapon(sisters, rifle, []).ok, false);
+    assert.equal(canUnitUseWeapon(sisters, strike, []).ok, true);
   });
 
   it('priorytet celow AI: AP/Deadly celuje w Tough/ciężki pancerz, a Blast w liczny oddzial', () => {

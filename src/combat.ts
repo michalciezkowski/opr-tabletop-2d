@@ -1,4 +1,5 @@
 import { distBaseToBase, evaluateUnitLOS } from './geometry.ts';
+import { getEffectiveMaxMove, getUnitMaxMovedDistance } from './engine.ts';
 import { unitHasRule } from './parser.ts';
 import type { AttackPlan, ParsedWeapon, TabletopUnit, TerrainPiece } from './types.ts';
 
@@ -220,12 +221,29 @@ export function healUnitOneWound(unit: TabletopUnit): boolean {
   return false;
 }
 
-export function canUnitUseWeapon(unit: TabletopUnit, weapon: ParsedWeapon): {
+export function canUnitUseWeapon(
+  unit: TabletopUnit,
+  weapon: ParsedWeapon,
+  terrains: TerrainPiece[] = [],
+): {
   ok: boolean;
   reason?: string;
 } {
   if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
   if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
+  if (weapon.range > 0) {
+    if (unit.currentAction === 'rush') {
+      return { ok: false, reason: 'Po akcji Rush nie można strzelać' };
+    }
+    const moved = getUnitMaxMovedDistance(unit);
+    const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
+    if (moved > maxAdvance + 0.15) {
+      return {
+        ok: false,
+        reason: `Ruch ${moved.toFixed(1)}" przekracza Advance (${maxAdvance}") — to Rush, nie można strzelać`,
+      };
+    }
+  }
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind: 'ranged' | 'melee' = weapon.range > 0 ? 'ranged' : 'melee';

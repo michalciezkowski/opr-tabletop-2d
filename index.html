@@ -1099,6 +1099,163 @@ function generateBalancedTerrain(
   return pieces;
 }
 
+// === src/engine.ts ===
+function getUnitCentroid(unit              )       {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return { x: 0, y: 0 };
+  const sum = alive.reduce((acc, m) => ({ x: acc.x + m.x, y: acc.y + m.y }), { x: 0, y: 0 });
+  return { x: sum.x / alive.length, y: sum.y / alive.length };
+}
+
+function snapshotUnitStartPositions(unit              )       {
+  for (const m of unit.models) {
+    m.startX = m.x;
+    m.startY = m.y;
+  }
+}
+
+function getModelMovedDistance(model            )         {
+  return distPoints({ x: model.startX, y: model.startY }, { x: model.x, y: model.y });
+}
+
+function getUnitMaxMovedDistance(unit              )         {
+  let maxD = 0;
+  for (const m of unit.models) {
+    if (!m.alive) continue;
+    const d = getModelMovedDistance(m);
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
+/**
+ * Moves either a whole unit formation (sticky/glued) or a single model,
+ * resolving collisions with 'blocking' terrain and table boundaries.
+ */
+function moveUnitOrModel(
+  unit              ,
+  modelId               ,
+  dx        ,
+  dy        ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+)                                                           {
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isStrider = unitHasRule(unit, /\bStrider\b/i);
+  let enteredDifficult = false;
+  let enteredDangerous = false;
+
+  const targets = modelId
+    ? unit.models.filter((m) => m.alive && m.id === modelId)
+    : unit.models.filter((m) => m.alive);
+
+  for (const m of targets) {
+    const prev = { x: m.x, y: m.y };
+    const next = resolveBlockingCollision(
+      { x: m.x + dx, y: m.y + dy },
+      m.radius,
+      terrains,
+      tableW,
+      tableH,
+      isFlying,
+    );
+    if (!isFlying && !isStrider && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'difficult')) {
+      enteredDifficult = true;
+    }
+    if (!isFlying && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'dangerous')) {
+      enteredDangerous = true;
+    }
+    m.x = next.x;
+    m.y = next.y;
+  }
+
+  unit.hasMoved = true;
+  return { enteredDifficult, enteredDangerous };
+}
+
+/**
+ * Evaluates objective marker ownership at end of round (3" radius, OPR rules:
+ * sticky control once seized, contested becomes neutral).
+ */
+function updateObjectiveOwnership(
+  objectives                   ,
+  units                ,
+)       {
+  for (const obj of objectives) {
+    let playerNear = false;
+    let aiNear = false;
+    for (const u of units) {
+      if (u.activity === 'destroyed' || u.morale === 'shaken') continue;
+      const inRange = u.models.some(
+        (m) => m.alive && distBaseToBase(m, { x: obj.x, y: obj.y, radius: 0.5 }) <= 3.05,
+      );
+      if (inRange) {
+        if (u.side === 'player') playerNear = true;
+        else aiNear = true;
+      }
+    }
+    if (playerNear && aiNear) {
+      obj.owner = 'neutral';
+    } else if (playerNear) {
+      obj.owner = 'player';
+    } else if (aiNear) {
+      obj.owner = 'ai';
+    }
+  }
+}
+
+function getEffectiveMaxMove(
+  unit              ,
+  action                               ,
+  terrains                ,
+)         {
+  const base = getUnitMaxMove(unit, action);
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isStrider = unitHasRule(unit, /\bStrider\b/i);
+  if (isFlying || isStrider) return base;
+
+  const inDifficult = unit.models.some(
+    (m) =>
+      m.alive &&
+      movementCrossesTerrainKind({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
+  );
+  return inDifficult ? Math.min(base, 6) : base;
+}
+
+function canEndRound(state               )          {
+  const living = state.units.filter((u) => u.activity !== 'destroyed');
+  if (living.length === 0) return false;
+  return living.every((u) => u.activity === 'activated');
+}
+
+function advanceToNextRound(state               )         {
+  updateObjectiveOwnership(state.objectives, state.units);
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+
+  for (const u of state.units) {
+    if (u.activity === 'destroyed') continue;
+    u.activity = 'ready';
+    u.fatigued = false;
+    u.currentAction = null;
+    u.hasMoved = false;
+    u.hasAttacked = false;
+    u.usedWeaponIds = [];
+    u.attackKindUsed = null;
+    snapshotUnitStartPositions(u);
+  }
+
+  state.round += 1;
+  state.turnSide = 'player';
+  state.selectedUnitId = null;
+  state.selectedModelId = null;
+  state.targetUnitId = null;
+  state.selectedWeaponId = null;
+
+  return `Koniec Rundy ${state.round - 1}. Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+}
+
 // === src/combat.ts ===
 function rollD6(count        , rng               = Math.random)           {
   const rolls           = [];
@@ -1306,12 +1463,29 @@ function healUnitOneWound(unit              )          {
   return false;
 }
 
-function canUnitUseWeapon(unit              , weapon              )   
+function canUnitUseWeapon(
+  unit              ,
+  weapon              ,
+  terrains                 = [],
+)   
               
                   
   {
   if (unit.activity === 'destroyed') return { ok: false, reason: 'Jednostka zniszczona' };
   if (unit.activity === 'activated') return { ok: false, reason: 'Aktywacja już zakończona' };
+  if (weapon.range > 0) {
+    if (unit.currentAction === 'rush') {
+      return { ok: false, reason: 'Po akcji Rush nie można strzelać' };
+    }
+    const moved = getUnitMaxMovedDistance(unit);
+    const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
+    if (moved > maxAdvance + 0.15) {
+      return {
+        ok: false,
+        reason: `Ruch ${moved.toFixed(1)}" przekracza Advance (${maxAdvance}") — to Rush, nie można strzelać`,
+      };
+    }
+  }
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind                     = weapon.range > 0 ? 'ranged' : 'melee';
@@ -1453,163 +1627,6 @@ function resolveManualAttack(
     moraleTestNeeded,
     summary,
   };
-}
-
-// === src/engine.ts ===
-function getUnitCentroid(unit              )       {
-  const alive = unit.models.filter((m) => m.alive);
-  if (alive.length === 0) return { x: 0, y: 0 };
-  const sum = alive.reduce((acc, m) => ({ x: acc.x + m.x, y: acc.y + m.y }), { x: 0, y: 0 });
-  return { x: sum.x / alive.length, y: sum.y / alive.length };
-}
-
-function snapshotUnitStartPositions(unit              )       {
-  for (const m of unit.models) {
-    m.startX = m.x;
-    m.startY = m.y;
-  }
-}
-
-function getModelMovedDistance(model            )         {
-  return distPoints({ x: model.startX, y: model.startY }, { x: model.x, y: model.y });
-}
-
-function getUnitMaxMovedDistance(unit              )         {
-  let maxD = 0;
-  for (const m of unit.models) {
-    if (!m.alive) continue;
-    const d = getModelMovedDistance(m);
-    if (d > maxD) maxD = d;
-  }
-  return maxD;
-}
-
-/**
- * Moves either a whole unit formation (sticky/glued) or a single model,
- * resolving collisions with 'blocking' terrain and table boundaries.
- */
-function moveUnitOrModel(
-  unit              ,
-  modelId               ,
-  dx        ,
-  dy        ,
-  terrains                ,
-  tableW        ,
-  tableH        ,
-)                                                           {
-  const isFlying = unitHasRule(unit, /\bFlying\b/i);
-  const isStrider = unitHasRule(unit, /\bStrider\b/i);
-  let enteredDifficult = false;
-  let enteredDangerous = false;
-
-  const targets = modelId
-    ? unit.models.filter((m) => m.alive && m.id === modelId)
-    : unit.models.filter((m) => m.alive);
-
-  for (const m of targets) {
-    const prev = { x: m.x, y: m.y };
-    const next = resolveBlockingCollision(
-      { x: m.x + dx, y: m.y + dy },
-      m.radius,
-      terrains,
-      tableW,
-      tableH,
-      isFlying,
-    );
-    if (!isFlying && !isStrider && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'difficult')) {
-      enteredDifficult = true;
-    }
-    if (!isFlying && movementCrossesTerrainKind(prev, next, m.radius, terrains, 'dangerous')) {
-      enteredDangerous = true;
-    }
-    m.x = next.x;
-    m.y = next.y;
-  }
-
-  unit.hasMoved = true;
-  return { enteredDifficult, enteredDangerous };
-}
-
-/**
- * Evaluates objective marker ownership at end of round (3" radius, OPR rules:
- * sticky control once seized, contested becomes neutral).
- */
-function updateObjectiveOwnership(
-  objectives                   ,
-  units                ,
-)       {
-  for (const obj of objectives) {
-    let playerNear = false;
-    let aiNear = false;
-    for (const u of units) {
-      if (u.activity === 'destroyed' || u.morale === 'shaken') continue;
-      const inRange = u.models.some(
-        (m) => m.alive && distBaseToBase(m, { x: obj.x, y: obj.y, radius: 0.5 }) <= 3.05,
-      );
-      if (inRange) {
-        if (u.side === 'player') playerNear = true;
-        else aiNear = true;
-      }
-    }
-    if (playerNear && aiNear) {
-      obj.owner = 'neutral';
-    } else if (playerNear) {
-      obj.owner = 'player';
-    } else if (aiNear) {
-      obj.owner = 'ai';
-    }
-  }
-}
-
-function getEffectiveMaxMove(
-  unit              ,
-  action                               ,
-  terrains                ,
-)         {
-  const base = getUnitMaxMove(unit, action);
-  const isFlying = unitHasRule(unit, /\bFlying\b/i);
-  const isStrider = unitHasRule(unit, /\bStrider\b/i);
-  if (isFlying || isStrider) return base;
-
-  const inDifficult = unit.models.some(
-    (m) =>
-      m.alive &&
-      movementCrossesTerrainKind({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
-  );
-  return inDifficult ? Math.min(base, 6) : base;
-}
-
-function canEndRound(state               )          {
-  const living = state.units.filter((u) => u.activity !== 'destroyed');
-  if (living.length === 0) return false;
-  return living.every((u) => u.activity === 'activated');
-}
-
-function advanceToNextRound(state               )         {
-  updateObjectiveOwnership(state.objectives, state.units);
-  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
-  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
-
-  for (const u of state.units) {
-    if (u.activity === 'destroyed') continue;
-    u.activity = 'ready';
-    u.fatigued = false;
-    u.currentAction = null;
-    u.hasMoved = false;
-    u.hasAttacked = false;
-    u.usedWeaponIds = [];
-    u.attackKindUsed = null;
-    snapshotUnitStartPositions(u);
-  }
-
-  state.round += 1;
-  state.turnSide = 'player';
-  state.selectedUnitId = null;
-  state.selectedModelId = null;
-  state.targetUnitId = null;
-  state.selectedWeaponId = null;
-
-  return `Koniec Rundy ${state.round - 1}. Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
 }
 
 // === src/ai.ts ===
@@ -3191,7 +3208,7 @@ function renderSelectedUnitCard(unit              )         {
     : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
   if (target && selectedWeapon && !isActivated) {
-    const useCheck = canUnitUseWeapon(unit, selectedWeapon);
+    const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
     const los = evaluateUnitLOS(
       unit,
@@ -3215,7 +3232,7 @@ function renderSelectedUnitCard(unit              )         {
 
     const eligibleOtherWeapons = unit.weapons.filter(
       (w) =>
-        canUnitUseWeapon(unit, w).ok &&
+        canUnitUseWeapon(unit, w, state.terrains).ok &&
         (w.range > 0) === (selectedWeapon.range > 0) &&
         buildAttackPlan(unit, target, w, state.terrains).totalAttacks > 0,
     );
@@ -3966,7 +3983,7 @@ function handleAction(action        , el             )       {
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
-      if (!canUnitUseWeapon(attacker, weapon).ok) return;
+      if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
       const res = resolveAutoAttack(plan, target);
@@ -4002,7 +4019,7 @@ function handleAction(action        , el             )       {
       if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
       const isRanged = selectedWeapon.range > 0;
       const weaponsToFire = attacker.weapons.filter(
-        (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === isRanged,
+        (w) => canUnitUseWeapon(attacker, w, state.terrains).ok && (w.range > 0) === isRanged,
       );
       if (weaponsToFire.length === 0) return;
       pushUndo();
@@ -4036,7 +4053,7 @@ function handleAction(action        , el             )       {
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
-      if (!canUnitUseWeapon(attacker, weapon).ok) return;
+      if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       const hitsEl = document.getElementById('manual-hits')                           ;
       const woundsEl = document.getElementById('manual-wounds')                           ;
       const regenEl = document.getElementById('manual-regen')                           ;
