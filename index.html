@@ -1892,6 +1892,8 @@ function runAiActivation(
   unit.attackKindUsed = null;
   unit.activity = 'active';
   state.selectedUnitId = unit.id;
+  state.targetUnitId = null;
+  state.selectedWeaponId = unit.weapons[0]?.id ?? null;
 
   const enemies = state.units.filter((u) => u.side === 'player' && u.activity !== 'destroyed');
 
@@ -2451,13 +2453,16 @@ function renderTabletopCanvas(
     }
   }
 
-  // LOS rays between selected unit and target unit
-  const targetUnit = state.units.find((u) => u.id === state.targetUnitId);
+  // LOS rays between selected unit and target unit (ONLY opposite sides!)
+  const targetUnit = state.units.find(
+    (u) => u.id === state.targetUnitId && (!selectedUnit || u.side !== selectedUnit.side),
+  );
   if (
     state.showLos &&
     selectedUnit &&
     targetUnit &&
     selectedUnit.id !== targetUnit.id &&
+    selectedUnit.side !== targetUnit.side &&
     selectedUnit.activity !== 'destroyed' &&
     targetUnit.activity !== 'destroyed'
   ) {
@@ -2522,7 +2527,7 @@ function renderTabletopCanvas(
     if (alive.length === 0) continue;
 
     const isSelected = unit.id === state.selectedUnitId;
-    const isTarget = unit.id === state.targetUnitId;
+    const isTarget = Boolean(targetUnit && unit.id === targetUnit.id);
     const coherency = checkUnitCoherency(unit);
 
     // Subtle cohesion tether between models of selected unit
@@ -3351,6 +3356,7 @@ function renderSelectedUnitCard(unit              )         {
         <span>
           Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
           ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
+          ${unit.hasAttacked && !isActivated ? ' <span class="pill" style="padding:1px 6px;font-size:10.5px;">🔒 Po ataku (brak ruchu)</span>' : ''}
         </span>
         ${
           !coherency.coherent
@@ -3405,7 +3411,7 @@ function renderPlaySidebar()         {
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
-          u.id === state.targetUnitId ? 'is-target' : '',
+          canTarget && u.id === state.targetUnitId ? 'is-target' : '',
           u.activity === 'activated' ? 'is-done' : '',
           u.activity === 'destroyed' ? 'is-dead' : '',
         ]
@@ -3643,8 +3649,11 @@ function attachCanvasEvents()       {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated units cannot be dragged in play phase until unlocked
-      if (state.phase === 'play' && hitModel.unit.activity === 'activated') {
+      // Hard lock: activated units or units that already attacked cannot be dragged in play phase
+      if (
+        state.phase === 'play' &&
+        (hitModel.unit.activity === 'activated' || hitModel.unit.hasAttacked)
+      ) {
         saveState();
         renderApp();
         return;
@@ -4027,6 +4036,7 @@ function handleAction(action        , el             )       {
       if (!u || u.activity !== 'activated') return;
       pushUndo();
       u.activity = 'active';
+      u.hasAttacked = false;
       u.usedWeaponIds = [];
       u.attackKindUsed = null;
       addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);

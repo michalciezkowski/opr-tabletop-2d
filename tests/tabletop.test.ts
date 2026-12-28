@@ -186,9 +186,9 @@ describe('combat engine & AI', () => {
       terrains,
       objectives,
       units: [...playerUnits, ...aiUnits],
-      selectedUnitId: null,
+      selectedUnitId: playerUnits[0].id,
       selectedModelId: null,
-      targetUnitId: null,
+      targetUnitId: aiUnits[1].id, // stale player target (an AI unit) before AI activates!
       selectedWeaponId: null,
       selectedTerrainId: null,
       showRanges: true,
@@ -202,6 +202,10 @@ describe('combat engine & AI', () => {
     assert.ok(aiRes.movedPath.length >= 1);
     const movedUnit = state.units.find((u) => u.id === aiRes.unitId);
     assert.equal(movedUnit?.activity, 'activated');
+    if (state.targetUnitId) {
+      const tgt = state.units.find((u) => u.id === state.targetUnitId);
+      assert.equal(tgt?.side, 'player', 'AI nigdy nie moze miec jako celu innego modelu AI');
+    }
   });
 
   it('pozwala uzyc wielu broni tego samego typu w aktywacji, ale blokuje powtorke, mieszanie typow i activated', () => {

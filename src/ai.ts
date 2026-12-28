@@ -277,6 +277,8 @@ export function runAiActivation(
   unit.attackKindUsed = null;
   unit.activity = 'active';
   state.selectedUnitId = unit.id;
+  state.targetUnitId = null;
+  state.selectedWeaponId = unit.weapons[0]?.id ?? null;
 
   const enemies = state.units.filter((u) => u.side === 'player' && u.activity !== 'destroyed');
 

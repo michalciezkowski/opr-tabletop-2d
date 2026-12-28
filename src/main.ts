@@ -438,6 +438,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         <span>
           Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
           ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
+          ${unit.hasAttacked && !isActivated ? ' <span class="pill" style="padding:1px 6px;font-size:10.5px;">🔒 Po ataku (brak ruchu)</span>' : ''}
         </span>
         ${
           !coherency.coherent
@@ -492,7 +493,7 @@ function renderPlaySidebar(): string {
         const cls = [
           'unit-list-item',
           u.id === state.selectedUnitId ? 'is-selected' : '',
-          u.id === state.targetUnitId ? 'is-target' : '',
+          canTarget && u.id === state.targetUnitId ? 'is-target' : '',
           u.activity === 'activated' ? 'is-done' : '',
           u.activity === 'destroyed' ? 'is-dead' : '',
         ]
@@ -730,8 +731,11 @@ function attachCanvasEvents(): void {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated units cannot be dragged in play phase until unlocked
-      if (state.phase === 'play' && hitModel.unit.activity === 'activated') {
+      // Hard lock: activated units or units that already attacked cannot be dragged in play phase
+      if (
+        state.phase === 'play' &&
+        (hitModel.unit.activity === 'activated' || hitModel.unit.hasAttacked)
+      ) {
         saveState();
         renderApp();
         return;
@@ -1114,6 +1118,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!u || u.activity !== 'activated') return;
       pushUndo();
       u.activity = 'active';
+      u.hasAttacked = false;
       u.usedWeaponIds = [];
       u.attackKindUsed = null;
       addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);

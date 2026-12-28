@@ -305,13 +305,16 @@ export function renderTabletopCanvas(
     }
   }
 
-  // LOS rays between selected unit and target unit
-  const targetUnit = state.units.find((u) => u.id === state.targetUnitId);
+  // LOS rays between selected unit and target unit (ONLY opposite sides!)
+  const targetUnit = state.units.find(
+    (u) => u.id === state.targetUnitId && (!selectedUnit || u.side !== selectedUnit.side),
+  );
   if (
     state.showLos &&
     selectedUnit &&
     targetUnit &&
     selectedUnit.id !== targetUnit.id &&
+    selectedUnit.side !== targetUnit.side &&
     selectedUnit.activity !== 'destroyed' &&
     targetUnit.activity !== 'destroyed'
   ) {
@@ -376,7 +379,7 @@ export function renderTabletopCanvas(
     if (alive.length === 0) continue;
 
     const isSelected = unit.id === state.selectedUnitId;
-    const isTarget = unit.id === state.targetUnitId;
+    const isTarget = Boolean(targetUnit && unit.id === targetUnit.id);
     const coherency = checkUnitCoherency(unit);
 
     // Subtle cohesion tether between models of selected unit
