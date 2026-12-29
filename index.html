@@ -3630,6 +3630,20 @@ function moveFormationAlongPath(
 /**
  * Fires ALL eligible ranged weapons of an AI unit (each choosing its optimal target).
  */
+function formatAiRollDetail(weaponName        , res                  )         {
+  const parts           = [];
+  if (res.hitRolls && res.hitRolls.length > 0) {
+    parts.push(`Trafienia: [${res.hitRolls.join(', ')}]`);
+  }
+  if (res.saveRolls && res.saveRolls.length > 0) {
+    parts.push(`Obrony: [${res.saveRolls.join(', ')}]`);
+  }
+  if (res.regenRolls && res.regenRolls.length > 0) {
+    parts.push(`Regen: [${res.regenRolls.join(', ')}]`);
+  }
+  return parts.length > 0 ? `${weaponName} — ${parts.join(' | ')}` : '';
+}
+
 function fireAllRangedWeapons(
   unit              ,
   enemies                ,
@@ -3700,7 +3714,8 @@ function fireAllRangedWeapons(
       moraleSuffix = ` ${mRes.summary}`;
     }
     summaries.push(`→ ${actualTarget.name}: ${res.summary}${moraleSuffix}`);
-    if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+    const detailLine = formatAiRollDetail(weapon.name, res);
+    if (detailLine) rollDetails.push(detailLine);
     lastTarget = actualTarget;
     lastWeapon = weapon;
     lastPlan = plan;
@@ -4107,7 +4122,7 @@ function runAiActivation(
 
       for (const cw of chargeWeapons) {
         if (nearest.enemy.activity === 'destroyed') break;
-        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains);
+        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains, state.units);
         if (plan.totalAttacks === 0) continue;
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
@@ -4117,7 +4132,8 @@ function runAiActivation(
         }
         unit.attackKindUsed = 'melee';
         chargeSummaries.push(res.summary);
-        if (res.hitRolls) rollDetails.push(`${cw.name}: [${res.hitRolls.join(', ')}]`);
+        const detailLine = formatAiRollDetail(cw.name, res);
+        if (detailLine) rollDetails.push(detailLine);
         lastPlan = plan;
         lastRes = res;
       }
@@ -6467,7 +6483,7 @@ function getCommittedActiveUnit()                      {
       (u) =>
         u.activity !== 'activated' &&
         u.activity !== 'destroyed' &&
-        (u.hasMoved || u.hasAttacked),
+        (u.hasMoved || u.hasAttacked || u.consolidatePending),
     ) ?? null
   );
 }
@@ -6477,10 +6493,12 @@ function renderPlaySidebar()         {
   const committedUnit = getCommittedActiveUnit();
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
-  const readyPlayer = state.units.filter((u) => u.side === 'player' && u.activity === 'ready').length;
+  const remainingPlayer = state.units.filter(
+    (u) => u.side === 'player' && u.activity !== 'activated' && u.activity !== 'destroyed',
+  ).length;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   const roundDone = canEndRound(state);
-  const aiBtnLockedByTurn = state.turnSide === 'player' && readyPlayer > 0;
+  const aiBtnLockedByTurn = state.turnSide === 'player' && remainingPlayer > 0;
 
   const renderList = (side                 ) =>
     state.units
@@ -7754,6 +7772,11 @@ function handleAction(action        , el             )       {
       return;
     }
     case 'run-ai': {
+      if (state.gameOver || getCommittedActiveUnit()) return;
+      const remainingPlayer = state.units.filter(
+        (u) => u.side === 'player' && u.activity !== 'activated' && u.activity !== 'destroyed',
+      ).length;
+      if (state.turnSide === 'player' && remainingPlayer > 0) return;
       pushUndo();
       const result = runAiActivation(state);
       if (result) {

@@ -236,6 +236,20 @@ function moveFormationAlongPath(
 /**
  * Fires ALL eligible ranged weapons of an AI unit (each choosing its optimal target).
  */
+function formatAiRollDetail(weaponName: string, res: AttackResolution): string {
+  const parts: string[] = [];
+  if (res.hitRolls && res.hitRolls.length > 0) {
+    parts.push(`Trafienia: [${res.hitRolls.join(', ')}]`);
+  }
+  if (res.saveRolls && res.saveRolls.length > 0) {
+    parts.push(`Obrony: [${res.saveRolls.join(', ')}]`);
+  }
+  if (res.regenRolls && res.regenRolls.length > 0) {
+    parts.push(`Regen: [${res.regenRolls.join(', ')}]`);
+  }
+  return parts.length > 0 ? `${weaponName} — ${parts.join(' | ')}` : '';
+}
+
 function fireAllRangedWeapons(
   unit: TabletopUnit,
   enemies: TabletopUnit[],
@@ -306,7 +320,8 @@ function fireAllRangedWeapons(
       moraleSuffix = ` ${mRes.summary}`;
     }
     summaries.push(`→ ${actualTarget.name}: ${res.summary}${moraleSuffix}`);
-    if (res.hitRolls) rollDetails.push(`${weapon.name}: [${res.hitRolls.join(', ')}]`);
+    const detailLine = formatAiRollDetail(weapon.name, res);
+    if (detailLine) rollDetails.push(detailLine);
     lastTarget = actualTarget;
     lastWeapon = weapon;
     lastPlan = plan;
@@ -713,7 +728,7 @@ export function runAiActivation(
 
       for (const cw of chargeWeapons) {
         if (nearest.enemy.activity === 'destroyed') break;
-        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains);
+        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains, state.units);
         if (plan.totalAttacks === 0) continue;
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
@@ -723,7 +738,8 @@ export function runAiActivation(
         }
         unit.attackKindUsed = 'melee';
         chargeSummaries.push(res.summary);
-        if (res.hitRolls) rollDetails.push(`${cw.name}: [${res.hitRolls.join(', ')}]`);
+        const detailLine = formatAiRollDetail(cw.name, res);
+        if (detailLine) rollDetails.push(detailLine);
         lastPlan = plan;
         lastRes = res;
       }

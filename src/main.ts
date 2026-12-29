@@ -813,7 +813,7 @@ function getCommittedActiveUnit(): TabletopUnit | null {
       (u) =>
         u.activity !== 'activated' &&
         u.activity !== 'destroyed' &&
-        (u.hasMoved || u.hasAttacked),
+        (u.hasMoved || u.hasAttacked || u.consolidatePending),
     ) ?? null
   );
 }
@@ -823,10 +823,12 @@ function renderPlaySidebar(): string {
   const committedUnit = getCommittedActiveUnit();
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
-  const readyPlayer = state.units.filter((u) => u.side === 'player' && u.activity === 'ready').length;
+  const remainingPlayer = state.units.filter(
+    (u) => u.side === 'player' && u.activity !== 'activated' && u.activity !== 'destroyed',
+  ).length;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   const roundDone = canEndRound(state);
-  const aiBtnLockedByTurn = state.turnSide === 'player' && readyPlayer > 0;
+  const aiBtnLockedByTurn = state.turnSide === 'player' && remainingPlayer > 0;
 
   const renderList = (side: 'player' | 'ai') =>
     state.units
@@ -2100,6 +2102,11 @@ function handleAction(action: string, el: HTMLElement): void {
       return;
     }
     case 'run-ai': {
+      if (state.gameOver || getCommittedActiveUnit()) return;
+      const remainingPlayer = state.units.filter(
+        (u) => u.side === 'player' && u.activity !== 'activated' && u.activity !== 'destroyed',
+      ).length;
+      if (state.turnSide === 'player' && remainingPlayer > 0) return;
       pushUndo();
       const result = runAiActivation(state);
       if (result) {
