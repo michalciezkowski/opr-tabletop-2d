@@ -2052,7 +2052,7 @@ function handleAction(action: string, el: HTMLElement): void {
         if (aEl && aEl.value.trim()) state.aiRosterRaw = aEl.value;
         if (!state.playerRosterRaw.trim()) state.playerRosterRaw = DEMO_SKIRMISH_PLAYER;
         if (!state.aiRosterRaw.trim()) state.aiRosterRaw = DEMO_SKIRMISH_AI;
-        buildBattleFromRosters();
+        buildUnitsFromRosters();
         autoLoadAiTransports(state.units);
         state.phase = 'play';
         state.turnSide = 'player';
