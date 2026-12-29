@@ -5,7 +5,12 @@ import {
   evaluateUnitLOS,
   terrainHasTrait,
 } from './geometry.ts';
-import { getEffectiveMaxMove, getUnitCentroid, getUnitMaxMovedDistance } from './engine.ts';
+import {
+  getEffectiveMaxMove,
+  getTransportUsedSlots,
+  getUnitCentroid,
+  getUnitMaxMovedDistance,
+} from './engine.ts';
 import { TERRAIN_META, sampleDeploymentPoint } from './terrain.ts';
 import type { TabletopState, TerrainPiece, Vec2 } from './types.ts';
 
@@ -480,9 +485,9 @@ export function renderTabletopCanvas(
     }
   }
 
-  // Draw all living units & individual model bases
+  // Draw all living units & individual model bases (skip units embarked inside a Transport)
   for (const unit of state.units) {
-    if (unit.activity === 'destroyed') continue;
+    if (unit.activity === 'destroyed' || unit.embarkedInId) continue;
     const alive = unit.models.filter((m) => m.alive);
     if (alive.length === 0) continue;
 
@@ -599,10 +604,14 @@ export function renderTabletopCanvas(
     } else if (damagedModel) {
       statusSuffix = `[${alive.length}/${unit.models.length}] • -${damagedModel.wounds}HP`;
     }
+    const transportBadge =
+      unit.transportCapacity !== null
+        ? ` 🚐${getTransportUsedSlots(unit, state.units)}/${unit.transportCapacity}`
+        : '';
     const plateText =
       isSelected && moved > 0.1
-        ? `${doneMark}${unit.name} (${moved.toFixed(1)}")`
-        : `${doneMark}${unit.name} ${statusSuffix}`;
+        ? `${doneMark}${unit.name}${transportBadge} (${moved.toFixed(1)}")`
+        : `${doneMark}${unit.name}${transportBadge} ${statusSuffix}`;
     ctx.save();
     ctx.font = '600 10.5px system-ui, sans-serif';
     const pw = ctx.measureText(plateText).width + 10;

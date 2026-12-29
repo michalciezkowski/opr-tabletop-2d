@@ -18,6 +18,7 @@ import {
   terrainHasTrait,
 } from './geometry.ts';
 import {
+  disembarkUnitFromTransport,
   evictUnitFromBlocking,
   getEffectiveMaxMove,
   getUnitCentroid,
@@ -57,8 +58,15 @@ function pickBestAiUnit(state: TabletopState, rng: () => number): TabletopUnit |
   if (ready.length === 0) return null;
   const normal = ready.filter((u) => u.morale === 'normal');
   const pool = normal.length > 0 ? normal : ready;
-  const idx = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
-  return pool[idx];
+  // Prefer units whose Transport is NOT still waiting to move (so Transport drives passengers forward first!)
+  const notWaitingForTransport = pool.filter((u) => {
+    if (!u.embarkedInId) return true;
+    const carrier = state.units.find((t) => t.id === u.embarkedInId);
+    return !carrier || carrier.activity !== 'ready';
+  });
+  const finalPool = notWaitingForTransport.length > 0 ? notWaitingForTransport : pool;
+  const idx = Math.min(finalPool.length - 1, Math.floor(rng() * finalPool.length));
+  return finalPool[idx];
 }
 
 /**
@@ -340,7 +348,9 @@ export function runAiActivation(
   state.targetUnitId = null;
   state.selectedWeaponId = unit.weapons[0]?.id ?? null;
 
-  const enemies = state.units.filter((u) => u.side === 'player' && u.activity !== 'destroyed');
+  const enemies = state.units.filter(
+    (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+  );
 
   // Shaken unit spends activation to rally (Hold)
   if (unit.morale === 'shaken') {
@@ -360,6 +370,24 @@ export function runAiActivation(
       needsManualRoll: false,
       summary: `${unit.name} (Shaken) wykonuje Hold i wraca do stanu Normal.`,
     };
+  }
+
+  // If AI unit is embarked inside a Transport -> disembark within 6" and act normally!
+  if (unit.embarkedInId) {
+    const carrier = state.units.find((t) => t.id === unit.embarkedInId);
+    if (carrier) {
+      disembarkUnitFromTransport(
+        unit,
+        carrier,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        state.units,
+        false,
+      );
+    } else {
+      unit.embarkedInId = null;
+    }
   }
 
   const centroid = getUnitCentroid(unit);

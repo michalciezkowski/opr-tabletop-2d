@@ -102,7 +102,7 @@ function hasAnyBaseOverlap(
   allUnits: TabletopUnit[],
 ): boolean {
   for (const u of allUnits) {
-    if (u.activity === 'destroyed') continue;
+    if (u.activity === 'destroyed' || u.embarkedInId) continue;
     for (const other of u.models) {
       if (!other.alive || other.id === self.id) continue;
       const dist = Math.hypot(pos.x - other.x, pos.y - other.y);
@@ -124,7 +124,7 @@ function pushOutOfOtherModels(
   for (let iter = 0; iter < 5; iter++) {
     let pushed = false;
     for (const u of allUnits) {
-      if (u.activity === 'destroyed') continue;
+      if (u.activity === 'destroyed' || u.embarkedInId) continue;
       for (const other of u.models) {
         if (!other.alive || other.id === self.id) continue;
         const dx = x - other.x;
@@ -342,6 +342,21 @@ export function moveUnitOrModel(
     regroupUnitFormation(unit, terrains, tableW, tableH, maxMoveRadius, 0.35, allUnits);
   }
 
+  // If this unit is a Transport, keep embarked passengers' positions synced with it
+  if (unit.transportCapacity !== null && allUnits.length > 0) {
+    const c = getUnitCentroid(unit);
+    for (const p of allUnits) {
+      if (p.embarkedInId === unit.id && p.activity !== 'destroyed') {
+        for (const pm of p.models) {
+          pm.x = c.x;
+          pm.y = c.y;
+          pm.startX = c.x;
+          pm.startY = c.y;
+        }
+      }
+    }
+  }
+
   unit.hasMoved = true;
   return { enteredDifficult, enteredDangerous, enteredUnstable };
 }
@@ -418,7 +433,7 @@ export function updateObjectiveOwnership(
     let playerNear = false;
     let aiNear = false;
     for (const u of units) {
-      if (u.activity === 'destroyed' || u.morale === 'shaken') continue;
+      if (u.activity === 'destroyed' || u.morale === 'shaken' || u.embarkedInId) continue;
       const inRange = u.models.some(
         (m) => m.alive && distBaseToBase(m, { x: obj.x, y: obj.y, radius: 0.5 }) <= 3.05,
       );
@@ -446,6 +461,9 @@ export function getEffectiveMaxMove(
   action: 'advance' | 'rush' | 'charge',
   terrains: TerrainPiece[],
 ): number {
+  if (unit.disembarkLimit !== undefined) {
+    return unit.disembarkLimit;
+  }
   const base = getUnitMaxMove(unit, action);
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
@@ -512,6 +530,7 @@ export function advanceToNextRound(state: TabletopState): string {
     u.attackKindUsed = null;
     u.dangerousTestedThisActivation = false;
     u.pendingMelee = undefined;
+    u.disembarkLimit = undefined;
     snapshotUnitStartPositions(u);
   }
 
@@ -581,4 +600,176 @@ export function pullBackAfterMelee(
     allUnits,
   );
   evictUnitFromBlocking(charger, terrains, tableW, tableH, undefined, allUnits);
+}
+
+/**
+ * OPR v3.6 Transport(X) slot calculation (p. 15):
+ * - Regular model (Tough < 3) = 1 space
+ * - Hero up to Tough(6) = 1 space
+ * - Non-Hero Tough(3) = 3 spaces
+ * - Non-Hero Tough(6)+ or another Transport = cannot embark (Infinity)
+ */
+export function getUnitTransportSlots(unit: TabletopUnit): number {
+  if (unit.transportCapacity !== null) return Infinity;
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return Infinity;
+  const isHeroUnit = unitHasRule(unit, /\bHero\b/i);
+  let slots = 0;
+  for (const m of alive) {
+    const isHeroModel = m.label === 'H' || (alive.length === 1 && isHeroUnit);
+    if (isHeroModel) {
+      if (m.maxWounds > 6) return Infinity;
+      slots += 1;
+    } else if (m.maxWounds >= 6) {
+      return Infinity;
+    } else if (m.maxWounds >= 3) {
+      slots += 3;
+    } else {
+      slots += 1;
+    }
+  }
+  return slots;
+}
+
+export function getTransportUsedSlots(transport: TabletopUnit, allUnits: TabletopUnit[]): number {
+  return allUnits
+    .filter((u) => u.embarkedInId === transport.id && u.activity !== 'destroyed')
+    .reduce((sum, u) => sum + getUnitTransportSlots(u), 0);
+}
+
+export function canUnitEmbarkIn(
+  passenger: TabletopUnit,
+  transport: TabletopUnit,
+  allUnits: TabletopUnit[],
+  requireContact = false,
+): boolean {
+  if (
+    passenger.id === transport.id ||
+    passenger.side !== transport.side ||
+    passenger.activity === 'destroyed' ||
+    transport.activity === 'destroyed' ||
+    passenger.embarkedInId !== null ||
+    transport.transportCapacity === null ||
+    passenger.disembarkLimit !== undefined
+  ) {
+    return false;
+  }
+  const needed = getUnitTransportSlots(passenger);
+  if (!Number.isFinite(needed)) return false;
+  const used = getTransportUsedSlots(transport, allUnits);
+  if (used + needed > transport.transportCapacity) return false;
+
+  if (requireContact) {
+    const pAlive = passenger.models.filter((m) => m.alive);
+    const tAlive = transport.models.filter((m) => m.alive);
+    let minD = Infinity;
+    for (const pm of pAlive) {
+      for (const tm of tAlive) {
+        const d = distBaseToBase(pm, tm);
+        if (d < minD) minD = d;
+      }
+    }
+    if (minD > 2.2) return false;
+  }
+  return true;
+}
+
+export function embarkUnitInTransport(
+  passenger: TabletopUnit,
+  transport: TabletopUnit,
+): void {
+  passenger.embarkedInId = transport.id;
+  const c = getUnitCentroid(transport);
+  for (const m of passenger.models) {
+    m.x = c.x;
+    m.y = c.y;
+    m.startX = c.x;
+    m.startY = c.y;
+  }
+}
+
+/**
+ * Disembarks a unit from a Transport into a clear spot within 6" of the Transport.
+ * Sets disembarkLimit = 6 so the player can immediately drag the unit anywhere within 6".
+ */
+export function disembarkUnitFromTransport(
+  passenger: TabletopUnit,
+  transport: TabletopUnit,
+  terrains: TerrainPiece[],
+  tableW: number,
+  tableH: number,
+  allUnits: TabletopUnit[],
+  isEmergency = false,
+): void {
+  const tCenter = getUnitCentroid(transport);
+  const tRadius = transport.models.find((m) => m.alive)?.radius ?? transport.models[0]?.radius ?? 1.2;
+  const alive = passenger.models.filter((m) => m.alive);
+  if (alive.length === 0) {
+    passenger.embarkedInId = null;
+    return;
+  }
+
+  // Pick a clear disembark direction (toward enemy half by default, falling back around 360 deg)
+  const preferredAngle = passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+  const pRadius = alive[0].radius;
+  const dropDist = Math.min(5.2, tRadius + Math.max(1.5, Math.sqrt(alive.length) * pRadius));
+  let bestSpot: Vec2 = {
+    x: tCenter.x + Math.cos(preferredAngle) * dropDist,
+    y: tCenter.y + Math.sin(preferredAngle) * dropDist,
+  };
+
+  for (let i = 0; i < 12; i++) {
+    const ang = preferredAngle + (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6);
+    const cand = {
+      x: Math.max(pRadius + 0.5, Math.min(tableW - pRadius - 0.5, tCenter.x + Math.cos(ang) * dropDist)),
+      y: Math.max(pRadius + 0.5, Math.min(tableH - pRadius - 0.5, tCenter.y + Math.sin(ang) * dropDist)),
+    };
+    const resolved = resolveBlockingCollision(cand, pRadius, terrains, tableW, tableH, false);
+    if (Math.hypot(resolved.x - cand.x, resolved.y - cand.y) < 0.15) {
+      bestSpot = cand;
+      break;
+    }
+  }
+
+  const offsets = computeFormationOffsets(alive.length, pRadius);
+  for (let i = 0; i < alive.length; i++) {
+    const m = alive[i];
+    const desired = { x: bestSpot.x + offsets[i].x, y: bestSpot.y + offsets[i].y };
+    const safe = resolveBlockingCollision(desired, m.radius, terrains, tableW, tableH, false);
+    m.x = safe.x;
+    m.y = safe.y;
+    // Anchor startX/startY at Transport center so 6" disembark range is measured from Transport!
+    m.startX = tCenter.x;
+    m.startY = tCenter.y;
+  }
+
+  passenger.embarkedInId = null;
+  if (!isEmergency) {
+    passenger.disembarkLimit = 6;
+    passenger.hasMoved = true;
+  }
+  regroupUnitFormation(passenger, terrains, tableW, tableH, 6, 1.0, allUnits);
+}
+
+/**
+ * Automatically loads fitting AI infantry/melee units into AI Transports during Deployment.
+ */
+export function autoLoadAiTransports(units: TabletopUnit[]): void {
+  const aiTransports = units.filter(
+    (u) => u.side === 'ai' && u.transportCapacity !== null && u.activity !== 'destroyed',
+  );
+  for (const transport of aiTransports) {
+    const candidates = units
+      .filter((u) => canUnitEmbarkIn(u, transport, units, false))
+      .sort((a, b) => {
+        const rangeA = Math.max(0, ...a.weapons.map((w) => w.range));
+        const rangeB = Math.max(0, ...b.weapons.map((w) => w.range));
+        return rangeA - rangeB; // prefer melee / short-range infantry inside Transport
+      });
+    for (const c of candidates) {
+      if (canUnitEmbarkIn(c, transport, units, false)) {
+        embarkUnitInTransport(c, transport);
+      }
+    }
+  }
 }

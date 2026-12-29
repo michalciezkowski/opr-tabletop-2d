@@ -111,6 +111,9 @@ export interface TabletopUnit {
   quality: number; // e.g. 4 means 4+
   defense: number; // e.g. 4 means 4+
   tough: number; // wounds per model (1 default)
+  transportCapacity: number | null;
+  embarkedInId: string | null;
+  disembarkLimit?: number;
   points: number;
   rules: string[];
   rawRules: string;

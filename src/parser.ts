@@ -111,6 +111,14 @@ function extractToughValue(rules: string[]): number {
   return maxTough;
 }
 
+function extractTransportCapacity(rules: string[]): number | null {
+  for (const r of rules) {
+    const m = r.match(/Transport\((\d+)\)/i);
+    if (m) return parseInt(m[1], 10);
+  }
+  return null;
+}
+
 function inferBaseRadius(tough: number, modelCount: number): number {
   if (tough >= 12) return 1.4; // ~70mm vehicle / monster
   if (tough >= 6) return 1.05; // ~50-60mm walker / heavy
@@ -323,6 +331,8 @@ export function parseRosterToUnits(
       quality: entry.quality,
       defense: entry.defense,
       tough: unitTough,
+      transportCapacity: extractTransportCapacity(cleanedRules),
+      embarkedInId: null,
       points: entry.points + (hero ? hero.points : 0),
       rules: cleanedRules,
       rawRules: cleanedRules.join(', '),

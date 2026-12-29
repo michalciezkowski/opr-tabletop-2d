@@ -23,9 +23,14 @@ import {
 } from './combat.ts';
 import {
   advanceToNextRound,
+  autoLoadAiTransports,
   canEndRound,
+  canUnitEmbarkIn,
+  disembarkUnitFromTransport,
+  embarkUnitInTransport,
   evictUnitFromBlocking,
   getEffectiveMaxMove,
+  getTransportUsedSlots,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
   pullBackAfterMelee,
@@ -178,6 +183,34 @@ function addLog(side: 'player' | 'ai' | 'system', summary: string, details?: str
   if (state.log.length > 60) state.log.pop();
 }
 
+function evacuateDestroyedTransports(): void {
+  const destroyedTransports = state.units.filter(
+    (u) => u.transportCapacity !== null && u.activity === 'destroyed',
+  );
+  for (const transport of destroyedTransports) {
+    const passengers = state.units.filter(
+      (u) => u.embarkedInId === transport.id && u.activity !== 'destroyed',
+    );
+    for (const p of passengers) {
+      disembarkUnitFromTransport(
+        p,
+        transport,
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+        state.units,
+        true,
+      );
+      p.morale = 'shaken';
+      const dRes = resolveDangerousTerrainTest(p, `Ewakuacja z wraku ${transport.name}`);
+      addLog(
+        p.side,
+        `💥 ${transport.name} zniszczony! ${p.name} ewakuuje się w 6" i staje się SHAKEN.${dRes ? ` ${dRes.summary}` : ''}`,
+      );
+    }
+  }
+}
+
 function buildUnitsFromRosters(): void {
   const detected =
     detectScaleFromRoster(state.playerRosterRaw) ?? detectScaleFromRoster(state.aiRosterRaw);
@@ -214,6 +247,7 @@ function buildUnitsFromRosters(): void {
     state.tableWidth,
     state.tableHeight,
   );
+  autoLoadAiTransports(state.units);
   state.round = 1;
   state.turnSide = 'player';
   state.firstFinishedSide = null;
@@ -395,6 +429,50 @@ function renderDeploySidebar(): string {
     .filter((u) => u.side === 'player' && unitHasRule(u, /\b(Scout|Ambush|Infiltrate|Vanguard)\b/i))
     .map((u) => u.name);
 
+  const playerTransports = state.units.filter(
+    (u) => u.side === 'player' && u.transportCapacity !== null && u.activity !== 'destroyed',
+  );
+  const transportDeployHtml =
+    playerTransports.length > 0
+      ? `
+      <div class="card">
+        <h3>🚐 Załadunek Transportów (przed Rundą 1)</h3>
+        ${playerTransports
+          .map((tr) => {
+            const used = getTransportUsedSlots(tr, state.units);
+            const embarked = state.units.filter((u) => u.embarkedInId === tr.id);
+            const eligible = state.units.filter((u) => canUnitEmbarkIn(u, tr, state.units, false));
+            return `
+              <div style="margin-bottom:8px;">
+                <div class="small"><strong>${escapeHtml(tr.name)}</strong> (${used}/${tr.transportCapacity} miejsc)</div>
+                ${
+                  embarked.length > 0
+                    ? `<div class="row" style="margin-top:4px;">${embarked
+                        .map(
+                          (p) =>
+                            `<button class="btn btn-sm" data-action="deploy-disembark" data-unit-id="${escapeHtml(p.id)}">🚪 Wyładuj: ${escapeHtml(p.name)}</button>`,
+                        )
+                        .join('')}</div>`
+                    : ''
+                }
+                ${
+                  eligible.length > 0
+                    ? `<div class="row" style="margin-top:4px;">${eligible
+                        .map(
+                          (p) =>
+                            `<button class="btn btn-sm btn-primary" data-action="deploy-embark" data-unit-id="${escapeHtml(p.id)}" data-transport-id="${escapeHtml(tr.id)}">🚐 Załaduj: ${escapeHtml(p.name)}</button>`,
+                        )
+                        .join('')}</div>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+      : '';
+
   return `
     <div class="card" style="border-color:var(--accent);">
       <h2>🎯 Faza Rozstawienia (przed Rundą 1)</h2>
@@ -419,6 +497,8 @@ function renderDeploySidebar(): string {
         ⚔️ Losuj 1. gracza i Start Rundy 1
       </button>
     </div>
+
+    ${transportDeployHtml}
 
     <div class="card">
       <div class="row-between">
@@ -486,15 +566,26 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
   const playerLockedByAiTurn = unit.side === 'player' && isPlayerTurnLocked();
 
+  const isEmbarked = Boolean(unit.embarkedInId);
+  const carrierUnit = isEmbarked
+    ? state.units.find((t) => t.id === unit.embarkedInId) ?? null
+    : null;
+  const nearbyTransports =
+    !isEmbarked && !isActivated && !playerLockedByAiTurn && !unit.hasAttacked
+      ? state.units.filter((t) => canUnitEmbarkIn(unit, t, state.units, true))
+      : [];
+
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
     : playerLockedByAiTurn
       ? `<div class="small" style="color:#fca5a5;margin-top:6px;">🔴 <strong>Teraz tura AI</strong> — kliknij <strong>🤖 Wykonaj Ruch AI</strong>, zanim aktywujesz kolejną swoją jednostkę.</div>`
-      : isShaken
-        ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
-        : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+      : isEmbarked
+        ? `<div class="small" style="color:#93c5fd;margin-top:6px;">🚐 Jednostka znajduje się wewnątrz <strong>${escapeHtml(carrierUnit?.name ?? 'Transportu')}</strong> (nie może strzelać ze środka). Kliknij <strong>🚪 Wysiądź (6")</strong>, aby rozstawić ją w promieniu 6" i działać w tej aktywacji.</div>`
+        : isShaken
+          ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
+          : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
-  if (target && selectedWeapon && !isActivated && !isShaken && !playerLockedByAiTurn) {
+  if (target && selectedWeapon && !isActivated && !isShaken && !playerLockedByAiTurn && !isEmbarked) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains, state.units);
     const los = evaluateUnitLOS(
@@ -625,7 +716,18 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
         <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
         ${
-          alive > 1 && !isActivated && !unit.hasAttacked
+          isEmbarked && !isActivated && !playerLockedByAiTurn && unit.side === 'player'
+            ? `<button class="btn btn-sm btn-primary" data-action="play-disembark" data-unit-id="${escapeHtml(unit.id)}">🚪 Wysiądź (6")</button>`
+            : ''
+        }
+        ${nearbyTransports
+          .map(
+            (tr) =>
+              `<button class="btn btn-sm btn-primary" data-action="play-embark" data-unit-id="${escapeHtml(unit.id)}" data-transport-id="${escapeHtml(tr.id)}">🚐 Wsiądź do ${escapeHtml(tr.name)}</button>`,
+          )
+          .join('')}
+        ${
+          alive > 1 && !isActivated && !unit.hasAttacked && !isEmbarked
             ? `<button class="btn btn-sm" data-action="regroup-unit" data-unit-id="${escapeHtml(unit.id)}" title="Zbierz rozbite modele z powrotem w zwartą formację">🧲 Sklej oddział</button>`
             : ''
         }
@@ -685,11 +787,20 @@ function renderPlaySidebar(): string {
         const alive = u.models.filter((m) => m.alive).length;
         const damaged = u.models.find((m) => m.alive && m.wounds > 0);
         const canTarget =
-          Boolean(selected) && selected!.side !== u.side && u.activity !== 'destroyed';
+          Boolean(selected) &&
+          selected!.side !== u.side &&
+          u.activity !== 'destroyed' &&
+          !u.embarkedInId;
+        const trNote =
+          u.transportCapacity !== null
+            ? ` 🚐${getTransportUsedSlots(u, state.units)}/${u.transportCapacity}`
+            : u.embarkedInId
+              ? ` 🚐w: ${state.units.find((t) => t.id === u.embarkedInId)?.name ?? 'Transport'}`
+              : '';
         const statText =
-          u.models.length === 1 && u.models[0].maxWounds > 1
+          (u.models.length === 1 && u.models[0].maxWounds > 1
             ? `HP ${Math.max(0, u.models[0].maxWounds - u.models[0].wounds)}/${u.models[0].maxWounds}`
-            : `[${alive}/${u.models.length}]${damaged ? ` (-${damaged.wounds} HP)` : ''}`;
+            : `[${alive}/${u.models.length}]${damaged ? ` (-${damaged.wounds} HP)` : ''}`) + trNote;
         const statColor = damaged ? 'style="color:#fca5a5;font-weight:700;"' : 'class="muted"';
         const cls = [
           'unit-list-item',
@@ -876,7 +987,7 @@ function getCanvasPoint(canvas: HTMLCanvasElement, e: MouseEvent): { sx: number;
 function hitTestModel(world: Vec2): { unit: TabletopUnit; modelId: string } | null {
   for (let i = state.units.length - 1; i >= 0; i--) {
     const unit = state.units[i];
-    if (unit.activity === 'destroyed') continue;
+    if (unit.activity === 'destroyed' || unit.embarkedInId) continue;
     for (const m of unit.models) {
       if (!m.alive) continue;
       if (distPoints(world, m) <= Math.max(m.radius, 0.75)) {
@@ -1263,6 +1374,7 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'reroll-deploy': {
       pushUndo();
+      for (const u of state.units) u.embarkedInId = null;
       deployUnitsInZones(
         state.units,
         state.deploymentLayout ?? 'top_bottom',
@@ -1270,6 +1382,55 @@ function handleAction(action: string, el: HTMLElement): void {
         state.tableWidth,
         state.tableHeight,
       );
+      autoLoadAiTransports(state.units);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'deploy-embark': {
+      const p = state.units.find((u) => u.id === el.dataset.unitId);
+      const tr = state.units.find((u) => u.id === el.dataset.transportId);
+      if (!p || !tr || !canUnitEmbarkIn(p, tr, state.units, false)) return;
+      pushUndo();
+      embarkUnitInTransport(p, tr);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'deploy-disembark': {
+      const p = state.units.find((u) => u.id === el.dataset.unitId);
+      const tr = p?.embarkedInId ? state.units.find((u) => u.id === p.embarkedInId) : null;
+      if (!p || !tr) return;
+      pushUndo();
+      disembarkUnitFromTransport(p, tr, state.terrains, state.tableWidth, state.tableHeight, state.units, true);
+      p.disembarkLimit = undefined;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'play-disembark': {
+      const p = state.units.find((u) => u.id === el.dataset.unitId);
+      const tr = p?.embarkedInId ? state.units.find((u) => u.id === p.embarkedInId) : null;
+      if (!p || !tr || p.activity === 'activated' || (p.side === 'player' && isPlayerTurnLocked())) return;
+      pushUndo();
+      p.activity = 'active';
+      disembarkUnitFromTransport(p, tr, state.terrains, state.tableWidth, state.tableHeight, state.units, false);
+      addLog(p.side, `🚪 ${p.name} wysiada z ${tr.name} (zasięg 6") — możesz teraz ustawić pozycję i zaatakować.`);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'play-embark': {
+      const p = state.units.find((u) => u.id === el.dataset.unitId);
+      const tr = state.units.find((u) => u.id === el.dataset.transportId);
+      if (!p || !tr || !canUnitEmbarkIn(p, tr, state.units, true)) return;
+      if (p.side === 'player' && isPlayerTurnLocked()) return;
+      pushUndo();
+      embarkUnitInTransport(p, tr);
+      p.activity = 'activated';
+      if (p.side === 'player') state.turnSide = 'ai';
+      recordFirstFinishedSide(state);
+      addLog(p.side, `🚐 ${p.name} wsiada do ${tr.name} i kończy aktywację.`);
       saveState();
       renderApp();
       return;
@@ -1481,6 +1642,7 @@ function handleAction(action: string, el: HTMLElement): void {
         u.side,
         `Korekta ręczna: ${u.name} otrzymuje +1 ranę${modelsKilled > 0 ? ' (model zdjęty)' : ''}.`,
       );
+      evacuateDestroyedTransports();
       saveState();
       renderApp();
       return;
@@ -1668,6 +1830,7 @@ function handleAction(action: string, el: HTMLElement): void {
         const mRes = resolveMoraleTest(target, 'shooting');
         addLog(target.side, mRes.summary);
       }
+      evacuateDestroyedTransports();
       saveState();
       renderApp();
       return;
@@ -1791,6 +1954,7 @@ function handleAction(action: string, el: HTMLElement): void {
           recordFirstFinishedSide(state);
         }
       }
+      evacuateDestroyedTransports();
       saveState();
       renderApp();
       return;

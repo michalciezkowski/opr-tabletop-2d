@@ -13,7 +13,13 @@ import {
   resolveMoraleTest,
 } from '../src/combat.ts';
 import {
+  autoLoadAiTransports,
+  canUnitEmbarkIn,
+  disembarkUnitFromTransport,
+  embarkUnitInTransport,
   evictUnitFromBlocking,
+  getTransportUsedSlots,
+  getUnitTransportSlots,
   moveUnitOrModel,
   pullBackAfterMelee,
   updateObjectiveOwnership,
@@ -690,5 +696,53 @@ describe('combat engine & AI', () => {
     assert.equal(farPlan.extraHitOnSix, false, 'Ferocious nie powinno zadzialac przeciw dalszemu celowi');
     const ferRes = resolveAutoAttack(closePlan, closeEnemy, () => 0.99); // rolls two 6s -> 2 + 2 = 4 hits!
     assert.equal(ferRes.hits, 4);
+  });
+
+  it('Transport(X) OPR v3.6: pojemnosc (Tough 3 = 3 miejsca, Hero = 1), wsiadanie, synchronizacja ruchu, wysiadanie w 6" i auto-zaladunek AI', () => {
+    const roster = `++ Sisters [GF 500pts] ++
+APC [1] Q4+ D2+ | 180pts | Fast, Tough(6), Transport(11)
+Storm Rifle (24", A3)
+
+Canoness [1] Q4+ D4+ | 75pts | Hero, Tough(3)
+Energy Sword (A3)
+| Joined to:
+Warrior Sisters [10] Q4+ D4+ | 240pts | Devout
+10x Battle Rifle (24", A1)
+
+Elites [3] Q3+ D3+ | 150pts | Tough(3)
+3x Sword (A2)`;
+
+    const units = parseRosterToUnits(roster, 'ai', 'full', 72, 48);
+    const apc = units[0];
+    const joinedSquad = units[1]; // 10 regular + 1 Hero Tough(3) = 11 slots!
+    const elites = units[2]; // 3 non-Hero Tough(3) = 9 slots!
+
+    assert.equal(apc.transportCapacity, 11);
+    assert.equal(getUnitTransportSlots(joinedSquad), 11);
+    assert.equal(getUnitTransportSlots(elites), 9);
+
+    assert.equal(canUnitEmbarkIn(joinedSquad, apc, units, false), true);
+    embarkUnitInTransport(joinedSquad, apc);
+    assert.equal(getTransportUsedSlots(apc, units), 11);
+    assert.equal(canUnitEmbarkIn(elites, apc, units, false), false, 'Brak wolnych miejsc w APC');
+
+    // Moving APC syncs embarked passengers
+    apc.models[0].x = 20;
+    apc.models[0].y = 10;
+    moveUnitOrModel(apc, null, 0, 8, [], 72, 48, 16, units);
+    assert.ok(Math.abs(joinedSquad.models[0].y - 18) < 0.2);
+
+    // Disembark sets disembarkLimit = 6 and places squad within 6" of APC
+    disembarkUnitFromTransport(joinedSquad, apc, [], 72, 48, units, false);
+    assert.equal(joinedSquad.embarkedInId, null);
+    assert.equal(joinedSquad.disembarkLimit, 6);
+    assert.ok(
+      joinedSquad.models.every((m) => Math.hypot(m.x - apc.models[0].x, m.y - apc.models[0].y) <= 6.5),
+    );
+
+    // Auto-load AI transports works cleanly
+    joinedSquad.disembarkLimit = undefined;
+    autoLoadAiTransports(units);
+    assert.ok(getTransportUsedSlots(apc, units) > 0);
   });
 });
