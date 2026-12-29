@@ -535,8 +535,15 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const target = state.units.find(
     (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
   );
+  const sortedWeapons = [...unit.weapons].sort((a, b) => {
+    if (b.range !== a.range) return b.range - a.range;
+    const totalA = getEffectiveWeaponCount(unit, a) * a.attacks;
+    const totalB = getEffectiveWeaponCount(unit, b) * b.attacks;
+    if (totalB !== totalA) return totalB - totalA;
+    return b.attacks - a.attacks;
+  });
   const selectedWeapon =
-    unit.weapons.find((w) => w.id === state.selectedWeaponId) ?? unit.weapons[0] ?? null;
+    sortedWeapons.find((w) => w.id === state.selectedWeaponId) ?? sortedWeapons[0] ?? null;
 
   const hpBadge =
     unit.models.length === 1 && unit.models[0].maxWounds > 1
@@ -550,7 +557,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
   const isShaken = unit.morale === 'shaken';
 
-  const weaponOptions = unit.weapons
+  const weaponOptions = sortedWeapons
     .map((w) => {
       const usedLimited = (unit.usedLimitedWeaponIds ?? []).includes(w.id);
       const usedTag = usedLimited
@@ -1478,7 +1485,7 @@ function handleAction(action: string, el: HTMLElement): void {
       pushUndo();
       embarkUnitInTransport(p, tr);
       p.activity = 'activated';
-      if (p.side === 'player') state.turnSide = 'ai';
+      state.turnSide = p.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
       addLog(p.side, `🚐 ${p.name} wsiada do ${tr.name} i kończy aktywację.`);
       saveState();
@@ -1763,7 +1770,7 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       u.activity = 'activated';
       u.currentAction = 'hold';
-      if (u.side === 'player') state.turnSide = 'ai';
+      state.turnSide = u.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
       saveState();
@@ -1809,7 +1816,7 @@ function handleAction(action: string, el: HTMLElement): void {
         u.fatigued = true;
       }
       u.activity = 'activated';
-      if (u.side === 'player') state.turnSide = 'ai';
+      state.turnSide = u.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
