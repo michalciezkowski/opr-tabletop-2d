@@ -46,6 +46,12 @@ import {
   evaluateUnitLOS,
   pointInTerrain,
 } from './geometry.ts';
+import {
+  GUIDE_TABS,
+  TOUR_STEPS,
+  renderGuideModalHtml,
+  renderTourOverlayHtml,
+} from './guide.ts';
 import { detectScaleFromRoster, parseRosterToUnits, unitHasRule } from './parser.ts';
 import {
   DEMO_FULL_AI,
@@ -81,6 +87,9 @@ const STORAGE_KEY = 'opr_tabletop_2d_v1';
 
 let state: TabletopState = createInitialState('skirmish');
 let undoStack: string[] = [];
+let guideOpen = false;
+let guideTab = GUIDE_TABS[0].id;
+let tourStep: number | null = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -276,6 +285,7 @@ function renderSetupView(): string {
       <div class="toolbar">
         <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
         <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
+        <button class="btn btn-primary" data-action="open-guide">❓ Jak grać</button>
       </div>
     </header>
     <div class="setup-container">
@@ -856,7 +866,7 @@ function renderPlaySidebar(): string {
           .join('');
 
   return `
-    <div class="card">
+    <div class="card" id="tour-ai-panel">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
         <span class="pill ${isPlayerTurnLocked() ? 'pill-ai' : 'pill-player'}">
@@ -883,20 +893,22 @@ function renderPlaySidebar(): string {
       }
     </div>
 
-    ${
-      selected
-        ? renderSelectedUnitCard(selected)
-        : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
-    }
+    <div id="tour-active-card">
+      ${
+        selected
+          ? renderSelectedUnitCard(selected)
+          : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
+      }
+    </div>
 
-    <div class="card">
+    <div class="card" id="tour-units-panel">
       <h3>🔵 Jednostki Gracza</h3>
       ${renderList('player')}
       <h3 style="margin-top:10px;">🔴 Jednostki AI</h3>
       ${renderList('ai')}
     </div>
 
-    <div class="card">
+    <div class="card" id="tour-log-panel">
       <h3>📜 Dziennik Bitwy</h3>
       <div class="log-list">${logHtml}</div>
     </div>
@@ -914,7 +926,7 @@ function renderTabletopShell(): string {
 
   return `
     <header class="topbar">
-      <div class="brand">
+      <div class="brand" id="tour-scoreboard">
         <h1>⚔️ OPR Tabletop 2D</h1>
         <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
         <span class="pill pill-player" title="Kontrolowane znaczniki (oraz suma VP z zakończonych rund)">🔵 ${playerObj}/${totalObj} (${pVp} VP)</span>
@@ -944,6 +956,7 @@ function renderTabletopShell(): string {
         <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
           ${isTerrain ? '⚔️ Gra' : '🗺️ Teren'}
         </button>
+        <button class="btn btn-sm" data-action="open-guide">❓ Jak grać</button>
         <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
       </div>
     </header>
@@ -2008,13 +2021,124 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
+    case 'noop': {
+      return;
+    }
+    case 'open-guide': {
+      tourStep = null;
+      guideOpen = true;
+      renderApp();
+      return;
+    }
+    case 'close-guide': {
+      guideOpen = false;
+      renderApp();
+      return;
+    }
+    case 'set-guide-tab': {
+      const tabId = el.dataset.tabId;
+      if (tabId) guideTab = tabId;
+      renderApp();
+      return;
+    }
+    case 'start-tour': {
+      guideOpen = false;
+      if (state.phase === 'setup' || state.units.length === 0) {
+        if (!state.playerRosterRaw.trim()) state.playerRosterRaw = DEMO_SKIRMISH_PLAYER;
+        if (!state.aiRosterRaw.trim()) state.aiRosterRaw = DEMO_SKIRMISH_AI;
+        buildBattleFromRosters();
+        state.phase = 'play';
+        state.turnSide = 'player';
+        state.round = 1;
+        saveState();
+      } else if (state.phase === 'terrain') {
+        state.phase = 'play';
+      }
+      tourStep = 0;
+      renderApp();
+      return;
+    }
+    case 'tour-next': {
+      if (tourStep !== null) {
+        tourStep = tourStep + 1 < TOUR_STEPS.length ? tourStep + 1 : null;
+      }
+      renderApp();
+      return;
+    }
+    case 'tour-prev': {
+      if (tourStep !== null && tourStep > 0) {
+        tourStep -= 1;
+      }
+      renderApp();
+      return;
+    }
+    case 'tour-close': {
+      tourStep = null;
+      renderApp();
+      return;
+    }
+  }
+}
+
+function positionTourOverlay(): void {
+  if (tourStep === null) return;
+  const step = TOUR_STEPS[tourStep];
+  if (!step) return;
+  const spot = document.getElementById('tour-spotlight');
+  const card = document.getElementById('tour-card');
+  if (!spot || !card) return;
+
+  const target =
+    (document.querySelector(step.selector) as HTMLElement | null) ??
+    (step.fallbackSelector ? (document.querySelector(step.fallbackSelector) as HTMLElement | null) : null);
+
+  if (target) {
+    target.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+    const r = target.getBoundingClientRect();
+    const pad = 6;
+    const left = Math.max(4, r.left - pad);
+    const top = Math.max(4, r.top - pad);
+    const width = Math.min(window.innerWidth - left - 4, r.width + pad * 2);
+    const height = Math.min(window.innerHeight - top - 4, r.height + pad * 2);
+    spot.style.left = `${left}px`;
+    spot.style.top = `${top}px`;
+    spot.style.width = `${width}px`;
+    spot.style.height = `${height}px`;
+
+    const cardW = Math.min(370, window.innerWidth - 24);
+    const cardH = card.offsetHeight || 170;
+    let cx = r.left - cardW - 18;
+    let cy = Math.max(12, Math.min(window.innerHeight - cardH - 12, r.top));
+    if (cx < 12) {
+      cx = r.right + 18;
+    }
+    if (cx + cardW > window.innerWidth - 12) {
+      cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
+      cy = r.bottom + 14;
+      if (cy + cardH > window.innerHeight - 12) {
+        cy = Math.max(12, r.top - cardH - 14);
+      }
+    }
+    card.style.left = `${cx}px`;
+    card.style.top = `${cy}px`;
+  } else {
+    spot.style.left = '50%';
+    spot.style.top = '50%';
+    spot.style.width = '0px';
+    spot.style.height = '0px';
+    card.style.left = '50%';
+    card.style.top = '50%';
+    card.style.transform = 'translate(-50%, -50%)';
   }
 }
 
 function renderApp(): void {
   const root = document.getElementById('app');
   if (!root) return;
-  root.innerHTML = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+  const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+  const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
+  const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
+  root.innerHTML = baseHtml + guideHtml + tourHtml;
 
   const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;
   if (weaponSelect) {
@@ -2032,7 +2156,10 @@ function renderApp(): void {
     }
   } else {
     attachCanvasEvents();
-    requestAnimationFrame(() => redrawCanvas());
+    requestAnimationFrame(() => {
+      redrawCanvas();
+      positionTourOverlay();
+    });
   }
 }
 
@@ -2052,8 +2179,17 @@ function bootstrap(): void {
     if (action) handleAction(action, target);
   });
 
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && (guideOpen || tourStep !== null)) {
+      guideOpen = false;
+      tourStep = null;
+      renderApp();
+    }
+  });
+
   window.addEventListener('resize', () => {
     if (state.phase !== 'setup') redrawCanvas();
+    if (tourStep !== null) positionTourOverlay();
   });
 
   renderApp();

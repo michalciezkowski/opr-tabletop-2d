@@ -4767,6 +4767,219 @@ function renderSetupPreviewCanvas(
   }
 }
 
+// === src/guide.ts ===
+const GUIDE_TABS             = [
+  {
+    id: 'controls',
+    label: '🎮 Sterowanie i skróty',
+    html: `
+      <div class="guide-section">
+        <h4>Ruch oddziałów i kamera</h4>
+        <ul>
+          <li><strong>LPM (przeciągnij model):</strong> przesuwa <strong>cały oddział</strong> z automatycznym klejeniem formacji i omijaniem budynków.</li>
+          <li><strong>Shift + LPM</strong> (lub tryb <em>👤 Pojedynczy model</em>): przesuwa <strong>1 podstawkę</strong> — zachowaj kohezję <code>1"</code> między sąsiednimi modelami.</li>
+          <li><strong>Kółko myszy:</strong> przybliżenie / oddalenie stołu.</li>
+          <li><strong>PPM lub środkowy przycisk myszy:</strong> przesuwanie widoku kamery (pan).</li>
+          <li><strong>Klik na jednostkę na liście po prawej:</strong> natychmiast centruje kamerę na oddziale i pokazuje jego statystyki (również jednostek AI).</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>Narzędzia pomocnicze</h4>
+        <ul>
+          <li><strong>📏 Miarka &amp; LOS:</strong> kliknij i przeciągnij na mapie, żeby sprawdzić dokładną odległość w calach oraz status linii wzroku (<code>CLEAR</code> / <code>COVER</code> / <code>BLOCKED</code>).</li>
+          <li><strong>⭕ Zasięgi:</strong> pokazuje okręgi ruchu <code>Advance</code>, <code>Rush/Charge</code> oraz zasięg wybranej broni.</li>
+          <li><strong>↩️ Cofnij:</strong> cofa ostatni ruch, atak lub aktywację AI (historia do 25 kroków).</li>
+          <li><strong>Zapis gry:</strong> stan bitwy zapisuje się automatycznie w przeglądarce po każdej akcji.</li>
+        </ul>
+      </div>
+    `,
+  },
+  {
+    id: 'rules',
+    label: '⚔️ Tura i zasady OPR v3.6',
+    html: `
+      <div class="guide-section">
+        <h4>1. Rozstawienie i Inicjatywa</h4>
+        <ul>
+          <li>Przed Rundą 1 przestawiasz oddziały w swojej strefie rozstawienia (jednostki ze <code>Scout</code>/<code>Vanguard</code> mogą wyjść <code>+9"</code> dalej, a <code>Ambush</code>/<code>Infiltrate</code> w dowolnym miejscu).</li>
+          <li>Kliknij <strong>🎲 Rzut o inicjatywę</strong> — losuje pierwszego gracza w Rundzie 1. W Rundach 2–4 zaczyna strona, która pierwsza skończyła aktywacje w poprzedniej rundzie.</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>2. Naprzemienne aktywacje i akcje</h4>
+        <ul>
+          <li>Gracz i AI aktywują jednostki <strong>na zmianę</strong> po jednej, dopóki wszyscy nie wykonają ruchu.</li>
+          <li><strong>Hold (0") / Advance (6" lub 8" Fast):</strong> ruch + możliwość strzelania ze wszystkich broni dystansowych.</li>
+          <li><strong>Rush (12" / 16"):</strong> szybki bieg — <strong>bez strzelania</strong> (chyba że broń ma <code>Assault</code> w zwarciu).</li>
+          <li><strong>Charge (12" / 16"):</strong> wejście w kontakt <code>≤ 3"</code> i atak bronią do walki wręcz (oraz opcjonalnie bronią <code>Assault</code>).</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>3. Walka wręcz, Morale i Zwycięstwo</h4>
+        <ul>
+          <li>Po zakończeniu aktywacji w szarży obrońca wykonuje <strong>Kontratak</strong>, przegrany rzuca <strong>Test Morale</strong>, atakujący odsuwa się o <code>1"</code>, a obie strony dostają <strong>Fatigued</strong> (kolejne ciosy wręcz do końca rundy tylko na <code>6+</code>).</li>
+          <li><strong>Shaken:</strong> oblany test morale — w następnej aktywacji jednostka może tylko <em>Odpocząć i zdjąć Shaken</em>. W walce wręcz przy <code>≤ 50%</code> stanu oblany test to <strong>Routed</strong> (ucieczka ze stołu).</li>
+          <li><strong>Znaczniki (4 rundy):</strong> na koniec rundy oddział w promieniu <code>3"</code> (bez wrogów w <code>3"</code>) przejmuje znacznik. Wygrywa strona z większą liczbą znaczników / VP.</li>
+        </ul>
+      </div>
+    `,
+  },
+  {
+    id: 'terrain',
+    label: '🧱 Tereny, LOS i Cover',
+    html: `
+      <div class="guide-section">
+        <h4>Klasy terenów OPR v3.6</h4>
+        <ul>
+          <li>🧱 <strong>Sight Blocking + Impassable</strong> (budynki, mury, skały): blokują linię wzroku i ruch (<code>Flying</code> może przelatywać nad nimi, ale nie kończyć ruchu w środku).</li>
+          <li>🛡️ <strong>Cover</strong> (ruiny, barykady, lasy): daje <code>+1</code> do Obrony przeciw ostrzałowi.</li>
+          <li>🪖 <strong>Okopy (Cover w środku):</strong> dają <code>+1</code> Obrony <em>tylko</em> modelom stojącym wewnątrz okopu (nie chronią modeli stojących za okopem).</li>
+          <li>🌫️ <strong>Dense + Difficult</strong> (gęsty las / dżungla): ogranicza ruch do maks. <code>6"</code>, pozwala strzelać <em>do środka</em> i <em>ze środka</em> (z Cover), ale blokuje strzały <em>na wylot</em>.</li>
+          <li>☢️ <strong>Dangerous / 🏚️ Unstable:</strong> wejście w teren (lub ruch <code>&gt; 6"</code> w Unstable) automatycznie uruchamia test — po 1 kości na każdą pozostałą ranę, każda <code>1</code> to rana.</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>Jak działa LOS i częściowa zasłona</h4>
+        <ul>
+          <li><strong>Pojedynczy model:</strong> jeśli strzelec widzi mniej niż <code>50%</code> podstawki celu zza rogu ściany — cel otrzymuje <strong>Cover (+1 Def)</strong>.</li>
+          <li><strong>Oddział wielomodelowy:</strong> jeśli większość (<code>&gt; 50%</code>) żywych modeli celu stoi w terenie Cover albo jest zasłonięta za ścianą — cały oddział otrzymuje <strong>Cover (+1 Def)</strong>.</li>
+          <li><strong>Blast(X)</strong> i <strong>Ignores Cover</strong> ignorują bonus z osłony.</li>
+        </ul>
+      </div>
+    `,
+  },
+  {
+    id: 'transport',
+    label: '🚌 Transport, AI i kości',
+    html: `
+      <div class="guide-section">
+        <h4>Transport(X)</h4>
+        <ul>
+          <li>Pojazd z <code>Transport(X)</code> mieści modele: zwykły model = <code>1</code> miejsce, model z <code>Tough(X)</code> = <code>X</code> miejsc, ale <strong>Hero</strong> zawsze zajmuje <code>1</code> miejsce.</li>
+          <li>W fazie <strong>Rozstawienia</strong> możesz załadować piechotę przed Rundą 1. Podczas bitwy jednostka w promieniu <code>3"</code> może wsiąść, a pasażerowie mogą wysiąść w promieniu <code>6"</code> od pojazdu.</li>
+          <li>Zniszczony transport automatycznie ewakuuje pasażerów w <code>6"</code> z testem Dangerous i statusem <code>Shaken</code>.</li>
+        </ul>
+      </div>
+      <div class="guide-section">
+        <h4>AI i tryby rzutów kośćmi</h4>
+        <ul>
+          <li><strong>🤖 Taktyka AI:</strong> oddziały AI rozdzielają się na wolne znaczniki (z priorytetem swojej strefy), podchodzą (<code>Advance</code>), by zmaksymalizować zasięg krótszych broni, oraz szarżują (w tym z bronią <code>Assault</code>), gdy walka wręcz zadaje więcej obrażeń.</li>
+          <li><strong>🎲 Rzuty: Auto</strong> — aplikacja sama rzuca D6, liczy AP, Cover, Regen, <code>Devout</code>/<code>Ferocious</code>, <code>Piercing Charge</code>, <code>Limited</code> i zapisuje wyniki w Dzienniku.</li>
+          <li><strong>✋ Ręczne kości</strong> — aplikacja wylicza wszystkie modyfikatory (ile kości, na ile trafienie/obrona), a Ty rzucasz prawdziwymi kostkami przy stole i wpisujesz wynik.</li>
+        </ul>
+      </div>
+    `,
+  },
+];
+
+const TOUR_STEPS             = [
+  {
+    id: 'canvas',
+    title: '1/5 • Stół 2D i ruch oddziałów',
+    body: 'Przeciągnij dowolny model lewym przyciskiem, aby przesunąć cały oddział (modele kleją się do formacji i omijają przeszkody). Przytrzymaj Shift, aby ustawić 1 model. Kółko = zoom, prawy przycisk = przesuwanie mapy.',
+    selector: '#tabletop-canvas',
+  },
+  {
+    id: 'active-card',
+    title: '2/5 • Panel aktywnej jednostki i atak',
+    body: 'Tu widzisz przebyty dystans, typ ruchu (Advance / Rush / Charge), dostępne bronie oraz podgląd linii LOS i modyfikatorów (AP, Cover, Devout, Piercing Charge). Kliknij wroga na mapie, żeby ustawić cel i zaatakować.',
+    selector: '#tour-active-card',
+    fallbackSelector: '.sidebar',
+  },
+  {
+    id: 'roster',
+    title: '3/5 • Lista armii i szybki focus kamery',
+    body: 'Kliknięcie dowolnego oddziału na liście po prawej od razu centruje na nim kamerę i pokazuje jego bronie oraz zasady specjalne — także dla jednostek AI (ikona 🎯 ustawia wroga jako cel).',
+    selector: '#tour-units-panel',
+    fallbackSelector: '.sidebar',
+  },
+  {
+    id: 'ai-log',
+    title: '4/5 • Naprzemienna tura AI i Dziennik Bitwy',
+    body: 'Aktywacje są ściśle naprzemienne: po kliknięciu „Zakończ aktywację” uruchamiasz ruch przeciwnika przyciskiem „🤖 Wykonaj Ruch AI”. Wszystkie rzuty kośćmi i testy morale zapisują się w Dzienniku.',
+    selector: '#tour-ai-panel',
+    fallbackSelector: '#tour-log-panel',
+  },
+  {
+    id: 'scoreboard',
+    title: '5/5 • Wynik, znaczniki, kości i Cofnij',
+    body: 'W górnym pasku śledzisz kontrolę znaczników i punkty VP, przełączasz tryb Auto / Ręczne kości, włączasz Miarkę 📏 oraz w dowolnym momencie cofasz pomyłkę przyciskiem ↩️ Cofnij. Powodzenia na polu bitwy!',
+    selector: '#tour-scoreboard',
+    fallbackSelector: '.topbar',
+  },
+];
+
+function renderGuideModalHtml(activeTabId        )         {
+  const activeTab = GUIDE_TABS.find((t) => t.id === activeTabId) ?? GUIDE_TABS[0];
+  return `
+    <div class="guide-backdrop" data-action="close-guide">
+      <div class="guide-modal" data-action="noop">
+        <div class="guide-header">
+          <div>
+            <h2>❓ Jak grać — OPR Tabletop 2D</h2>
+            <div class="muted">Skrót sterowania aplikacją i zasad One Page Rules v3.6</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" data-action="start-tour">🎓 Szybki tour (5 kroków)</button>
+            <button class="btn btn-sm" data-action="close-guide" title="Zamknij (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="guide-tabs">
+          ${GUIDE_TABS.map(
+            (tab) => `
+              <button
+                class="btn btn-sm ${tab.id === activeTab.id ? 'btn-active' : ''}"
+                data-action="set-guide-tab"
+                data-tab-id="${tab.id}"
+              >${tab.label}</button>
+            `,
+          ).join('')}
+        </div>
+        <div class="guide-body">
+          ${activeTab.html}
+        </div>
+        <div class="guide-footer">
+          <span class="muted">Wskazówka: możesz otworzyć tę ściągawkę w dowolnym momencie w trakcie bitwy.</span>
+          <div class="row">
+            <button class="btn btn-primary" data-action="start-tour">🎓 Uruchom szybki tour (5 kroków)</button>
+            <button class="btn" data-action="close-guide">Zamknij</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTourOverlayHtml(stepIndex        )         {
+  const step = TOUR_STEPS[stepIndex];
+  if (!step) return '';
+  const isFirst = stepIndex === 0;
+  const isLast = stepIndex === TOUR_STEPS.length - 1;
+  return `
+    <div class="tour-layer" id="tour-layer">
+      <div class="tour-spotlight" id="tour-spotlight"></div>
+      <div class="tour-card" id="tour-card">
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="color:#38bdf8;font-size:14px;">${step.title}</strong>
+          <button class="btn btn-sm" data-action="tour-close" title="Zakończ tour (Esc)">✕</button>
+        </div>
+        <p style="margin:0 0 12px;font-size:12.5px;line-height:1.5;color:#e2e8f0;">${step.body}</p>
+        <div class="row-between">
+          <button class="btn btn-sm" data-action="tour-close">Pomiń</button>
+          <div class="row">
+            ${!isFirst ? `<button class="btn btn-sm" data-action="tour-prev">← Wstecz</button>` : ''}
+            ${
+              isLast
+                ? `<button class="btn btn-sm btn-success" data-action="tour-close">✅ Zakończ i graj</button>`
+                : `<button class="btn btn-sm btn-primary" data-action="tour-next">Dalej →</button>`
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 // === src/styles.ts ===
 const APP_STYLES = `
 :root {
@@ -5035,6 +5248,119 @@ select { width: 100%; }
   font-size: 11.5px;
 }
 
+.guide-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(2, 6, 23, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.guide-modal {
+  width: min(760px, 96vw);
+  max-height: 88vh;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.guide-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.7);
+}
+.guide-header h2 {
+  margin: 0 0 2px;
+  font-size: 17px;
+}
+.guide-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.4);
+}
+.guide-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.guide-section {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.guide-section h4 {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  color: var(--accent);
+}
+.guide-section ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+.guide-section code {
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+.guide-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  pointer-events: none;
+}
+.tour-spotlight {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.72), 0 0 24px rgba(56, 189, 248, 0.45);
+  transition: all 0.2s ease;
+  pointer-events: none;
+}
+.tour-card {
+  position: fixed;
+  width: min(370px, calc(100vw - 24px));
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.6);
+  pointer-events: auto;
+  z-index: 1301;
+}
+
 @media (max-width: 900px) {
   .workspace { flex-direction: column; }
   .sidebar { width: 100%; max-width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }
@@ -5047,6 +5373,9 @@ const STORAGE_KEY = 'opr_tabletop_2d_v1';
 
 let state                = createInitialState('skirmish');
 let undoStack           = [];
+let guideOpen = false;
+let guideTab = GUIDE_TABS[0].id;
+let tourStep                = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -5242,6 +5571,7 @@ function renderSetupView()         {
       <div class="toolbar">
         <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
         <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
+        <button class="btn btn-primary" data-action="open-guide">❓ Jak grać</button>
       </div>
     </header>
     <div class="setup-container">
@@ -5822,7 +6152,7 @@ function renderPlaySidebar()         {
           .join('');
 
   return `
-    <div class="card">
+    <div class="card" id="tour-ai-panel">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
         <span class="pill ${isPlayerTurnLocked() ? 'pill-ai' : 'pill-player'}">
@@ -5849,20 +6179,22 @@ function renderPlaySidebar()         {
       }
     </div>
 
-    ${
-      selected
-        ? renderSelectedUnitCard(selected)
-        : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
-    }
+    <div id="tour-active-card">
+      ${
+        selected
+          ? renderSelectedUnitCard(selected)
+          : `<div class="card"><span class="muted">Kliknij swoją jednostkę na mapie, aby ją przesuwać (cały oddział lub Shift = pojedynczy model) i atakować.</span></div>`
+      }
+    </div>
 
-    <div class="card">
+    <div class="card" id="tour-units-panel">
       <h3>🔵 Jednostki Gracza</h3>
       ${renderList('player')}
       <h3 style="margin-top:10px;">🔴 Jednostki AI</h3>
       ${renderList('ai')}
     </div>
 
-    <div class="card">
+    <div class="card" id="tour-log-panel">
       <h3>📜 Dziennik Bitwy</h3>
       <div class="log-list">${logHtml}</div>
     </div>
@@ -5880,7 +6212,7 @@ function renderTabletopShell()         {
 
   return `
     <header class="topbar">
-      <div class="brand">
+      <div class="brand" id="tour-scoreboard">
         <h1>⚔️ OPR Tabletop 2D</h1>
         <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
         <span class="pill pill-player" title="Kontrolowane znaczniki (oraz suma VP z zakończonych rund)">🔵 ${playerObj}/${totalObj} (${pVp} VP)</span>
@@ -5910,6 +6242,7 @@ function renderTabletopShell()         {
         <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
           ${isTerrain ? '⚔️ Gra' : '🗺️ Teren'}
         </button>
+        <button class="btn btn-sm" data-action="open-guide">❓ Jak grać</button>
         <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
       </div>
     </header>
@@ -6974,13 +7307,124 @@ function handleAction(action        , el             )       {
       renderApp();
       return;
     }
+    case 'noop': {
+      return;
+    }
+    case 'open-guide': {
+      tourStep = null;
+      guideOpen = true;
+      renderApp();
+      return;
+    }
+    case 'close-guide': {
+      guideOpen = false;
+      renderApp();
+      return;
+    }
+    case 'set-guide-tab': {
+      const tabId = el.dataset.tabId;
+      if (tabId) guideTab = tabId;
+      renderApp();
+      return;
+    }
+    case 'start-tour': {
+      guideOpen = false;
+      if (state.phase === 'setup' || state.units.length === 0) {
+        if (!state.playerRosterRaw.trim()) state.playerRosterRaw = DEMO_SKIRMISH_PLAYER;
+        if (!state.aiRosterRaw.trim()) state.aiRosterRaw = DEMO_SKIRMISH_AI;
+        buildBattleFromRosters();
+        state.phase = 'play';
+        state.turnSide = 'player';
+        state.round = 1;
+        saveState();
+      } else if (state.phase === 'terrain') {
+        state.phase = 'play';
+      }
+      tourStep = 0;
+      renderApp();
+      return;
+    }
+    case 'tour-next': {
+      if (tourStep !== null) {
+        tourStep = tourStep + 1 < TOUR_STEPS.length ? tourStep + 1 : null;
+      }
+      renderApp();
+      return;
+    }
+    case 'tour-prev': {
+      if (tourStep !== null && tourStep > 0) {
+        tourStep -= 1;
+      }
+      renderApp();
+      return;
+    }
+    case 'tour-close': {
+      tourStep = null;
+      renderApp();
+      return;
+    }
+  }
+}
+
+function positionTourOverlay()       {
+  if (tourStep === null) return;
+  const step = TOUR_STEPS[tourStep];
+  if (!step) return;
+  const spot = document.getElementById('tour-spotlight');
+  const card = document.getElementById('tour-card');
+  if (!spot || !card) return;
+
+  const target =
+    (document.querySelector(step.selector)                      ) ??
+    (step.fallbackSelector ? (document.querySelector(step.fallbackSelector)                      ) : null);
+
+  if (target) {
+    target.scrollIntoView({ block: 'nearest', behavior: 'instant'                   });
+    const r = target.getBoundingClientRect();
+    const pad = 6;
+    const left = Math.max(4, r.left - pad);
+    const top = Math.max(4, r.top - pad);
+    const width = Math.min(window.innerWidth - left - 4, r.width + pad * 2);
+    const height = Math.min(window.innerHeight - top - 4, r.height + pad * 2);
+    spot.style.left = `${left}px`;
+    spot.style.top = `${top}px`;
+    spot.style.width = `${width}px`;
+    spot.style.height = `${height}px`;
+
+    const cardW = Math.min(370, window.innerWidth - 24);
+    const cardH = card.offsetHeight || 170;
+    let cx = r.left - cardW - 18;
+    let cy = Math.max(12, Math.min(window.innerHeight - cardH - 12, r.top));
+    if (cx < 12) {
+      cx = r.right + 18;
+    }
+    if (cx + cardW > window.innerWidth - 12) {
+      cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
+      cy = r.bottom + 14;
+      if (cy + cardH > window.innerHeight - 12) {
+        cy = Math.max(12, r.top - cardH - 14);
+      }
+    }
+    card.style.left = `${cx}px`;
+    card.style.top = `${cy}px`;
+  } else {
+    spot.style.left = '50%';
+    spot.style.top = '50%';
+    spot.style.width = '0px';
+    spot.style.height = '0px';
+    card.style.left = '50%';
+    card.style.top = '50%';
+    card.style.transform = 'translate(-50%, -50%)';
   }
 }
 
 function renderApp()       {
   const root = document.getElementById('app');
   if (!root) return;
-  root.innerHTML = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+  const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
+  const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
+  const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
+  root.innerHTML = baseHtml + guideHtml + tourHtml;
 
   const weaponSelect = document.getElementById('weapon-select')                            ;
   if (weaponSelect) {
@@ -6998,7 +7442,10 @@ function renderApp()       {
     }
   } else {
     attachCanvasEvents();
-    requestAnimationFrame(() => redrawCanvas());
+    requestAnimationFrame(() => {
+      redrawCanvas();
+      positionTourOverlay();
+    });
   }
 }
 
@@ -7018,8 +7465,17 @@ function bootstrap()       {
     if (action) handleAction(action, target);
   });
 
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && (guideOpen || tourStep !== null)) {
+      guideOpen = false;
+      tourStep = null;
+      renderApp();
+    }
+  });
+
   window.addEventListener('resize', () => {
     if (state.phase !== 'setup') redrawCanvas();
+    if (tourStep !== null) positionTourOverlay();
   });
 
   renderApp();
