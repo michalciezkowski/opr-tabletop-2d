@@ -30,6 +30,7 @@ import {
   disembarkUnitFromTransport,
   embarkUnitInTransport,
   evictUnitFromBlocking,
+  faceUnitToward,
   getEffectiveMaxMove,
   getTransportUsedSlots,
   getUnitCentroid,
@@ -1190,6 +1191,7 @@ function attachCanvasEvents(): void {
         !e.altKey
       ) {
         state.targetUnitId = hitModel.unit.id;
+        faceUnitToward(prevSelected, hitModel.unit);
         saveState();
         renderApp();
         return;
@@ -1964,6 +1966,10 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'execute-auto-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const tgt = state.units.find((u) => u.id === id);
+      if (attacker && tgt && attacker.side !== tgt.side) {
+        faceUnitToward(attacker, tgt);
+      }
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
@@ -2026,6 +2032,10 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'execute-all-auto-attacks': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const tgt = state.units.find((u) => u.id === id);
+      if (attacker && tgt && attacker.side !== tgt.side) {
+        faceUnitToward(attacker, tgt);
+      }
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const selectedWeapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
@@ -2085,6 +2095,10 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'execute-manual-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
+      const tgt = state.units.find((u) => u.id === id);
+      if (attacker && tgt && attacker.side !== tgt.side) {
+        faceUnitToward(attacker, tgt);
+      }
       const target = state.units.find((u) => u.id === state.targetUnitId);
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];

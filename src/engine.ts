@@ -15,6 +15,18 @@ import type {
   Vec2,
 } from './types.ts';
 
+export function faceUnitToward(attacker: TabletopUnit, target: TabletopUnit): void {
+  const tc = getUnitCentroid(target);
+  for (const m of attacker.models) {
+    if (!m.alive) continue;
+    const dx = tc.x - m.x;
+    const dy = tc.y - m.y;
+    if (Math.hypot(dx, dy) > 0.05) {
+      m.facing = Math.atan2(dy, dx);
+    }
+  }
+}
+
 export function getUnitCentroid(unit: TabletopUnit): Vec2 {
   const alive = unit.models.filter((m) => m.alive);
   const pool = alive.length > 0 ? alive : unit.models;
@@ -333,6 +345,9 @@ export function moveUnitOrModel(
     }
     if (!isFlying && movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'unstable')) {
       enteredUnstable = true;
+    }
+    if (Math.hypot(finalPos.x - prev.x, finalPos.y - prev.y) > 0.04) {
+      m.facing = Math.atan2(finalPos.y - prev.y, finalPos.x - prev.x);
     }
     m.x = finalPos.x;
     m.y = finalPos.y;

@@ -18,6 +18,7 @@ import {
   sampleDeploymentPoint,
 } from './terrain.ts';
 import { getTableSurfacePattern } from './textures.ts';
+import { drawMiniature25d } from './sprites.ts';
 import type { ModelToken, TabletopState, TabletopUnit, TerrainPiece, Vec2, ViewMode } from './types.ts';
 
 export interface ViewportTransform {
@@ -1050,12 +1051,25 @@ export function renderTabletopCanvas(
     ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
     ctx.stroke();
 
-    // Label inside base
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(m.label, mp.x, topY);
+    // Label / 2.5D Miniature silhouette
+    if (vp.is25d) {
+      drawMiniature25d(ctx, unit, m, mp.x, topY, rx, ry);
+      // Compact model number badge on the front edge of the base (unobstructed!)
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+      const badgeW = Math.max(13, m.label.length * 6.5 + 5);
+      ctx.fillRect(mp.x - badgeW / 2, topY + ry * 0.28, badgeW, 11);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 8.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.label, mp.x, topY + ry * 0.28 + 5.5);
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.label, mp.x, topY);
+    }
 
     // Tough HP bar + high-contrast HP pill if maxWounds > 1
     if (m.maxWounds > 1) {
