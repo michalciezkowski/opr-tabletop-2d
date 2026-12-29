@@ -632,6 +632,25 @@ describe('combat engine & AI', () => {
     const openTarget = { id: 'ot', x: 26, y: 20, radius: 0.6 };
     assert.equal(evaluateModelLOS(shooterInForest, openTarget, [forest]).status, 'clear');
 
+    // Asymmetric corner peeking behind Sight Blocker (<50% base visible = Cover!):
+    // VE peeks around right edge of wall (x=20.0, right edge of wall at x=20.1); DA stands in open at (20.4, 5)
+    const cornerWall: TerrainPiece = {
+      id: 'cw',
+      name: 'Ściana',
+      kind: 'blocking',
+      shape: 'rect',
+      traits: ['impassable', 'sight_blocking'],
+      x: 16,
+      y: 18,
+      w: 8.2, // right edge at x = 20.1
+      h: 2,
+      angle: 0,
+    };
+    const vePeeking = { id: 've', x: 20.0, y: 20, radius: 0.78 };
+    const daOpen = { id: 'da', x: 20.5, y: 5, radius: 0.78 };
+    assert.equal(evaluateModelLOS(vePeeking, daOpen, [cornerWall]).status, 'clear', 'VE widzi calego DA -> CLEAR');
+    assert.equal(evaluateModelLOS(daOpen, vePeeking, [cornerWall]).status, 'cover', 'DA widzi <50% VE za rogiem -> COVER');
+
     // Blast(3) ignores Cover
     const flamerUnit = parseRosterToUnits(`Support [1] Q4+ D4+ | 60pts |\nFlamer (18", A1, Blast(3))`, 'player', 'skirmish', 48, 48)[0];
     const targetInForest = parseRosterToUnits(`Orc [1] Q4+ D5+ | 40pts | Tough(3)\nAxe (A1)`, 'ai', 'skirmish', 48, 48)[0];

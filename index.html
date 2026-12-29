@@ -190,69 +190,92 @@ function evaluateModelLOS(
   const angle = Math.atan2(to.y - from.y, to.x - from.x);
   const perpX = -Math.sin(angle);
   const perpY = Math.cos(angle);
-  const samplePairs                      = [
-    [from, to],
-    [
-      { x: from.x + perpX * shooter.radius * 0.65, y: from.y + perpY * shooter.radius * 0.65 },
-      { x: to.x + perpX * target.radius * 0.65, y: to.y + perpY * target.radius * 0.65 },
-    ],
-    [
-      { x: from.x - perpX * shooter.radius * 0.65, y: from.y - perpY * shooter.radius * 0.65 },
-      { x: to.x - perpX * target.radius * 0.65, y: to.y - perpY * target.radius * 0.65 },
-    ],
+
+  // Shooter can peek from left edge, center, or right edge of its base
+  const shooterSamples         = [
+    from,
+    { x: from.x + perpX * shooter.radius * 0.75, y: from.y + perpY * shooter.radius * 0.75 },
+    { x: from.x - perpX * shooter.radius * 0.75, y: from.y - perpY * shooter.radius * 0.75 },
   ];
+
+  // 5 evenly spaced points across target base width to measure % visibility (OPR <50% visible = Cover!)
+  const targetOffsets = [-0.8, -0.4, 0, 0.4, 0.8];
+  const targetSamples         = targetOffsets.map((f) => ({
+    x: to.x + perpX * target.radius * f,
+    y: to.y + perpY * target.radius * f,
+  }));
 
   const sightBlockers = terrains.filter((t) => terrainHasTrait(t, 'sight_blocking'));
   const denseTerrains = terrains.filter((t) => terrainHasTrait(t, 'dense'));
   const coverTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover'));
   const coverInsideTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover_inside'));
 
-  let bestStatus            = 'blocked';
+  const targetInCoverInside = coverInsideTerrains.some((t) =>
+    circleIntersectsTerrain(to, target.radius * 0.5, t),
+  );
+  const targetInCover = coverTerrains.some((t) =>
+    circleIntersectsTerrain(to, target.radius * 0.5, t),
+  );
+
+  let bestVisibleCount = 0;
+  let bestClearRays = 0;
   let bestFrom = from;
   let bestTo = to;
 
-  for (const [sFrom, sTo] of samplePairs) {
-    if (sightBlockers.some((t) => segmentIntersectsTerrain(sFrom, sTo, t))) {
-      continue;
-    }
-    // Dense terrain: can see into/out of it, but NOT through it to the other side
-    const blockedByDense = denseTerrains.some(
-      (t) =>
-        !circleIntersectsTerrain(from, shooter.radius + 0.1, t) &&
-        !circleIntersectsTerrain(to, target.radius + 0.1, t) &&
-        segmentIntersectsTerrain(sFrom, sTo, t),
-    );
-    if (blockedByDense) {
-      continue;
-    }
+  for (const sFrom of shooterSamples) {
+    let visibleCount = 0;
+    let clearRays = 0;
+    let firstVisTo              = null;
 
-    const targetInCoverInside = coverInsideTerrains.some((t) =>
-      circleIntersectsTerrain(to, target.radius * 0.5, t),
-    );
-    const targetInCover = coverTerrains.some((t) =>
-      circleIntersectsTerrain(to, target.radius * 0.5, t),
-    );
-    const rayCrossesCover = coverTerrains.some((t) => {
-      // Shooting OUT of Cover you stand in / hug does NOT grant Cover to an enemy outside it
-      if (circleIntersectsTerrain(from, shooter.radius + 0.15, t) && !circleIntersectsTerrain(to, target.radius * 0.5, t)) {
-        return false;
+    for (const sTo of targetSamples) {
+      if (sightBlockers.some((t) => segmentIntersectsTerrain(sFrom, sTo, t))) {
+        continue;
       }
-      return segmentIntersectsTerrain(sFrom, sTo, t);
-    });
+      const blockedByDense = denseTerrains.some(
+        (t) =>
+          !circleIntersectsTerrain(from, shooter.radius + 0.1, t) &&
+          !circleIntersectsTerrain(to, target.radius + 0.1, t) &&
+          segmentIntersectsTerrain(sFrom, sTo, t),
+      );
+      if (blockedByDense) {
+        continue;
+      }
 
-    const status            =
-      targetInCoverInside || targetInCover || rayCrossesCover ? 'cover' : 'clear';
-    if (status === 'clear') {
-      bestStatus = 'clear';
-      bestFrom = sFrom;
-      bestTo = sTo;
-      break;
+      visibleCount++;
+      if (!firstVisTo) firstVisTo = sTo;
+
+      const rayCrossesCover = coverTerrains.some((t) => {
+        if (
+          circleIntersectsTerrain(from, shooter.radius + 0.15, t) &&
+          !circleIntersectsTerrain(to, target.radius * 0.5, t)
+        ) {
+          return false;
+        }
+        return segmentIntersectsTerrain(sFrom, sTo, t);
+      });
+
+      if (!targetInCoverInside && !targetInCover && !rayCrossesCover) {
+        clearRays++;
+      }
     }
-    if (bestStatus === 'blocked') {
-      bestStatus = 'cover';
+
+    if (
+      visibleCount > bestVisibleCount ||
+      (visibleCount === bestVisibleCount && clearRays > bestClearRays)
+    ) {
+      bestVisibleCount = visibleCount;
+      bestClearRays = clearRays;
       bestFrom = sFrom;
-      bestTo = sTo;
+      bestTo = firstVisTo ?? to;
     }
+  }
+
+  let bestStatus            = 'blocked';
+  if (bestVisibleCount > 0) {
+    // OPR partial obscurement: if less than 50% of target base is visible (<= 2 of 5 rays), target gets Cover!
+    const obscuredByBlocker = bestVisibleCount <= 2;
+    const obscuredByCover = bestClearRays <= 2;
+    bestStatus = obscuredByBlocker || obscuredByCover ? 'cover' : 'clear';
   }
 
   return {
