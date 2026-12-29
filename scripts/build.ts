@@ -15,6 +15,7 @@ const moduleOrder = [
   'src/combat.ts',
   'src/ai.ts',
   'src/presets.ts',
+  'src/textures.ts',
   'src/canvas.ts',
   'src/guide.ts',
   'src/styles.ts',

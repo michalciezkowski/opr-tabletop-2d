@@ -17,12 +17,15 @@ import {
   getDiagonalMaxS,
   sampleDeploymentPoint,
 } from './terrain.ts';
-import type { TabletopState, TerrainPiece, Vec2 } from './types.ts';
+import { getTableSurfacePattern } from './textures.ts';
+import type { ModelToken, TabletopState, TabletopUnit, TerrainPiece, Vec2, ViewMode } from './types.ts';
 
 export interface ViewportTransform {
-  scale: number; // pixels per inch
+  scale: number; // pixels per inch along X
+  scaleY: number; // pixels per inch along Y (scale * 0.72 in 2.5D, scale in 2D)
   offsetX: number;
   offsetY: number;
+  is25d: boolean;
 }
 
 export interface CanvasOverlayState {
@@ -41,31 +44,459 @@ export function computeViewport(
   zoom = 1,
   panX = 0,
   panY = 0,
+  viewMode: ViewMode = '2d',
 ): ViewportTransform {
-  const pad = 28;
-  const baseScale = Math.min((canvasW - pad * 2) / tableW, (canvasH - pad * 2) / tableH);
+  const is25d = viewMode === '2.5d';
+  const tilt = is25d ? 0.72 : 1;
+  const padX = 28;
+  const padTop = is25d ? 46 : 28;
+  const padBottom = is25d ? 38 : 28;
+  const baseScale = Math.min(
+    (canvasW - padX * 2) / tableW,
+    (canvasH - padTop - padBottom) / (tableH * tilt),
+  );
   const scale = Math.max(4, baseScale * zoom);
+  const scaleY = scale * tilt;
   const drawW = tableW * scale;
-  const drawH = tableH * scale;
+  const drawH = tableH * scaleY;
   return {
     scale,
+    scaleY,
     offsetX: (canvasW - drawW) / 2 + panX,
-    offsetY: (canvasH - drawH) / 2 + panY,
+    offsetY: (canvasH - drawH) / 2 + (is25d ? 8 : 0) + panY,
+    is25d,
   };
 }
 
 export function screenToWorld(sx: number, sy: number, vp: ViewportTransform): Vec2 {
   return {
     x: (sx - vp.offsetX) / vp.scale,
-    y: (sy - vp.offsetY) / vp.scale,
+    y: (sy - vp.offsetY) / vp.scaleY,
   };
 }
 
 export function worldToScreen(pt: Vec2, vp: ViewportTransform): Vec2 {
   return {
     x: vp.offsetX + pt.x * vp.scale,
-    y: vp.offsetY + pt.y * vp.scale,
+    y: vp.offsetY + pt.y * vp.scaleY,
   };
+}
+
+function getTerrainHeightInches(t: TerrainPiece): number {
+  if (terrainHasTrait(t, 'sight_blocking') || terrainHasTrait(t, 'impassable')) {
+    return t.shape === 'circle' ? 2.2 : 2.6;
+  }
+  if (terrainHasTrait(t, 'dense')) return 2.1;
+  if (terrainHasTrait(t, 'cover_inside')) return -0.5; // recessed trench / crater
+  if (terrainHasTrait(t, 'cover')) {
+    // Low barricades / consoles get modest extrusion; large ruin footprints stay flat underneath walls
+    return Math.min(t.w, t.h) <= 2.4 ? 0.85 : 0;
+  }
+  return 0;
+}
+
+function getTerrainScreenCorners(t: TerrainPiece, vp: ViewportTransform): Vec2[] {
+  const rad = (t.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const hw = t.w / 2;
+  const hh = t.h / 2;
+  const local: Vec2[] = [
+    { x: -hw, y: -hh },
+    { x: hw, y: -hh },
+    { x: hw, y: hh },
+    { x: -hw, y: hh },
+  ];
+  return local.map((lp) =>
+    worldToScreen(
+      {
+        x: t.x + lp.x * cos - lp.y * sin,
+        y: t.y + lp.x * sin + lp.y * cos,
+      },
+      vp,
+    ),
+  );
+}
+
+function getTerrainSortY(t: TerrainPiece): number {
+  if (t.shape === 'circle') {
+    return t.y + (t.w + t.h) / 4;
+  }
+  const rad = (t.angle * Math.PI) / 180;
+  const halfExtentY = Math.abs((t.w / 2) * Math.sin(rad)) + Math.abs((t.h / 2) * Math.cos(rad));
+  return t.y + halfExtentY;
+}
+
+function terrainOccludesAnyModel(
+  t: TerrainPiece,
+  hPx: number,
+  vp: ViewportTransform,
+  livingModels: Array<{ m: ModelToken; sp: Vec2 }>,
+): boolean {
+  if (hPx < 10 || livingModels.length === 0) return false;
+  const sortY = getTerrainSortY(t);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  if (t.shape === 'circle') {
+    const c = worldToScreen({ x: t.x, y: t.y }, vp);
+    const rx = ((t.w + t.h) / 4) * vp.scale;
+    const ry = ((t.w + t.h) / 4) * vp.scaleY;
+    minX = c.x - rx;
+    maxX = c.x + rx;
+    minY = c.y - ry - hPx;
+    maxY = c.y + ry;
+  } else {
+    const corners = getTerrainScreenCorners(t, vp);
+    for (const p of corners) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y - hPx < minY) minY = p.y - hPx;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+
+  for (const { m, sp } of livingModels) {
+    if (m.y >= sortY - 0.05) continue; // model is in front of the terrain
+    const pad = Math.max(8, m.radius * vp.scale);
+    if (sp.x >= minX - pad && sp.x <= maxX + pad && sp.y >= minY - pad && sp.y <= maxY + pad * 0.4) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatTerrainBadgeLabel(terrain: TerrainPiece): string {
+  const meta = TERRAIN_META[terrain.kind];
+  const icons: string[] = [];
+  if (terrainHasTrait(terrain, 'sight_blocking')) icons.push('🧱');
+  if (terrainHasTrait(terrain, 'dense')) icons.push('🌫️');
+  if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
+  else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
+  if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
+  if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
+  if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
+  const prefix = icons.length > 0 ? icons.join('') : meta.badge;
+  return `${prefix} ${terrain.name}`;
+}
+
+function drawTerrain25d(
+  ctx: CanvasRenderingContext2D,
+  terrain: TerrainPiece,
+  vp: ViewportTransform,
+  isSelected: boolean,
+  semiTransparent: boolean,
+): void {
+  const meta = TERRAIN_META[terrain.kind];
+  const hIn = getTerrainHeightInches(terrain);
+  const hPx = Math.max(0, hIn * vp.scale * 0.72);
+  const isCircle = terrain.shape === 'circle';
+  const label = formatTerrainBadgeLabel(terrain);
+
+  ctx.save();
+  if (semiTransparent) {
+    ctx.globalAlpha = 0.34;
+  }
+
+  // 1) Dense Forest (clustered layered tree canopies with drop shadows)
+  if (terrainHasTrait(terrain, 'dense') && isCircle) {
+    const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+    const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
+    const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+
+    // Ground foliage footprint
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20, 83, 45, 0.48)';
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : '#4ade80';
+    ctx.lineWidth = isSelected ? 3 : 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Deterministic tree cluster inside footprint
+    const seed = terrain.id.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
+    const treeCount = 6;
+    const trees: Array<{ x: number; y: number; r: number }> = [];
+    for (let i = 0; i < treeCount; i++) {
+      const ang = (i / treeCount) * Math.PI * 2 + (seed % 7) * 0.4;
+      const dist = i === 0 ? 0.12 : 0.48 + ((seed + i * 13) % 10) * 0.02;
+      trees.push({
+        x: c.x + Math.cos(ang) * rx * dist,
+        y: c.y + Math.sin(ang) * ry * dist,
+        r: Math.max(8, rx * (i === 0 ? 0.42 : 0.32)),
+      });
+    }
+    trees.sort((a, b) => a.y - b.y);
+    for (const tr of trees) {
+      // Shadow
+      ctx.beginPath();
+      ctx.ellipse(tr.x + 6, tr.y + 4, tr.r * 0.95, tr.r * 0.65, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.38)';
+      ctx.fill();
+      // Trunk
+      ctx.fillStyle = '#5c4033';
+      ctx.fillRect(tr.x - 2.5, tr.y - hPx * 0.55, 5, hPx * 0.55);
+      // Lower canopy
+      ctx.beginPath();
+      ctx.ellipse(tr.x, tr.y - hPx * 0.55, tr.r, tr.r * 0.72, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#14532d';
+      ctx.fill();
+      // Upper sunlit canopy
+      ctx.beginPath();
+      ctx.ellipse(tr.x - 2, tr.y - hPx * 0.78, tr.r * 0.74, tr.r * 0.52, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#166534';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#f0fdf4';
+    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.58))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, c.x, c.y - hPx * 0.8);
+    ctx.restore();
+    return;
+  }
+
+  // 2) Recessed Trench / Crater (cover_inside)
+  if (hIn < 0) {
+    if (isCircle) {
+      const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+      const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
+      const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(28, 22, 17, 0.82)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y + 3, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(10, 8, 6, 0.75)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = isSelected ? '#38bdf8' : '#a16207';
+      ctx.lineWidth = isSelected ? 3 : 2;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = `600 ${Math.max(9, Math.min(11.5, vp.scale * 0.55))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, c.x, c.y);
+    } else {
+      const corners = getTerrainScreenCorners(terrain, vp);
+      const tracePoly = (pts: Vec2[]) => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.closePath();
+      };
+      // Outer parapet rim
+      tracePoly(corners);
+      ctx.fillStyle = 'rgba(68, 51, 35, 0.88)';
+      ctx.fill();
+      // Recessed dark trench floor
+      const cx = (corners[0].x + corners[2].x) / 2;
+      const cy = (corners[0].y + corners[2].y) / 2;
+      const inner = corners.map((p) => ({
+        x: cx + (p.x - cx) * 0.82,
+        y: cy + (p.y - cy) * 0.74 + 2,
+      }));
+      tracePoly(inner);
+      ctx.fillStyle = 'rgba(12, 9, 7, 0.85)';
+      ctx.fill();
+      // Wooden duckboard border
+      tracePoly(corners);
+      ctx.strokeStyle = isSelected ? '#38bdf8' : '#d97706';
+      ctx.lineWidth = isSelected ? 3 : 1.8;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#fde68a';
+      ctx.font = `600 ${Math.max(9, Math.min(11, vp.scale * 0.52))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, cy);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // 3) Extruded Circular Blocking (Rock / Pillbox Bunker)
+  if (isCircle && hPx > 0) {
+    const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+    const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
+    const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+
+    // Ground shadow
+    ctx.beginPath();
+    ctx.ellipse(c.x + hPx * 0.45, c.y + hPx * 0.3, rx * 1.05, ry * 1.05, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.48)';
+    ctx.fill();
+
+    // Cylinder side wall
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI);
+    ctx.lineTo(c.x - rx, c.y - hPx);
+    ctx.ellipse(c.x, c.y - hPx, rx, ry, 0, Math.PI, 0, true);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(c.x - rx, c.y, c.x + rx, c.y);
+    grad.addColorStop(0, '#334155');
+    grad.addColorStop(0.5, '#475569');
+    grad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Roof cap
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y - hPx, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#64748b';
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : '#cbd5e1';
+    ctx.lineWidth = isSelected ? 3 : 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.58))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, c.x, c.y - hPx);
+    ctx.restore();
+    return;
+  }
+
+  // 4) Extruded Rectangular Terrain (Buildings, Ruin Walls, Space Hulk Hull, Barricades)
+  if (!isCircle && hPx > 0) {
+    const base = getTerrainScreenCorners(terrain, vp);
+    const roof = base.map((p) => ({ x: p.x, y: p.y - hPx }));
+    const tracePoly = (pts: Vec2[]) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+    };
+
+    // Drop shadow on tabletop
+    const shadowPts = base.map((p) => ({ x: p.x + hPx * 0.42, y: p.y + hPx * 0.28 }));
+    tracePoly(shadowPts);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+    ctx.fill();
+
+    // Base footprint outline (especially helpful when semi-transparent!)
+    if (semiTransparent) {
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      tracePoly(base);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    const isCoverLow = terrain.kind === 'cover';
+    // Visible front-facing side walls (draw edges whose outward normal points downward in screen Y)
+    for (let i = 0; i < 4; i++) {
+      const a = base[i];
+      const b = base[(i + 1) % 4];
+      const ra = roof[i];
+      const rb = roof[(i + 1) % 4];
+      // Clockwise base polygon in screen space -> outward normal of edge a->b has ny = -(b.x - a.x)
+      // Draw walls facing toward viewer (a.x > b.x => bottom-facing edge)
+      if (a.x > b.x || Math.abs(a.x - b.x) < 1) {
+        const isFront = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(rb.x, rb.y);
+        ctx.lineTo(ra.x, ra.y);
+        ctx.closePath();
+        ctx.fillStyle = isCoverLow
+          ? isFront
+            ? '#92400e'
+            : '#78350f'
+          : isFront
+            ? '#334155'
+            : '#1e293b';
+        ctx.fill();
+        ctx.strokeStyle = isCoverLow ? '#f59e0b' : '#475569';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    // Roof polygon
+    tracePoly(roof);
+    ctx.fillStyle = isCoverLow ? 'rgba(217, 119, 6, 0.78)' : '#475569';
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : isCoverLow ? '#fbbf24' : '#cbd5e1';
+    ctx.lineWidth = isSelected ? 3 : 1.6;
+    ctx.stroke();
+
+    // Label centered on roof
+    const rcx = (roof[0].x + roof[2].x) / 2;
+    const rcy = (roof[0].y + roof[2].y) / 2;
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, rcx, rcy);
+    ctx.restore();
+    return;
+  }
+
+  // 5) Flat terrain in 2.5D (ruin footprints, dangerous zones, rubble, swamps)
+  if (isCircle) {
+    const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+    const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
+    const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = meta.fill;
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+    ctx.lineWidth = isSelected ? 3 : 1.6;
+    ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, c.x, c.y);
+  } else {
+    const corners = getTerrainScreenCorners(terrain, vp);
+    ctx.beginPath();
+    ctx.moveTo(corners[0].x, corners[0].y);
+    for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i].x, corners[i].y);
+    ctx.closePath();
+    ctx.fillStyle = meta.fill;
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+    ctx.lineWidth = isSelected ? 3 : 1.6;
+    if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const cx = (corners[0].x + corners[2].x) / 2;
+    const cy = (corners[0].y + corners[2].y) / 2;
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy);
+  }
+  ctx.restore();
 }
 
 function drawTerrainPiece(
@@ -178,7 +609,7 @@ function drawDeploymentZones(
   } else if (layout === 'corners') {
     const box = getCornerBoxSize(state.tableWidth, state.tableHeight);
     const qw = box.w * vp.scale;
-    const qh = box.h * vp.scale;
+    const qh = box.h * vp.scaleY;
     // AI: two adjacent TOP corners; Player: two adjacent BOTTOM corners (>= 24" gap)
     ctx.fillStyle = aiFill;
     ctx.fillRect(tx, ty, qw, qh);
@@ -204,7 +635,7 @@ function drawDeploymentZones(
     ctx.closePath();
     ctx.fill();
   } else {
-    const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
+    const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scaleY;
     ctx.fillStyle = aiFill;
     ctx.fillRect(tx, ty, tw, deployH);
     ctx.fillStyle = plFill;
@@ -233,10 +664,22 @@ export function renderTabletopCanvas(
   const tx = vp.offsetX;
   const ty = vp.offsetY;
   const tw = state.tableWidth * vp.scale;
-  const th = state.tableHeight * vp.scale;
+  const th = state.tableHeight * vp.scaleY;
 
-  // Tabletop surface
-  ctx.fillStyle = '#131c2b';
+  // 2.5D tabletop edge thickness + ambient shadow underneath table
+  if (vp.is25d) {
+    const slabH = Math.max(10, Math.min(18, vp.scale * 0.85));
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(tx + 8, ty + th + slabH - 2, tw, 12);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(tx, ty + th, tw, slabH);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(tx, ty + th, tw, slabH);
+  }
+
+  // Tabletop surface (procedural texture in 2.5D, clean dark slate in 2D)
+  ctx.fillStyle = vp.is25d ? getTableSurfacePattern(ctx, state.terrainTheme ?? 'balanced') : '#131c2b';
   ctx.fillRect(tx, ty, tw, th);
 
   // Deployment zones (respecting selected DeploymentLayout)
@@ -262,7 +705,7 @@ export function renderTabletopCanvas(
     }
   }
   for (let y = 0; y <= state.tableHeight; y++) {
-    const py = ty + y * vp.scale;
+    const py = ty + y * vp.scaleY;
     const isMajor = y % 6 === 0;
     ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.22)' : 'rgba(148, 163, 184, 0.06)';
     ctx.lineWidth = isMajor ? 1 : 0.5;
@@ -285,15 +728,23 @@ export function renderTabletopCanvas(
   ctx.lineWidth = 2;
   ctx.strokeRect(tx, ty, tw, th);
 
-  // Terrains
+  // Terrains (in 2D draw all here; in 2.5D draw flat/recessed terrains here and extruded ones in Y-sort!)
+  const elevatedTerrains25d: TerrainPiece[] = [];
   for (const terrain of state.terrains) {
-    drawTerrainPiece(ctx, terrain, vp, state.selectedTerrainId === terrain.id);
+    if (!vp.is25d) {
+      drawTerrainPiece(ctx, terrain, vp, state.selectedTerrainId === terrain.id);
+    } else if (getTerrainHeightInches(terrain) > 0) {
+      elevatedTerrains25d.push(terrain);
+    } else {
+      drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, false);
+    }
   }
 
   // Objectives (with 3" capture aura)
   for (const obj of state.objectives) {
     const p = worldToScreen(obj, vp);
-    const auraR = 3 * vp.scale;
+    const auraRx = 3 * vp.scale;
+    const auraRy = 3 * vp.scaleY;
     const color =
       obj.owner === 'player'
         ? '#3b82f6'
@@ -303,7 +754,7 @@ export function renderTabletopCanvas(
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(p.x, p.y, auraR, 0, Math.PI * 2);
+    ctx.ellipse(p.x, p.y, auraRx, auraRy, 0, 0, Math.PI * 2);
     ctx.fillStyle =
       obj.owner === 'player'
         ? 'rgba(59, 130, 246, 0.10)'
@@ -317,8 +768,10 @@ export function renderTabletopCanvas(
     ctx.stroke();
     ctx.setLineDash([]);
 
+    const markerRx = Math.max(9, 0.65 * vp.scale);
+    const markerRy = vp.is25d ? markerRx * 0.72 : markerRx;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, Math.max(9, 0.65 * vp.scale), 0, Math.PI * 2);
+    ctx.ellipse(p.x, p.y, markerRx, markerRy, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#0f172a';
     ctx.fill();
     ctx.strokeStyle = color;
@@ -361,21 +814,21 @@ export function renderTabletopCanvas(
         y: alive.reduce((s, m) => s + m.startY, 0) / alive.length,
       };
       const ap = worldToScreen(anchor, vp);
-      const advR = getEffectiveMaxMove(selectedUnit, 'advance', state.terrains) * vp.scale;
-      const rushR = getEffectiveMaxMove(selectedUnit, 'rush', state.terrains) * vp.scale;
+      const advIn = getEffectiveMaxMove(selectedUnit, 'advance', state.terrains);
+      const rushIn = getEffectiveMaxMove(selectedUnit, 'rush', state.terrains);
 
       ctx.save();
       ctx.setLineDash([6, 5]);
       // Advance ring
       ctx.beginPath();
-      ctx.arc(ap.x, ap.y, advR, 0, Math.PI * 2);
+      ctx.ellipse(ap.x, ap.y, advIn * vp.scale, advIn * vp.scaleY, 0, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       // Rush/Charge ring
       ctx.beginPath();
-      ctx.arc(ap.x, ap.y, rushR, 0, Math.PI * 2);
+      ctx.ellipse(ap.x, ap.y, rushIn * vp.scale, rushIn * vp.scaleY, 0, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
       ctx.lineWidth = 1.25;
       ctx.stroke();
@@ -387,7 +840,15 @@ export function renderTabletopCanvas(
       if (selectedWeapon && selectedWeapon.range > 0) {
         const curCenter = worldToScreen(getUnitCentroid(selectedUnit), vp);
         ctx.beginPath();
-        ctx.arc(curCenter.x, curCenter.y, selectedWeapon.range * vp.scale, 0, Math.PI * 2);
+        ctx.ellipse(
+          curCenter.x,
+          curCenter.y,
+          selectedWeapon.range * vp.scale,
+          selectedWeapon.range * vp.scaleY,
+          0,
+          0,
+          Math.PI * 2,
+        );
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
         ctx.lineWidth = 1.3;
         ctx.stroke();
@@ -470,7 +931,7 @@ export function renderTabletopCanvas(
     const dp = worldToScreen(overlay.disembarkOrigin, vp);
     ctx.save();
     ctx.beginPath();
-    ctx.arc(dp.x, dp.y, 6 * vp.scale, 0, Math.PI * 2);
+    ctx.ellipse(dp.x, dp.y, 6 * vp.scale, 6 * vp.scaleY, 0, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
     ctx.fill();
     ctx.strokeStyle = '#38bdf8';
@@ -481,7 +942,7 @@ export function renderTabletopCanvas(
     ctx.fillStyle = '#bae6fd';
     ctx.font = 'bold 12px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('🚪 Kliknij punkt wyładunku (maks. 6")', dp.x, dp.y - 6 * vp.scale - 8);
+    ctx.fillText('🚪 Kliknij punkt wyładunku (maks. 6")', dp.x, dp.y - 6 * vp.scaleY - 8);
     ctx.restore();
   }
 
@@ -490,11 +951,12 @@ export function renderTabletopCanvas(
     for (const m of unit.models) {
       if (m.alive) continue;
       const mp = worldToScreen(m, vp);
-      const rPx = Math.max(6, m.radius * vp.scale);
+      const rx = Math.max(6, m.radius * vp.scale);
+      const ry = Math.max(5, m.radius * vp.scaleY);
       ctx.save();
       ctx.globalAlpha = 0.28;
       ctx.beginPath();
-      ctx.arc(mp.x, mp.y, rPx, 0, Math.PI * 2);
+      ctx.ellipse(mp.x, mp.y, rx, ry, 0, 0, Math.PI * 2);
       ctx.fillStyle = unit.side === 'player' ? '#1e3a8a' : '#7f1d1d';
       ctx.fill();
       ctx.strokeStyle = '#94a3b8';
@@ -504,20 +966,132 @@ export function renderTabletopCanvas(
       ctx.setLineDash([]);
 
       // Red/white X mark over fallen model
-      const xr = rPx * 0.58;
+      const xr = rx * 0.58;
+      const yr = ry * 0.58;
       ctx.strokeStyle = '#f87171';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(mp.x - xr, mp.y - xr);
-      ctx.lineTo(mp.x + xr, mp.y + xr);
-      ctx.moveTo(mp.x + xr, mp.y - xr);
-      ctx.lineTo(mp.x - xr, mp.y + xr);
+      ctx.moveTo(mp.x - xr, mp.y - yr);
+      ctx.lineTo(mp.x + xr, mp.y + yr);
+      ctx.moveTo(mp.x + xr, mp.y - yr);
+      ctx.lineTo(mp.x - xr, mp.y + yr);
       ctx.stroke();
       ctx.restore();
     }
   }
 
-  // Draw all living units & individual model bases (skip units embarked inside a Transport)
+  // Helper to draw a single living model base (supports both 2D circle and 2.5D tilted 3D base)
+  const drawLivingModel = (
+    unit: TabletopUnit,
+    m: ModelToken,
+    isSelected: boolean,
+    isTarget: boolean,
+    isBrokenCoherency: boolean,
+  ) => {
+    const mp = worldToScreen(m, vp);
+    const rx = Math.max(7, m.radius * vp.scale);
+    const ry = Math.max(5, m.radius * vp.scaleY);
+    const isSelectedModel = isSelected && state.selectedModelId === m.id;
+    const baseDepth = vp.is25d ? Math.max(4, Math.min(8, rx * 0.35)) : 0;
+
+    ctx.save();
+    // 2.5D drop shadow under base
+    if (vp.is25d) {
+      ctx.beginPath();
+      ctx.ellipse(mp.x + 3, mp.y + 3.5, rx * 1.05, ry * 1.05, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.5)';
+      ctx.fill();
+    }
+
+    // Outer highlight ring
+    if (isSelected || isTarget || isBrokenCoherency) {
+      ctx.beginPath();
+      ctx.ellipse(mp.x, mp.y, rx + 3.5, ry + 3, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = isBrokenCoherency
+        ? '#ef4444'
+        : isTarget
+          ? '#facc15'
+          : isSelectedModel
+            ? '#ffffff'
+            : '#38bdf8';
+      ctx.lineWidth = isSelectedModel || isBrokenCoherency ? 2.5 : 2;
+      if (isBrokenCoherency) ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const baseFill =
+      unit.side === 'player'
+        ? unit.activity === 'activated'
+          ? '#1e3a5f'
+          : '#2563eb'
+        : unit.activity === 'activated'
+          ? '#5c1d24'
+          : '#dc2626';
+
+    // 2.5D cylindrical base rim
+    if (vp.is25d) {
+      ctx.beginPath();
+      ctx.ellipse(mp.x, mp.y, rx, ry, 0, 0, Math.PI);
+      ctx.lineTo(mp.x - rx, mp.y - baseDepth);
+      ctx.ellipse(mp.x, mp.y - baseDepth, rx, ry, 0, Math.PI, 0, true);
+      ctx.closePath();
+      ctx.fillStyle = unit.side === 'player' ? '#172554' : '#450a0a';
+      ctx.fill();
+    }
+
+    // Model base top surface
+    const topY = mp.y - baseDepth;
+    ctx.beginPath();
+    ctx.ellipse(mp.x, topY, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = baseFill;
+    ctx.fill();
+    ctx.strokeStyle = unit.morale === 'shaken' ? '#f59e0b' : '#e2e8f0';
+    ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
+    ctx.stroke();
+
+    // Label inside base
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(m.label, mp.x, topY);
+
+    // Tough HP bar + high-contrast HP pill if maxWounds > 1
+    if (m.maxWounds > 1) {
+      const bw = Math.max(26, rx * 2.2);
+      const bh = 6;
+      const bx = mp.x - bw / 2;
+      const by = topY - ry - 10;
+      const curHp = Math.max(0, m.maxWounds - m.wounds);
+      const hpRatio = curHp / m.maxWounds;
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+      ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
+      ctx.fillRect(bx, by, bw * hpRatio, bh);
+
+      const hpText = m.wounds > 0 ? `${curHp}/${m.maxWounds} HP (-${m.wounds})` : `${curHp}/${m.maxWounds}`;
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      const pillW = ctx.measureText(hpText).width + 8;
+      const pillY = mp.y + ry + 2;
+      ctx.fillStyle = m.wounds > 0 ? 'rgba(153, 27, 27, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(mp.x - pillW / 2, pillY, pillW, 14);
+      ctx.strokeStyle = m.wounds > 0 ? '#f87171' : '#475569';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mp.x - pillW / 2, pillY, pillW, 14);
+      ctx.fillStyle = m.wounds > 0 ? '#fef2f2' : '#cbd5e1';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(hpText, mp.x, pillY + 7);
+    }
+    ctx.restore();
+  };
+
+  // Pre-collect living models + cohesion tethers
+  const livingModelsScreen: Array<{ m: ModelToken; sp: Vec2 }> = [];
+  type RenderableItem = { sortY: number; draw: () => void };
+  const depthQueue: RenderableItem[] = [];
+
   for (const unit of state.units) {
     if (unit.activity === 'destroyed' || unit.embarkedInId) continue;
     const alive = unit.models.filter((m) => m.alive);
@@ -527,7 +1101,6 @@ export function renderTabletopCanvas(
     const isTarget = Boolean(targetUnit && unit.id === targetUnit.id);
     const coherency = checkUnitCoherency(unit);
 
-    // Subtle cohesion tether between models of selected unit
     if (isSelected && alive.length > 1) {
       const cent = worldToScreen(getUnitCentroid(unit), vp);
       ctx.save();
@@ -544,86 +1117,49 @@ export function renderTabletopCanvas(
     }
 
     for (const m of alive) {
-      const mp = worldToScreen(m, vp);
-      const rPx = Math.max(7, m.radius * vp.scale);
-      const isBrokenCoherency = coherency.brokenModelIds.includes(m.id);
-      const isSelectedModel = isSelected && state.selectedModelId === m.id;
-
-      ctx.save();
-      // Outer highlight ring
-      if (isSelected || isTarget || isBrokenCoherency) {
-        ctx.beginPath();
-        ctx.arc(mp.x, mp.y, rPx + 3.5, 0, Math.PI * 2);
-        ctx.strokeStyle = isBrokenCoherency
-          ? '#ef4444'
-          : isTarget
-            ? '#facc15'
-            : isSelectedModel
-              ? '#ffffff'
-              : '#38bdf8';
-        ctx.lineWidth = isSelectedModel || isBrokenCoherency ? 2.5 : 2;
-        if (isBrokenCoherency) ctx.setLineDash([3, 3]);
-        ctx.stroke();
-        ctx.setLineDash([]);
+      const sp = worldToScreen(m, vp);
+      livingModelsScreen.push({ m, sp });
+      const broken = coherency.brokenModelIds.includes(m.id);
+      if (vp.is25d) {
+        depthQueue.push({
+          sortY: m.y,
+          draw: () => drawLivingModel(unit, m, isSelected, isTarget, broken),
+        });
+      } else {
+        drawLivingModel(unit, m, isSelected, isTarget, broken);
       }
-
-      // Model base circle
-      ctx.beginPath();
-      ctx.arc(mp.x, mp.y, rPx, 0, Math.PI * 2);
-      const baseFill =
-        unit.side === 'player'
-          ? unit.activity === 'activated'
-            ? '#1e3a5f'
-            : '#2563eb'
-          : unit.activity === 'activated'
-            ? '#5c1d24'
-            : '#dc2626';
-      ctx.fillStyle = baseFill;
-      ctx.fill();
-      ctx.strokeStyle = unit.morale === 'shaken' ? '#f59e0b' : '#e2e8f0';
-      ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
-      ctx.stroke();
-
-      // Label inside base
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `bold ${Math.max(8, Math.min(11, rPx * 0.85))}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(m.label, mp.x, mp.y);
-
-      // Tough HP bar + high-contrast HP pill if maxWounds > 1
-      if (m.maxWounds > 1) {
-        const bw = Math.max(26, rPx * 2.2);
-        const bh = 6;
-        const bx = mp.x - bw / 2;
-        const by = mp.y - rPx - 10;
-        const curHp = Math.max(0, m.maxWounds - m.wounds);
-        const hpRatio = curHp / m.maxWounds;
-        ctx.fillStyle = '#020617';
-        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
-        ctx.fillStyle = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
-        ctx.fillRect(bx, by, bw * hpRatio, bh);
-
-        const hpText = m.wounds > 0 ? `${curHp}/${m.maxWounds} HP (-${m.wounds})` : `${curHp}/${m.maxWounds}`;
-        ctx.font = 'bold 10px system-ui, sans-serif';
-        const pillW = ctx.measureText(hpText).width + 8;
-        const pillY = mp.y + rPx + 2;
-        ctx.fillStyle = m.wounds > 0 ? 'rgba(153, 27, 27, 0.92)' : 'rgba(15, 23, 42, 0.85)';
-        ctx.fillRect(mp.x - pillW / 2, pillY, pillW, 14);
-        ctx.strokeStyle = m.wounds > 0 ? '#f87171' : '#475569';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(mp.x - pillW / 2, pillY, pillW, 14);
-        ctx.fillStyle = m.wounds > 0 ? '#fef2f2' : '#cbd5e1';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(hpText, mp.x, pillY + 7);
-      }
-      ctx.restore();
     }
+  }
+
+  // In 2.5D mode: Y-sort elevated terrains & living models together, with automatic wall transparency!
+  if (vp.is25d) {
+    for (const terrain of elevatedTerrains25d) {
+      const hPx = getTerrainHeightInches(terrain) * vp.scale * 0.72;
+      const occludes = terrainOccludesAnyModel(terrain, hPx, vp, livingModelsScreen);
+      depthQueue.push({
+        sortY: getTerrainSortY(terrain),
+        draw: () =>
+          drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, occludes),
+      });
+    }
+    depthQueue.sort((a, b) => a.sortY - b.sortY);
+    for (const item of depthQueue) {
+      item.draw();
+    }
+  }
+
+  // Draw unit name plates on top of all models & walls so labels stay crisp
+  for (const unit of state.units) {
+    if (unit.activity === 'destroyed' || unit.embarkedInId) continue;
+    const alive = unit.models.filter((m) => m.alive);
+    if (alive.length === 0) continue;
+    const isSelected = unit.id === state.selectedUnitId;
 
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
-    const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 15;
+    const topY =
+      Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scaleY))) -
+      (vp.is25d ? 21 : 15);
     const moved = isSelected
       ? getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight)
       : 0;

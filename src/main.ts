@@ -995,6 +995,9 @@ function renderTabletopShell(): string {
         <button class="btn btn-sm ${state.showRanges ? 'btn-active' : ''}" data-action="toggle-ranges">
           ⭕ Zasięgi
         </button>
+        <button class="btn btn-sm ${(state.viewMode ?? '2.5d') === '2.5d' ? 'btn-active' : ''}" data-action="toggle-view-mode" title="Przełącz widok 2D Taktyczny ↔ 2,5D Stół">
+          ${(state.viewMode ?? '2.5d') === '2.5d' ? '🧊 Widok: 2,5D' : '🗺️ Widok: 2D'}
+        </button>
         <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
         <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
         <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
@@ -1035,9 +1038,18 @@ function centerCameraOnUnit(unit: TabletopUnit): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(300, Math.floor(rect.width * dpr));
   const h = Math.max(240, Math.floor(rect.height * dpr));
-  const vpZero = computeViewport(w, h, state.tableWidth, state.tableHeight, zoom, 0, 0);
+  const vpZero = computeViewport(
+    w,
+    h,
+    state.tableWidth,
+    state.tableHeight,
+    zoom,
+    0,
+    0,
+    state.viewMode ?? '2.5d',
+  );
   const unitPxX = vpZero.offsetX + c.x * vpZero.scale;
-  const unitPxY = vpZero.offsetY + c.y * vpZero.scale;
+  const unitPxY = vpZero.offsetY + c.y * vpZero.scaleY;
   panX = (w / 2 - unitPxX) / dpr;
   panY = (h / 2 - unitPxY) / dpr;
 }
@@ -1061,6 +1073,7 @@ function redrawCanvas(): void {
     zoom,
     panX * dpr,
     panY * dpr,
+    state.viewMode ?? '2.5d',
   );
   renderTabletopCanvas(canvas, state, lastVp, overlay);
 }
@@ -1072,7 +1085,16 @@ function getCanvasPoint(canvas: HTMLCanvasElement, e: MouseEvent): { sx: number;
   const sy = (e.clientY - rect.top) * dpr;
   const vp =
     lastVp ??
-    computeViewport(canvas.width, canvas.height, state.tableWidth, state.tableHeight, zoom, panX * dpr, panY * dpr);
+    computeViewport(
+      canvas.width,
+      canvas.height,
+      state.tableWidth,
+      state.tableHeight,
+      zoom,
+      panX * dpr,
+      panY * dpr,
+      state.viewMode ?? '2.5d',
+    );
   return { sx, sy, world: screenToWorld(sx, sy, vp) };
 }
 
@@ -1708,6 +1730,12 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'toggle-ranges': {
       state.showRanges = !state.showRanges;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-view-mode': {
+      state.viewMode = (state.viewMode ?? '2.5d') === '2.5d' ? '2d' : '2.5d';
       saveState();
       renderApp();
       return;
