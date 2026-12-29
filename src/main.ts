@@ -538,6 +538,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const moved = getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight);
   const coherency = checkUnitCoherency(unit);
   const isActivated = unit.activity === 'activated';
+  const isDestroyed = unit.activity === 'destroyed';
   const usedIds = unit.usedWeaponIds ?? [];
   const target = state.units.find(
     (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
@@ -610,8 +611,10 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       ? state.units.filter((t) => canUnitEmbarkIn(unit, t, state.units, true))
       : [];
 
-  let combatHtml = isActivated
-    ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
+  let combatHtml = isDestroyed
+    ? `<div class="small" style="color:#fca5a5;margin-top:6px;">💀 Jednostka została zniszczona — jej aktywacja zakończyła się automatycznie.</div>`
+    : isActivated
+      ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
     : playerLockedByAiTurn
       ? `<div class="small" style="color:#fca5a5;margin-top:6px;">🔴 <strong>Teraz tura AI</strong> — kliknij <strong>🤖 Wykonaj Ruch AI</strong>, zanim aktywujesz kolejną swoją jednostkę.</div>`
       : unit.consolidatePending
@@ -626,6 +629,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
     target &&
     selectedWeapon &&
     !isActivated &&
+    !isDestroyed &&
     !isShaken &&
     !playerLockedByAiTurn &&
     !isEmbarked &&
@@ -778,15 +782,17 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
             : ''
         }
         ${
-          unit.consolidatePending
-            ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ Konsolidację (3")</button>`
-            : isActivated
-              ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
-              : isShaken && !unit.hasMoved && !unit.hasAttacked
-                ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
-                : unit.pendingMelee
-                  ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale)</button>`
-                  : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
+          isDestroyed
+            ? ''
+            : unit.consolidatePending
+              ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ Konsolidację (3")</button>`
+              : isActivated
+                ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
+                : isShaken && !unit.hasMoved && !unit.hasAttacked
+                  ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
+                  : unit.pendingMelee
+                    ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale)</button>`
+                    : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -1409,6 +1415,17 @@ function attachGlobalDragListeners(): void {
                 inDangerous ? 'Dangerous Terrain' : 'Unstable Terrain (>6")',
               );
               if (dRes) addLog(movedUnit.side, dRes.summary);
+              if (movedUnit.activity === 'destroyed') {
+                movedUnit.pendingMelee = undefined;
+                movedUnit.consolidatePending = false;
+                evacuateDestroyedTransports();
+                state.turnSide = movedUnit.side === 'player' ? 'ai' : 'player';
+                recordFirstFinishedSide(state);
+                addLog(
+                  movedUnit.side,
+                  `💀 ${movedUnit.name} została zniszczona przez teren — aktywacja zakończona.`,
+                );
+              }
             }
           }
         }
