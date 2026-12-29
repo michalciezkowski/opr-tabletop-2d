@@ -31,6 +31,7 @@ import {
   evictUnitFromBlocking,
   getEffectiveMaxMove,
   getTransportUsedSlots,
+  getUnitCentroid,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
   pullBackAfterMelee,
@@ -950,6 +951,26 @@ function renderTabletopShell(): string {
   `;
 }
 
+function centerCameraOnUnit(unit: TabletopUnit): void {
+  const canvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
+  if (!canvas) return;
+  const focusUnit = unit.embarkedInId
+    ? state.units.find((t) => t.id === unit.embarkedInId) ?? unit
+    : unit;
+  const alive = focusUnit.models.filter((m) => m.alive);
+  if (alive.length === 0) return;
+  const c = getUnitCentroid(focusUnit);
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(300, Math.floor(rect.width * dpr));
+  const h = Math.max(240, Math.floor(rect.height * dpr));
+  const vpZero = computeViewport(w, h, state.tableWidth, state.tableHeight, zoom, 0, 0);
+  const unitPxX = vpZero.offsetX + c.x * vpZero.scale;
+  const unitPxY = vpZero.offsetY + c.y * vpZero.scale;
+  panX = (w / 2 - unitPxX) / dpr;
+  panY = (h / 2 - unitPxY) / dpr;
+}
+
 function redrawCanvas(): void {
   const canvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
   if (!canvas) return;
@@ -1618,6 +1639,7 @@ function handleAction(action: string, el: HTMLElement): void {
         u.activity = 'active';
         snapshotUnitStartPositions(u);
       }
+      centerCameraOnUnit(u);
       saveState();
       renderApp();
       return;
