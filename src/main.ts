@@ -26,6 +26,7 @@ import {
   getEffectiveMaxMove,
   getUnitMaxMovedDistance,
   moveUnitOrModel,
+  pullBackAfterMelee,
   regroupUnitFormation,
   snapshotUnitStartPositions,
 } from './engine.ts';
@@ -1345,6 +1346,7 @@ function handleAction(action: string, el: HTMLElement): void {
           const mRes = resolveMoraleTest(attacker, 'melee');
           addLog(attacker.side, mRes.summary);
         }
+        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
       saveState();
       renderApp();
@@ -1411,6 +1413,7 @@ function handleAction(action: string, el: HTMLElement): void {
           const mRes = resolveMoraleTest(attacker, 'melee');
           addLog(attacker.side, mRes.summary);
         }
+        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
       saveState();
       renderApp();

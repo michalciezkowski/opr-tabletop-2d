@@ -11,7 +11,12 @@ import {
   resolveMeleeCounterAttack,
   resolveMoraleTest,
 } from '../src/combat.ts';
-import { evictUnitFromBlocking, moveUnitOrModel, updateObjectiveOwnership } from '../src/engine.ts';
+import {
+  evictUnitFromBlocking,
+  moveUnitOrModel,
+  pullBackAfterMelee,
+  updateObjectiveOwnership,
+} from '../src/engine.ts';
 import {
   checkUnitCoherency,
   circleIntersectsTerrain,
@@ -447,6 +452,12 @@ describe('combat engine & AI', () => {
     const fatiguedPlan = buildAttackPlan(u2, u1, u2.weapons[0], []);
     assert.equal(fatiguedPlan.hitTarget, 6);
 
+    // OPR 1" melee separation: charger pulls back 1" from defender if both survive
+    const distBeforePull = distBaseToBase(u1.models[0], u2.models[0]);
+    pullBackAfterMelee(u1, u2, [], 48, 48, [u1, u2]);
+    const distAfterPull = distBaseToBase(u1.models[0], u2.models[0]);
+    assert.ok(distAfterPull >= distBeforePull + 0.9, `Expected >= 1" pullback, got ${distAfterPull - distBeforePull}`);
+
     // Flying model can pass over Blocking terrain during drag, but cannot end its move on it
     const flyer = parseRosterToUnits(
       `Flyer [1] Q4+ D4+ | 60pts | Flying, Fast\nSword (A2)`,
@@ -517,5 +528,57 @@ describe('combat engine & AI', () => {
     const meleeMorale = resolveMoraleTest(squad, 'melee', () => 0.01);
     assert.equal(meleeMorale.routed, true);
     assert.equal(squad.activity, 'destroyed');
+  });
+
+  it('AI rozklada oddzialy na rozne wolne znaczniki (anty-korek) i zachowuje kohezje bez nakladania', () => {
+    const ai1 = parseRosterToUnits(`Squad A [5] Q4+ D4+ | 100pts |\n5x Pistol (12", A1), 5x Strike (A1)`, 'ai', 'skirmish', 48, 48)[0];
+    const ai2 = parseRosterToUnits(`Squad B [5] Q4+ D4+ | 100pts |\n5x Pistol (12", A1), 5x Strike (A1)`, 'ai', 'skirmish', 48, 48)[0];
+    ai2.id = 'ai-u2';
+    for (const m of ai2.models) m.id = `ai2-${m.id}`;
+
+    const obj1 = { id: 1, x: 24, y: 14, owner: 'neutral' as const };
+    const obj2 = { id: 2, x: 34, y: 14, owner: 'neutral' as const };
+    // Place ai1 already on obj1; ai2 starts nearby -> ai2 should go to obj2 instead of piling onto obj1!
+    for (let i = 0; i < ai1.models.length; i++) {
+      ai1.models[i].x = obj1.x + (i - 2) * 1.4;
+      ai1.models[i].y = obj1.y;
+    }
+    ai1.activity = 'activated';
+    for (let i = 0; i < ai2.models.length; i++) {
+      ai2.models[i].x = 24 + (i - 2) * 1.4;
+      ai2.models[i].y = 6;
+      ai2.models[i].startX = ai2.models[i].x;
+      ai2.models[i].startY = ai2.models[i].y;
+    }
+
+    const st: TabletopState = {
+      phase: 'play',
+      scale: 'skirmish',
+      tableWidth: 48,
+      tableHeight: 48,
+      round: 1,
+      maxRounds: 4,
+      turnSide: 'ai',
+      rollMode: 'auto',
+      dragMode: 'unit',
+      playerRosterRaw: '',
+      aiRosterRaw: '',
+      terrains: [],
+      objectives: [obj1, obj2],
+      units: [ai1, ai2],
+      selectedUnitId: null,
+      selectedModelId: null,
+      targetUnitId: null,
+      selectedWeaponId: null,
+      selectedTerrainId: null,
+      showRanges: true,
+      showLos: true,
+      measureMode: false,
+      log: [],
+    };
+
+    const res = runAiActivation(st, () => 0.1);
+    assert.ok(res?.summary.includes('znacznik #2'), `Expected AI to pick unoccupied objective #2, got: ${res?.summary}`);
+    assert.equal(checkUnitCoherency(ai2).coherent, true);
   });
 });

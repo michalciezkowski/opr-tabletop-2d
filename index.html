@@ -1668,6 +1668,46 @@ function advanceToNextRound(state               )         {
   return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
 }
 
+/**
+ * OPR melee separation: if both units survive melee, the charging unit pulls back 1"
+ * away from the defender so models do not stay locked in base-to-base contact.
+ */
+function pullBackAfterMelee(
+  charger              ,
+  defender              ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  allUnits                 = [],
+)       {
+  if (charger.activity === 'destroyed' || defender.activity === 'destroyed') return;
+  const cCenter = getUnitCentroid(charger);
+  const dCenter = getUnitCentroid(defender);
+  let dx = cCenter.x - dCenter.x;
+  let dy = cCenter.y - dCenter.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) {
+    dx = 0;
+    dy = charger.side === 'player' ? 1 : -1;
+  } else {
+    dx /= len;
+    dy /= len;
+  }
+  const pullDist = 1.1;
+  moveUnitOrModel(
+    charger,
+    null,
+    dx * pullDist,
+    dy * pullDist,
+    terrains,
+    tableW,
+    tableH,
+    undefined,
+    allUnits,
+  );
+  evictUnitFromBlocking(charger, terrains, tableW, tableH, undefined, allUnits);
+}
+
 // === src/combat.ts ===
 function rollD6(count        , rng               = Math.random)           {
   const rolls           = [];
@@ -2335,6 +2375,53 @@ function findNearestEnemy(unit              , enemies                )
   return bestEnemy ? { enemy: bestEnemy, distance: bestDist } : null;
 }
 
+function findFreeFormationCenter(
+  desired      ,
+  unit              ,
+  state               ,
+)       {
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return desired;
+  const radius = alive[0].radius;
+  const formationRadius = Math.max(radius + 0.5, Math.sqrt(alive.length) * radius * 1.15);
+  const otherUnits = state.units.filter((u) => u.id !== unit.id && u.activity !== 'destroyed');
+  const blockers = state.terrains.filter((t) => t.kind === 'blocking');
+
+  const isSpotFree = (pt      )          => {
+    if (
+      pt.x < formationRadius ||
+      pt.y < formationRadius ||
+      pt.x > state.tableWidth - formationRadius ||
+      pt.y > state.tableHeight - formationRadius
+    ) {
+      return false;
+    }
+    if (blockers.some((t) => circleIntersectsTerrain(pt, radius + 0.3, t))) {
+      return false;
+    }
+    for (const ou of otherUnits) {
+      for (const om of ou.models) {
+        if (!om.alive) continue;
+        if (Math.hypot(pt.x - om.x, pt.y - om.y) < formationRadius + om.radius + 0.4) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  if (isSpotFree(desired)) return desired;
+
+  for (let dist = 2.5; dist <= 12; dist += 2.0) {
+    for (let a = 0; a < 12; a++) {
+      const ang = (a * Math.PI * 2) / 12;
+      const cand = { x: desired.x + Math.cos(ang) * dist, y: desired.y + Math.sin(ang) * dist };
+      if (isSpotFree(cand)) return cand;
+    }
+  }
+  return desired;
+}
+
 function moveFormationAlongPath(
   unit              ,
   path        ,
@@ -2342,9 +2429,10 @@ function moveFormationAlongPath(
 )       {
   if (path.length < 2) return;
   const start = path[0];
-  const end = path[path.length - 1];
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
+  const rawEnd = path[path.length - 1];
+  const safeEnd = findFreeFormationCenter(rawEnd, unit, state);
+  const dx = safeEnd.x - start.x;
+  const dy = safeEnd.y - start.y;
   moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
   evictUnitFromBlocking(unit, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
 }
@@ -2553,19 +2641,33 @@ function runAiActivation(
         ),
     );
 
-  // Choose strategic destination: nearest non-AI objective, or nearest enemy
+  // Choose strategic destination: prefer an uncaptured objective WITHOUT another AI unit already on it (anti-traffic-jam!)
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
+  const otherAiUnits = state.units.filter(
+    (u) => u.side === 'ai' && u.id !== unit.id && u.activity !== 'destroyed',
+  );
+  const isObjOccupiedByOtherAi = (o                 )          =>
+    otherAiUnits.some((ou) =>
+      ou.models.some(
+        (m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 4.0,
+      ),
+    );
+
+  const unoccupiedOpenObjectives = openObjectives.filter((o) => !isObjOccupiedByOtherAi(o));
+  const candidateObjectives =
+    unoccupiedOpenObjectives.length > 0 ? unoccupiedOpenObjectives : openObjectives;
+
   let goalPoint              = null;
   let goalLabel = '';
 
-  if (openObjectives.length > 0) {
-    const sortedObj = [...openObjectives].sort(
+  if (candidateObjectives.length > 0) {
+    const sortedObj = [...candidateObjectives].sort(
       (a, b) => distPoints(centroid, a) - distPoints(centroid, b),
     );
-    goalPoint = { x: sortedObj[0].x, y: sortedObj[0].y };
+    goalPoint = findFreeFormationCenter({ x: sortedObj[0].x, y: sortedObj[0].y }, unit, state);
     goalLabel = `znacznik #${sortedObj[0].id}`;
   } else if (nearest) {
-    goalPoint = getUnitCentroid(nearest.enemy);
+    goalPoint = findFreeFormationCenter(getUnitCentroid(nearest.enemy), unit, state);
     goalLabel = nearest.enemy.name;
   }
 
@@ -2667,6 +2769,9 @@ function runAiActivation(
         const mRes = resolveMoraleTest(unit, 'melee', rng);
         moraleText = ` | ${mRes.summary}`;
       }
+
+      // OPR rule: if both survive melee, charger pulls back 1"
+      pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
 
       return {
         unitId: unit.id,
@@ -4934,6 +5039,7 @@ function handleAction(action        , el             )       {
           const mRes = resolveMoraleTest(attacker, 'melee');
           addLog(attacker.side, mRes.summary);
         }
+        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
       saveState();
       renderApp();
@@ -5000,6 +5106,7 @@ function handleAction(action        , el             )       {
           const mRes = resolveMoraleTest(attacker, 'melee');
           addLog(attacker.side, mRes.summary);
         }
+        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
       saveState();
       renderApp();

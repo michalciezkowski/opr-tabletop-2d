@@ -499,3 +499,43 @@ export function advanceToNextRound(state: TabletopState): string {
 
   return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
 }
+
+/**
+ * OPR melee separation: if both units survive melee, the charging unit pulls back 1"
+ * away from the defender so models do not stay locked in base-to-base contact.
+ */
+export function pullBackAfterMelee(
+  charger: TabletopUnit,
+  defender: TabletopUnit,
+  terrains: TerrainPiece[],
+  tableW: number,
+  tableH: number,
+  allUnits: TabletopUnit[] = [],
+): void {
+  if (charger.activity === 'destroyed' || defender.activity === 'destroyed') return;
+  const cCenter = getUnitCentroid(charger);
+  const dCenter = getUnitCentroid(defender);
+  let dx = cCenter.x - dCenter.x;
+  let dy = cCenter.y - dCenter.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) {
+    dx = 0;
+    dy = charger.side === 'player' ? 1 : -1;
+  } else {
+    dx /= len;
+    dy /= len;
+  }
+  const pullDist = 1.1;
+  moveUnitOrModel(
+    charger,
+    null,
+    dx * pullDist,
+    dy * pullDist,
+    terrains,
+    tableW,
+    tableH,
+    undefined,
+    allUnits,
+  );
+  evictUnitFromBlocking(charger, terrains, tableW, tableH, undefined, allUnits);
+}
