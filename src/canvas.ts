@@ -184,6 +184,45 @@ function formatTerrainBadgeLabel(terrain: TerrainPiece): string {
   return `${prefix} ${terrain.name}`;
 }
 
+function drawOrientedTerrainSprite25d(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  corners: Vec2[],
+  naturalIsoDeg: number,
+  widthFactor = 1.12,
+  anchorY = 0.62,
+): void {
+  const cx = (corners[0].x + corners[2].x) / 2;
+  const cy = (corners[0].y + corners[2].y) / 2;
+  const lenW = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+  const lenH = Math.hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y);
+  const useW = lenW >= lenH;
+  const v = useW
+    ? { x: corners[1].x - corners[0].x, y: corners[1].y - corners[0].y }
+    : { x: corners[2].x - corners[1].x, y: corners[2].y - corners[1].y };
+  const longLen = Math.max(36, useW ? lenW : lenH);
+
+  let screenAngle = Math.atan2(v.y, v.x);
+  if (screenAngle > Math.PI / 2) screenAngle -= Math.PI;
+  if (screenAngle < -Math.PI / 2) screenAngle += Math.PI;
+
+  const natRad = (naturalIsoDeg * Math.PI) / 180;
+  const diffNormal = screenAngle - natRad;
+  const diffFlipped = screenAngle + natRad;
+  const useFlip = naturalIsoDeg !== 0 && Math.abs(diffFlipped) < Math.abs(diffNormal);
+  const rotRad = useFlip ? diffFlipped : diffNormal;
+
+  const drawW = Math.max(44, longLen * widthFactor);
+  const drawH = drawW * (img.naturalHeight / Math.max(1, img.naturalWidth));
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rotRad);
+  if (useFlip) ctx.scale(-1, 1);
+  ctx.drawImage(img, -drawW / 2, -drawH * anchorY, drawW, drawH);
+  ctx.restore();
+}
+
 function drawTerrain25d(
   ctx: CanvasRenderingContext2D,
   terrain: TerrainPiece,
@@ -484,9 +523,20 @@ function drawTerrain25d(
       const maxX = Math.max(...base.map((p) => p.x));
       const maxY = Math.max(...base.map((p) => p.y));
       const cx = (minX + maxX) / 2;
-      const drawW = Math.max(44, (maxX - minX) * 1.12);
-      const drawH = drawW * (rectImg.naturalHeight / Math.max(1, rectImg.naturalWidth));
-      ctx.drawImage(rectImg, cx - drawW / 2, maxY - drawH * 0.92, drawW, drawH);
+      const naturalIsoDeg =
+        spriteKey === 'terrain_barricade'
+          ? -22
+          : spriteKey === 'terrain_console'
+            ? 20
+            : 0;
+      drawOrientedTerrainSprite25d(
+        ctx,
+        rectImg,
+        base,
+        naturalIsoDeg,
+        isCoverLow ? 1.14 : 1.16,
+        isCoverLow ? 0.62 : 0.68,
+      );
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.55))}px system-ui, sans-serif`;
@@ -707,19 +757,9 @@ function drawTerrain25d(
       ctx.fillStyle = terrain.kind === 'dangerous' ? 'rgba(185, 28, 28, 0.16)' : 'rgba(22, 163, 74, 0.16)';
       ctx.fill();
       if (isRazorwire) {
-        // Place 2 side-by-side razorwire coils along the wide strip
-        const spanW = Math.max(40, maxX - minX);
-        const count = spanW > 95 ? 2 : 1;
-        const segW = (spanW / count) * 1.08;
-        const segH = segW * (flatSprite.naturalHeight / Math.max(1, flatSprite.naturalWidth));
-        for (let k = 0; k < count; k++) {
-          const sx = minX + ((k + 0.5) / count) * (maxX - minX);
-          ctx.drawImage(flatSprite, sx - segW / 2, cy - segH * 0.56, segW, segH);
-        }
+        drawOrientedTerrainSprite25d(ctx, flatSprite, corners, -28, 1.14, 0.54);
       } else {
-        const drawW = Math.max(44, (maxX - minX) * 1.08);
-        const drawH = drawW * (flatSprite.naturalHeight / Math.max(1, flatSprite.naturalWidth));
-        ctx.drawImage(flatSprite, cx - drawW / 2, maxY - drawH * 0.92, drawW, drawH);
+        drawOrientedTerrainSprite25d(ctx, flatSprite, corners, 0, 1.1, 0.58);
       }
     } else {
       traceFlat();
