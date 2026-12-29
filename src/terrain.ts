@@ -284,9 +284,11 @@ export function generateThemedTerrain(
     const areaW = isHorizontal ? width - margin * 2 : width;
     const areaH = isHorizontal ? height : height - margin * 2;
 
-    // Force odd grid dimensions so odd lanes (1, 3, 5, ...) always keep a hull wall between them
-    let cols = Math.max(11, Math.round(areaW / 2.25));
-    let rows = Math.max(11, Math.round(areaH / 2.25));
+    // Full scale uses wider base corridors (~3.3") for larger squads/vehicles; Skirmish keeps tight (~2.25") tunnels.
+    // Force odd grid dimensions so odd lanes (1, 3, 5, ...) always keep a hull wall between parallel corridors.
+    const cellTarget = scale === 'full' ? 3.35 : 2.25;
+    let cols = Math.max(11, Math.round(areaW / cellTarget));
+    let rows = Math.max(11, Math.round(areaH / cellTarget));
     if (cols % 2 === 0) cols += 1;
     if (rows % 2 === 0) rows += 1;
     const cellW = areaW / cols;
@@ -303,24 +305,42 @@ export function generateThemedTerrain(
       if (r >= 0 && r < rows && c >= 0 && c < cols) grid[r][c] = 0;
     };
 
-    const carveCorridor = (r1: number, c1: number, r2: number, c2: number) => {
+    const carveCorridor = (r1: number, c1: number, r2: number, c2: number, wide = false) => {
       const sr1 = snapOdd(r1, rows);
       const sc1 = snapOdd(c1, cols);
       const sr2 = snapOdd(r2, rows);
       const sc2 = snapOdd(c2, cols);
       const horizFirst = rng() < 0.5;
+      const carveH = (r: number, c: number) => {
+        carveCell(r, c);
+        if (wide && r + 1 < rows - 1) carveCell(r + 1, c);
+      };
+      const carveV = (r: number, c: number) => {
+        carveCell(r, c);
+        if (wide && c + 1 < cols - 1) carveCell(r, c + 1);
+      };
+      const carveCorner = (r: number, c: number) => {
+        carveCell(r, c);
+        if (wide) {
+          if (r + 1 < rows - 1) carveCell(r + 1, c);
+          if (c + 1 < cols - 1) carveCell(r, c + 1);
+          if (r + 1 < rows - 1 && c + 1 < cols - 1) carveCell(r + 1, c + 1);
+        }
+      };
       if (horizFirst) {
         const dc = sc2 >= sc1 ? 1 : -1;
-        for (let c = sc1; c !== sc2; c += dc) carveCell(sr1, c);
+        for (let c = sc1; c !== sc2; c += dc) carveH(sr1, c);
+        carveCorner(sr1, sc2);
         const dr = sr2 >= sr1 ? 1 : -1;
-        for (let r = sr1; r !== sr2; r += dr) carveCell(r, sc2);
-        carveCell(sr2, sc2);
+        for (let r = sr1; r !== sr2; r += dr) carveV(r, sc2);
+        carveCorner(sr2, sc2);
       } else {
         const dr = sr2 >= sr1 ? 1 : -1;
-        for (let r = sr1; r !== sr2; r += dr) carveCell(r, sc1);
+        for (let r = sr1; r !== sr2; r += dr) carveV(r, sc1);
+        carveCorner(sr2, sc1);
         const dc = sc2 >= sc1 ? 1 : -1;
-        for (let c = sc1; c !== sc2; c += dc) carveCell(sr2, c);
-        carveCell(sr2, sc2);
+        for (let c = sc1; c !== sc2; c += dc) carveH(sr2, c);
+        carveCorner(sr2, sc2);
       }
     };
 
@@ -364,14 +384,14 @@ export function generateThemedTerrain(
     };
 
     // 1) Asymmetric main command/cargo chamber near center (3x3 or 4x3)
-    const mainW = cols >= 25 ? 4 : 3;
+    const mainW = scale === 'full' ? 4 : 3;
     const mainH = 3;
     const mainR = snapOdd(Math.floor(rows / 2) - 1 + Math.floor((rng() - 0.5) * 4), rows - mainH);
     const mainC = snapOdd(Math.floor(cols / 2) - 1 + Math.floor((rng() - 0.5) * 6), cols - mainW);
     placeRoom(Math.max(1, Math.min(rows - mainH - 1, mainR)), Math.max(1, Math.min(cols - mainW - 1, mainC)), mainH, mainW);
 
-    // 2) Scatter 6 to 9 varied chambers (2x2, 3x2, 2x3, 3x3) across the entire hull
-    const targetRooms = cols >= 25 ? 9 : 6;
+    // 2) Scatter 6 to 8 varied chambers (2x2, 3x2, 2x3, 3x3) across the entire hull
+    const targetRooms = scale === 'full' ? 8 : 6;
     const roomShapes: Array<[number, number]> = [
       [2, 2],
       [2, 3],
@@ -405,7 +425,8 @@ export function generateThemedTerrain(
             }
           }
         }
-        carveCorridor(rooms[bestA].cr, rooms[bestA].cc, rooms[bestB].cr, rooms[bestB].cc);
+        const wideArtery = connected.size <= 2; // Make 2 primary arteries double-wide!
+        carveCorridor(rooms[bestA].cr, rooms[bestA].cc, rooms[bestB].cr, rooms[bestB].cc, wideArtery);
         connected.add(bestB);
         connectedPairs.add(`${Math.min(bestA, bestB)}-${Math.max(bestA, bestB)}`);
       }
@@ -420,7 +441,7 @@ export function generateThemedTerrain(
         }
       }
       candidates.sort((x, y) => x.d - y.d);
-      const loopCount = Math.min(candidates.length, cols >= 25 ? 4 : 3);
+      const loopCount = Math.min(candidates.length, scale === 'full' ? 4 : 3);
       for (let i = 0; i < loopCount; i++) {
         const pair = candidates[i];
         carveCorridor(rooms[pair.a].cr, rooms[pair.a].cc, rooms[pair.b].cr, rooms[pair.b].cc);
