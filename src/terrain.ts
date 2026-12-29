@@ -169,8 +169,8 @@ export function generateThemedTerrain(
     flipX = 1,
     flipY = 1,
   ) => {
-    // Base cover footprint
-    add(label, 'cover', 'rect', ['cover', 'unstable'], cx, cy, sizeW, sizeH, angleDeg);
+    // Base cover footprint (pure Cover without Unstable hazard)
+    add(label, 'cover', 'rect', ['cover'], cx, cy, sizeW, sizeH, angleDeg);
     const rad = (angleDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
@@ -193,7 +193,7 @@ export function generateThemedTerrain(
     const isVert = layout === 'left_right';
     const flip = rng() < 0.5 ? 1 : -1;
 
-    // Helper: builds a continuous broken/zigzag line of overlapping trench segments from -2" to span+2"
+    // Helper: builds a continuous broken/zigzag line of overlapping trench segments flush with table edges
     const addContinuousTrenchLine = (
       labelPrefix: string,
       basePos: number,
@@ -202,13 +202,13 @@ export function generateThemedTerrain(
     ) => {
       const segCount = waypoints.length - 1;
       for (let i = 0; i < segCount; i++) {
-        const t1 = i === 0 ? -2.2 : (i / segCount) * span;
-        const t2 = i === segCount - 1 ? span + 2.2 : ((i + 1) / segCount) * span;
+        const t1 = i === 0 ? -0.35 : (i / segCount) * span;
+        const t2 = i === segCount - 1 ? span + 0.35 : ((i + 1) / segCount) * span;
         const p1 = basePos + waypoints[i];
         const p2 = basePos + waypoints[i + 1];
         const dt = t2 - t1;
         const dp = p2 - p1;
-        const segLen = Math.hypot(dt, dp) + 1.2; // slight overlap so joints stay seamless
+        const segLen = Math.hypot(dt, dp) + 0.9; // slight overlap so joints stay seamless
         const midT = (t1 + t2) / 2;
         const midP = (p1 + p2) / 2;
         const angDeg = (Math.atan2(dp, dt) * 180) / Math.PI;

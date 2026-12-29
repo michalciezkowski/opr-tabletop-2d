@@ -996,8 +996,12 @@ export function renderTabletopCanvas(
   ctx.lineWidth = 2;
   ctx.strokeRect(tx, ty, tw, th);
 
-  // Terrains (in 2D draw all here; in 2.5D draw flat/recessed terrains here and extruded ones in Y-sort!)
+  // Terrains (in 2D draw all here; in 2.5D draw flat/recessed terrains clipped cleanly to table bounds, extruded in Y-sort!)
   const elevatedTerrains25d: TerrainPiece[] = [];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(tx, ty, tw, th);
+  ctx.clip();
   for (const terrain of state.terrains) {
     if (!vp.is25d) {
       drawTerrainPiece(ctx, terrain, vp, state.selectedTerrainId === terrain.id);
@@ -1007,6 +1011,7 @@ export function renderTabletopCanvas(
       drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, false, triggerRedrawOnLoad);
     }
   }
+  ctx.restore();
 
   // Objectives (with 3" capture aura + thematic painted 2.5D objective props)
   const themeObjectiveOrder: Record<string, string[]> = {
