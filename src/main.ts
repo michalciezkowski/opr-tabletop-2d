@@ -113,6 +113,8 @@ let dragLastScreen: Vec2 | null = null;
 let dragObjId: number | null = null;
 let dragMoved = false;
 
+let lastLogCollapsed = false;
+
 function createInitialState(
   scale: GameScale,
   theme: TerrainTheme = 'balanced',
@@ -901,6 +903,33 @@ function renderPlaySidebar(): string {
           )
           .join('');
 
+  const latestLog = state.log[0] ?? null;
+  const latestLogHtml = latestLog
+    ? `
+      <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:6px;">
+        <button
+          type="button"
+          data-action="toggle-last-log"
+          style="width:100%;display:flex;align-items:center;justify-content:space-between;background:transparent;border:none;color:var(--muted);font-size:11.5px;font-weight:600;padding:2px 0;cursor:pointer;"
+          title="Zwiń lub rozwiń ostatni wpis z dziennika"
+        >
+          <span>📜 Ostatni wpis z dziennika</span>
+          <span>${lastLogCollapsed ? '▸ Rozwiń' : '▾ Zwiń'}</span>
+        </button>
+        ${
+          lastLogCollapsed
+            ? ''
+            : `
+              <div class="log-entry ${latestLog.side}" style="margin-top:5px;">
+                <div><strong>[R${latestLog.round}]</strong> ${escapeHtml(latestLog.summary)}</div>
+                ${latestLog.details ? `<div class="muted">${escapeHtml(latestLog.details)}</div>` : ''}
+              </div>
+            `
+        }
+      </div>
+    `
+    : '';
+
   return `
     <div class="card" id="tour-ai-panel">
       <div class="row-between" style="margin-bottom:8px;">
@@ -942,6 +971,7 @@ function renderPlaySidebar(): string {
           ? `<div class="small" style="color:#fde68a;margin-top:6px;">🔒 Trwa aktywacja: <strong>${escapeHtml(committedUnit.name)}</strong> — kliknij <strong>✓ Zakończ aktywację</strong> lub <strong>↩️ Cofnij</strong>, aby wybrać inną jednostkę.</div>`
           : ''
       }
+      ${latestLogHtml}
     </div>
 
     <div id="tour-active-card">
@@ -1522,6 +1552,11 @@ function handleAction(action: string, el: HTMLElement): void {
       tourStep = null;
       guideOpen = false;
       saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-last-log': {
+      lastLogCollapsed = !lastLogCollapsed;
       renderApp();
       return;
     }
