@@ -996,10 +996,20 @@ export function renderTabletopCanvas(
   }
 
   // Tabletop surface (painted battlemat texture in 2.5D, clean dark slate in 2D)
-  ctx.fillStyle = vp.is25d
-    ? getTableSurfacePattern(ctx, state.terrainTheme ?? 'balanced', triggerRedrawOnLoad)
-    : '#131c2b';
-  ctx.fillRect(tx, ty, tw, th);
+  // Anchor & scale pattern in tabletop world-space so the mat pans and zooms 1:1 with models and terrain
+  ctx.save();
+  ctx.translate(tx, ty);
+  if (vp.is25d) {
+    const tileZoomX = vp.scale / 18;
+    const tileZoomY = vp.scaleY / 18;
+    ctx.scale(tileZoomX, tileZoomY);
+    ctx.fillStyle = getTableSurfacePattern(ctx, state.terrainTheme ?? 'balanced', triggerRedrawOnLoad);
+    ctx.fillRect(0, 0, state.tableWidth * 18, state.tableHeight * 18);
+  } else {
+    ctx.fillStyle = '#131c2b';
+    ctx.fillRect(0, 0, tw, th);
+  }
+  ctx.restore();
 
   // Deployment zones (respecting selected DeploymentLayout)
   drawDeploymentZones(ctx, state, tx, ty, tw, th, vp);
