@@ -627,6 +627,10 @@ describe('combat engine & AI', () => {
     };
     assert.equal(evaluateModelLOS(shooter, behindTrench, [forest]).status, 'blocked');
     assert.equal(evaluateModelLOS(shooter, insideTrench, [forest]).status, 'cover');
+    // Shooting OUT of Cover (standing inside or hugging edge) must NOT grant Cover to target outside!
+    const shooterInForest = { id: 'sf', x: 15, y: 20, radius: 0.6 };
+    const openTarget = { id: 'ot', x: 26, y: 20, radius: 0.6 };
+    assert.equal(evaluateModelLOS(shooterInForest, openTarget, [forest]).status, 'clear');
 
     // Blast(3) ignores Cover
     const flamerUnit = parseRosterToUnits(`Support [1] Q4+ D4+ | 60pts |\nFlamer (18", A1, Blast(3))`, 'player', 'skirmish', 48, 48)[0];

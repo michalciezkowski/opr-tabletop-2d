@@ -212,8 +212,8 @@ export function evaluateModelLOS(
     // Dense terrain: can see into/out of it, but NOT through it to the other side
     const blockedByDense = denseTerrains.some(
       (t) =>
-        !pointInTerrain(from, t) &&
-        !pointInTerrain(to, t) &&
+        !circleIntersectsTerrain(from, shooter.radius + 0.1, t) &&
+        !circleIntersectsTerrain(to, target.radius + 0.1, t) &&
         segmentIntersectsTerrain(sFrom, sTo, t),
     );
     if (blockedByDense) {
@@ -227,7 +227,8 @@ export function evaluateModelLOS(
       circleIntersectsTerrain(to, target.radius * 0.5, t),
     );
     const rayCrossesCover = coverTerrains.some((t) => {
-      if (pointInTerrain(from, t) && !pointInTerrain(to, t)) {
+      // Shooting OUT of Cover you stand in / hug does NOT grant Cover to an enemy outside it
+      if (circleIntersectsTerrain(from, shooter.radius + 0.15, t) && !circleIntersectsTerrain(to, target.radius * 0.5, t)) {
         return false;
       }
       return segmentIntersectsTerrain(sFrom, sTo, t);
