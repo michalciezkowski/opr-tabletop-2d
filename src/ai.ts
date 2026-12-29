@@ -20,6 +20,7 @@ import {
 import {
   disembarkUnitFromTransport,
   evictUnitFromBlocking,
+  faceUnitToward,
   getEffectiveMaxMove,
   getUnitCentroid,
   moveUnitOrModel,
@@ -307,6 +308,7 @@ function fireAllRangedWeapons(
         ? pickBestRangedTarget(unit, weapon, enemies, state)?.enemy ?? null
         : target;
     if (!actualTarget) continue;
+    faceUnitToward(unit, actualTarget);
     const plan = buildAttackPlan(unit, actualTarget, weapon, state.terrains, state.units);
     const res = resolveAutoAttack(plan, actualTarget, rng);
     unit.usedWeaponIds.push(weapon.id);
@@ -696,6 +698,7 @@ export function runAiActivation(
         isFlying,
       );
       moveFormationAlongPath(unit, path, state, true);
+      faceUnitToward(unit, nearest.enemy);
       unit.currentAction = 'charge';
 
       // On Charge: use ALL Assault ranged weapons AND all melee weapons!

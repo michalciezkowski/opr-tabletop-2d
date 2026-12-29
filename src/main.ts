@@ -30,6 +30,7 @@ import {
   disembarkUnitFromTransport,
   embarkUnitInTransport,
   evictUnitFromBlocking,
+  faceUnitToward,
   getEffectiveMaxMove,
   getTransportUsedSlots,
   getUnitCentroid,
@@ -666,7 +667,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         ? `
           <div class="row">
             <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
-              🎲 Rzuć tą bronią (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+              🎲 Atakuj (${plan.totalAttacks} kości na ${plan.hitTarget}+)
             </button>
             ${
               eligibleOtherWeapons.length >= 2
@@ -1190,6 +1191,7 @@ function attachCanvasEvents(): void {
         !e.altKey
       ) {
         state.targetUnitId = hitModel.unit.id;
+        faceUnitToward(prevSelected, hitModel.unit);
         saveState();
         renderApp();
         return;
@@ -1965,6 +1967,9 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'execute-auto-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
       const target = state.units.find((u) => u.id === state.targetUnitId);
+      if (attacker && target && attacker.side !== target.side) {
+        faceUnitToward(attacker, target);
+      }
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
@@ -2027,6 +2032,9 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'execute-all-auto-attacks': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
       const target = state.units.find((u) => u.id === state.targetUnitId);
+      if (attacker && target && attacker.side !== target.side) {
+        faceUnitToward(attacker, target);
+      }
       const selectedWeapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
@@ -2086,6 +2094,9 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'execute-manual-attack': {
       const attacker = state.units.find((u) => u.id === state.selectedUnitId);
       const target = state.units.find((u) => u.id === state.targetUnitId);
+      if (attacker && target && attacker.side !== target.side) {
+        faceUnitToward(attacker, target);
+      }
       const weapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !weapon || attacker.side === target.side) return;

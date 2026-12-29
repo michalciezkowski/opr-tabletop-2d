@@ -1,0 +1,190 @@
+import { getAtlasImage } from './atlas.ts';
+import { unitHasRule } from './parser.ts';
+import type { ModelToken, TabletopUnit } from './types.ts';
+
+export type MiniatureSpriteKey =
+  | 'infantry_ranged'
+  | 'infantry_melee'
+  | 'heavy_infantry'
+  | 'hero'
+  | 'flying'
+  | 'biker'
+  | 'walker'
+  | 'tank'
+  | 'sister_canoness'
+  | 'sister_warrior'
+  | 'sister_support'
+  | 'sister_assault'
+  | 'orc_boss'
+  | 'orc_boy'
+  | 'orc_loota'
+  | 'orc_walker';
+
+export function getDefaultFacing(unit: TabletopUnit): number {
+  return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+}
+
+/**
+ * Automatically maps any ArmyForge unit/model to one of the 8 grimdark 2.5D standee sprites.
+ */
+export function classifyMiniatureSpriteKey(
+  unit: TabletopUnit,
+  model: ModelToken,
+): MiniatureSpriteKey {
+  const n = unit.name.toLowerCase();
+  const isTank =
+    unit.transportCapacity !== null ||
+    /\b(tank|apc|truck|vehicle|battlewagon|land raider|rhino|chimera|gunship|barge)\b/i.test(n) ||
+    (model.maxWounds >= 9 &&
+      !unitHasRule(unit, /\bHero\b/i) &&
+      !/\b(walker|mech|titan|suit|dread)\b/i.test(n));
+  const isWalker =
+    /\b(walker|exo-suit|dreadnought|mech|titan|oni|suit|golem|giant|monster|dread)\b/i.test(n) ||
+    (model.maxWounds >= 6 && unit.models.length <= 3 && !unitHasRule(unit, /\bHero\b/i) && !isTank);
+  const isBiker = /\b(biker|bike|cavalry|rider|speeder|jetbike|steed|hound|buggy)\b/i.test(n);
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isHero = model.label === 'H' || (unit.models.length === 1 && unitHasRule(unit, /\bHero\b/i));
+
+  // Faction-specific sprites: Blessed Sisters (Adeptas Sororitas)
+  const isSister =
+    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor)\b/i.test(n) ||
+    unitHasRule(unit, /\bDevout\b/i);
+  if (isSister) {
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (isBiker) return 'biker';
+    if (isFlying) return 'sister_assault';
+    if (isHero || /\b(canoness|superior)\b/i.test(n)) return 'sister_canoness';
+    if (
+      /\bsupport\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(flamer|heavy|melta)\b/i.test(w.name))
+    ) {
+      return 'sister_support';
+    }
+    return 'sister_warrior';
+  }
+
+  // Faction-specific sprites: Orc Marauders / Greenskins
+  const isOrc =
+    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Ferocious|Bad Shot)\b/i);
+  if (isOrc) {
+    if (isWalker) return 'orc_walker';
+    if (isTank) return 'tank';
+    if (isBiker) return 'biker';
+    if (isHero || /\bboss\b/i.test(n)) return 'orc_boss';
+    if (
+      /\b(loota|flash|gunner)\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(heavy machinegun|deffgun|big shoota|rocket)\b/i.test(w.name))
+    ) {
+      return 'orc_loota';
+    }
+    return 'orc_boy';
+  }
+
+  // Generic grimdark sci-fi archetypes for any other ArmyForge faction
+  if (isTank) return 'tank';
+  if (isWalker) return 'walker';
+  if (isBiker) return 'biker';
+  if (isFlying) return 'flying';
+  if (isHero) return 'hero';
+  if (model.maxWounds >= 3) return 'heavy_infantry';
+  const hasRanged = unit.weapons.some((w) => w.range > 12 || (w.range > 0 && w.attacks >= 2));
+  const hasOnlyShortOrMelee =
+    !hasRanged &&
+    unit.weapons.some((w) => w.range === 0 && (w.attacks >= 2 || /sword|axe|claw|blade|chainsword/i.test(w.name)));
+  return hasOnlyShortOrMelee ? 'infantry_melee' : 'infantry_ranged';
+}
+
+/**
+ * Draws a subtle directional facing chevron on the rim of a 2.5D model base.
+ */
+export function drawFacingChevron25d(
+  ctx: CanvasRenderingContext2D,
+  unit: TabletopUnit,
+  model: ModelToken,
+  cx: number,
+  topY: number,
+  rx: number,
+  ry: number,
+): void {
+  const facing = model.facing ?? getDefaultFacing(unit);
+  const fx = Math.cos(facing);
+  const fy = Math.sin(facing);
+  const tipX = cx + fx * (rx + Math.max(4, rx * 0.28));
+  const tipY = topY + fy * (ry + Math.max(3, ry * 0.28));
+  const spread = 0.34;
+  const b1x = cx + Math.cos(facing - spread) * (rx * 0.94);
+  const b1y = topY + Math.sin(facing - spread) * (ry * 0.94);
+  const b2x = cx + Math.cos(facing + spread) * (rx * 0.94);
+  const b2y = topY + Math.sin(facing + spread) * (ry * 0.94);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(b1x, b1y);
+  ctx.lineTo(b2x, b2y);
+  ctx.closePath();
+  ctx.fillStyle = unit.side === 'player' ? '#7dd3fc' : '#fca5a5';
+  ctx.fill();
+  ctx.strokeStyle = '#020617';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Renders the painted 2.5D acrylic standee miniature standing on top of its faction base,
+ * flipping horizontally according to `model.facing` and hovering when `Flying`.
+ */
+export function drawStandeeMiniature25d(
+  ctx: CanvasRenderingContext2D,
+  unit: TabletopUnit,
+  model: ModelToken,
+  cx: number,
+  topY: number,
+  rx: number,
+  ry: number,
+  onLoad?: () => void,
+): boolean {
+  const key = classifyMiniatureSpriteKey(unit, model);
+  const img = getAtlasImage(key, onLoad);
+  if (!img) return false;
+
+  const facing = model.facing ?? getDefaultFacing(unit);
+  const flipLeft = Math.cos(facing) < -0.15;
+  const isFlying = key === 'flying' || key === 'sister_assault';
+  const isVehicle = key === 'tank' || key === 'biker';
+  const isBig = key === 'walker' || key === 'orc_walker' || key === 'tank';
+
+  // Scale standee height cleanly relative to base radius
+  const heightMult =
+    isBig ? 2.55 : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' ? 2.75 : isVehicle ? 2.25 : 2.45;
+  const drawH = Math.max(22, rx * heightMult);
+  const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const drawW = drawH * aspect;
+
+  // Hover lift for Flying units with shadow on base
+  const liftY = isFlying ? rx * 0.55 : 0;
+  const footY = topY + ry * 0.3 - liftY;
+
+  ctx.save();
+  if (isFlying) {
+    ctx.beginPath();
+    ctx.ellipse(cx, topY, rx * 0.52, ry * 0.42, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+    ctx.fill();
+  }
+
+  if (unit.activity === 'activated') {
+    ctx.globalAlpha = 0.72;
+  }
+
+  ctx.translate(cx, footY);
+  if (flipLeft) {
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(img, -drawW / 2, -drawH, drawW, drawH);
+  ctx.restore();
+  return true;
+}
