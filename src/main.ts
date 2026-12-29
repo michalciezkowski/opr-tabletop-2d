@@ -40,7 +40,7 @@ import {
   evaluateUnitLOS,
   pointInTerrain,
 } from './geometry.ts';
-import { detectScaleFromRoster, parseRosterToUnits } from './parser.ts';
+import { detectScaleFromRoster, parseRosterToUnits, unitHasRule } from './parser.ts';
 import {
   DEMO_FULL_AI,
   DEMO_FULL_PLAYER,
@@ -52,6 +52,7 @@ import {
   DEPLOYMENT_LAYOUTS,
   TERRAIN_META,
   TERRAIN_THEMES,
+  clampToDeploymentZone,
   createDefaultObjectives,
   deployUnitsInZones,
   formatTerrainTraits,
@@ -390,21 +391,31 @@ function renderDeploySidebar(): string {
   const themeLabel =
     TERRAIN_THEMES.find((t) => t.id === (state.terrainTheme ?? 'balanced'))?.label ??
     'Klasyczny';
+  const specialDeployUnits = state.units
+    .filter((u) => u.side === 'player' && unitHasRule(u, /\b(Scout|Ambush|Infiltrate|Vanguard)\b/i))
+    .map((u) => u.name);
+
   return `
-    <div class="card">
+    <div class="card" style="border-color:var(--accent);">
       <h2>🎯 Faza Rozstawienia (przed Rundą 1)</h2>
       <p class="muted" style="margin-top:0;">
         Stół: <strong>${escapeHtml(themeLabel)}</strong><br/>
         Strefy: <strong>${escapeHtml(layoutLabel)}</strong>
       </p>
       <p class="small">
-        Jednostki zostały rozstawione losowo w swoich strefach. Przed startem Rundy 1 możesz swobodnie <strong>przeciągać i przestawiać</strong> dowolne modele na mapie.
+        Ustaw swoje jednostki wewnątrz <strong>niebieskiej strefy rozstawienia</strong> (wyjście poza strefę jest zablokowane, chyba że jednostka ma <code>Scout</code> / <code>Ambush</code> / <code>Infiltrate</code>).
       </p>
+      ${
+        specialDeployUnits.length > 0
+          ? `<div class="small" style="color:#93c5fd;margin-bottom:8px;">🔭 Rozszerzone rozstawienie: <strong>${escapeHtml(specialDeployUnits.join(', '))}</strong></div>`
+          : ''
+      }
       <div class="row" style="margin-bottom:10px;">
-        <button class="btn" data-action="reroll-deploy">🎲 Przelosuj rozstawienie</button>
-        <button class="btn" data-action="go-terrain">🗺️ Popraw teren</button>
+        <button class="btn btn-sm" data-action="regen-terrain">🗺️ Losuj nowy teren</button>
+        <button class="btn btn-sm" data-action="reroll-deploy">🎲 Przelosuj jednostki</button>
+        <button class="btn btn-sm" data-action="go-terrain">✏️ Edytuj teren</button>
       </div>
-      <button class="btn btn-success" style="width:100%;padding:9px;" data-action="roll-first-player-and-start">
+      <button class="btn btn-success" style="width:100%;padding:10px;font-size:13.5px;" data-action="roll-first-player-and-start">
         ⚔️ Losuj 1. gracza i Start Rundy 1
       </button>
     </div>
@@ -1041,6 +1052,28 @@ function attachGlobalDragListeners(): void {
           maxMove,
           state.units,
         );
+        // In Deploy phase: enforce deployment zone boundaries unless unit has Scout (+9") / Ambush / Infiltrate!
+        if (state.phase === 'deploy') {
+          const isUnrestricted = unitHasRule(unit, /\b(Ambush|Infiltrate)\b/i);
+          const extraReach = unitHasRule(unit, /\b(Scout|Vanguard)\b/i) ? 9 : 0;
+          for (const m of unit.models) {
+            if (!m.alive) continue;
+            const c = clampToDeploymentZone(
+              { x: m.x, y: m.y },
+              m.radius,
+              unit.side,
+              state.deploymentLayout ?? 'top_bottom',
+              state.tableWidth,
+              state.tableHeight,
+              extraReach,
+              isUnrestricted,
+            );
+            m.x = c.x;
+            m.y = c.y;
+            m.startX = c.x;
+            m.startY = c.y;
+          }
+        }
       }
     } else if (dragKind === 'terrain' && state.selectedTerrainId) {
       const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
@@ -1142,7 +1175,12 @@ function handleAction(action: string, el: HTMLElement): void {
       const dim = getTableDimensions(sc);
       state.tableWidth = dim.width;
       state.tableHeight = dim.height;
-      state.terrains = generateThemedTerrain(sc, state.terrainTheme ?? 'balanced');
+      state.terrains = generateThemedTerrain(
+        sc,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout ?? 'top_bottom',
+      );
       state.objectives = createDefaultObjectives(sc, state.terrains);
       saveState();
       renderApp();
@@ -1152,7 +1190,12 @@ function handleAction(action: string, el: HTMLElement): void {
       syncSetupTextareas();
       const th = (el.dataset.theme as TerrainTheme) || 'balanced';
       state.terrainTheme = th;
-      state.terrains = generateThemedTerrain(state.scale, th);
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        th,
+        Math.random,
+        state.deploymentLayout ?? 'top_bottom',
+      );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
       saveState();
       renderApp();
@@ -1161,6 +1204,15 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'set-layout': {
       syncSetupTextareas();
       state.deploymentLayout = (el.dataset.layout as DeploymentLayout) || 'top_bottom';
+      if ((state.terrainTheme ?? 'balanced') === 'space_hulk') {
+        state.terrains = generateThemedTerrain(
+          state.scale,
+          'space_hulk',
+          Math.random,
+          state.deploymentLayout,
+        );
+        state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      }
       saveState();
       renderApp();
       return;
@@ -1230,8 +1282,22 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'regen-terrain': {
       pushUndo();
-      state.terrains = generateThemedTerrain(state.scale, state.terrainTheme ?? 'balanced');
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout ?? 'top_bottom',
+      );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      if (state.phase === 'deploy' && state.units.length > 0) {
+        deployUnitsInZones(
+          state.units,
+          state.deploymentLayout ?? 'top_bottom',
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+        );
+      }
       state.selectedTerrainId = null;
       saveState();
       renderApp();

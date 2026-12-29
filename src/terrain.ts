@@ -127,6 +127,7 @@ export function generateThemedTerrain(
   scale: GameScale,
   theme: TerrainTheme = 'balanced',
   rng: () => number = Math.random,
+  layout: DeploymentLayout = 'top_bottom',
 ): TerrainPiece[] {
   const { width, height } = getTableDimensions(scale);
   const pieces: TerrainPiece[] = [];
@@ -212,17 +213,19 @@ export function generateThemedTerrain(
   }
 
   if (theme === 'space_hulk') {
-    // Procedural Space Hulk deck with 180-degree POINT SYMMETRY (through table center):
-    // Narrow corridors = 1 cell (~2.4" wide, 1x 32mm model)
-    // Wide corridors & rooms = 2-3 cells (~4.8"-7.2" wide, up to 4x 32mm models abreast)
-    const topRoomY = 7.5; // AI staging bay: y in [0, 7.5]
-    const botRoomY = height - 7.5; // Player staging bay: y in [H-7.5, H]
-    const midH = botRoomY - topRoomY; // 33"
+    // Procedural Space Hulk deck with 180-degree POINT SYMMETRY (through table center),
+    // automatically oriented to match DeploymentLayout (top_bottom vs left_right vs corners/diagonal)!
+    const isHorizontal = layout === 'left_right';
+    const margin = 7.5;
+    const areaX0 = isHorizontal ? margin : 0;
+    const areaY0 = isHorizontal ? 0 : margin;
+    const areaW = isHorizontal ? width - margin * 2 : width;
+    const areaH = isHorizontal ? height : height - margin * 2;
 
-    const cols = Math.round(width / 2.4); // 20 (skirmish) or 30 (full)
-    const rows = 13; // ~2.54" per row
-    const cellW = width / cols;
-    const cellH = midH / rows;
+    const cols = Math.max(10, Math.round(areaW / 2.4));
+    const rows = Math.max(10, Math.round(areaH / 2.45));
+    const cellW = areaW / cols;
+    const cellH = areaH / rows;
 
     // 1 = solid hull wall, 0 = open corridor / room
     const grid: number[][] = Array.from({ length: rows }, () => Array(cols).fill(1));
@@ -269,22 +272,38 @@ export function generateThemedTerrain(
     const midC = Math.floor(cols / 2);
 
     // 1) Central command chamber (3x3 or 4x3 cells -> ~7.2"x7.5", fits 4+ models abreast)
-    const centerW = cols >= 26 ? 4 : 3;
-    carveRectSym(midR - 1, midC - Math.floor(centerW / 2), 3, centerW);
+    const centerW = cols >= 24 ? 4 : 3;
+    const centerH = rows >= 18 ? 4 : 3;
+    carveRectSym(
+      midR - Math.floor(centerH / 2),
+      midC - Math.floor(centerW / 2),
+      centerH,
+      centerW,
+    );
 
-    // 2) Random rooms in the upper half (mirrored by point into lower half -> 4 to 6 side rooms!)
-    const roomCount = cols >= 26 ? 3 : 2;
+    // 2) Random rooms in one half (mirrored by point into opposite half -> 4 to 6 side rooms!)
+    const roomCount = Math.max(cols, rows) >= 24 ? 3 : 2;
     const roomCenters: Array<{ r: number; c: number }> = [];
     for (let i = 0; i < roomCount; i++) {
-      const rw = 2 + Math.floor(rng() * 2); // 2 or 3 cells wide (4.8" - 7.2")
-      const rh = 2 + Math.floor(rng() * 2); // 2 or 3 cells tall
-      const segW = Math.floor((cols - 4) / roomCount);
-      const cMin = 1 + i * segW;
-      const cMax = Math.max(cMin, Math.min(cols - rw - 1, cMin + segW - rw));
-      const c0 = cMin + Math.floor(rng() * (cMax - cMin + 1));
-      const r0 = 1 + Math.floor(rng() * Math.max(1, midR - rh));
-      carveRectSym(r0, c0, rh, rw);
-      roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
+      const rw = 2 + Math.floor(rng() * 2);
+      const rh = 2 + Math.floor(rng() * 2);
+      if (isHorizontal) {
+        const segH = Math.floor((rows - 4) / roomCount);
+        const rMin = 1 + i * segH;
+        const rMax = Math.max(rMin, Math.min(rows - rh - 1, rMin + segH - rh));
+        const r0 = rMin + Math.floor(rng() * (rMax - rMin + 1));
+        const c0 = 1 + Math.floor(rng() * Math.max(1, midC - rw));
+        carveRectSym(r0, c0, rh, rw);
+        roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
+      } else {
+        const segW = Math.floor((cols - 4) / roomCount);
+        const cMin = 1 + i * segW;
+        const cMax = Math.max(cMin, Math.min(cols - rw - 1, cMin + segW - rw));
+        const c0 = cMin + Math.floor(rng() * (cMax - cMin + 1));
+        const r0 = 1 + Math.floor(rng() * Math.max(1, midR - rh));
+        carveRectSym(r0, c0, rh, rw);
+        roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
+      }
     }
 
     // 3) Connect each room to the central chamber (mix of narrow 1-model & wide corridors)
@@ -297,22 +316,42 @@ export function generateThemedTerrain(
       carveLPathSym(roomCenters[i].r, roomCenters[i].c, roomCenters[i + 1].r, roomCenters[i + 1].c, false);
     }
 
-    // 5) Carve 3 asymmetrical entrances from the top staging bay (point-mirrored to bottom bay!)
-    const entryCols = [
-      1 + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
-      Math.floor(cols * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.24))),
-      Math.floor(cols * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
-    ];
-    entryCols.forEach((ec, idx) => {
-      const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
-      carveLPathSym(0, Math.min(cols - 2, ec), target.r, target.c, idx === 1);
-    });
-
-    // 6) One extra random cross-corridor for interesting flanking loops
-    const loopR = 2 + Math.floor(rng() * Math.max(1, midR - 2));
-    const loopC1 = 1 + Math.floor(rng() * Math.floor(cols * 0.3));
-    const loopC2 = cols - 2 - Math.floor(rng() * Math.floor(cols * 0.3));
-    carveLPathSym(loopR, loopC1, loopR, loopC2, false);
+    // 5) Carve 3 asymmetrical entrances from the staging bay (oriented to match deployment layout!)
+    if (isHorizontal) {
+      const entryRows = [
+        1 + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.22))),
+        Math.floor(rows * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.24))),
+        Math.floor(rows * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.22))),
+      ];
+      entryRows.forEach((er, idx) => {
+        const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
+        carveLPathSym(Math.min(rows - 2, er), 0, target.r, target.c, idx === 1);
+      });
+      // Extra cross-corridor between top & bottom
+      const loopC = 2 + Math.floor(rng() * Math.max(1, midC - 2));
+      const loopR1 = 1 + Math.floor(rng() * Math.floor(rows * 0.3));
+      const loopR2 = rows - 2 - Math.floor(rng() * Math.floor(rows * 0.3));
+      carveLPathSym(loopR1, loopC, loopR2, loopC, false);
+    } else {
+      const entryCols = [
+        1 + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
+        Math.floor(cols * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.24))),
+        Math.floor(cols * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
+      ];
+      entryCols.forEach((ec, idx) => {
+        const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
+        carveLPathSym(0, Math.min(cols - 2, ec), target.r, target.c, idx === 1);
+      });
+      const loopR = 2 + Math.floor(rng() * Math.max(1, midR - 2));
+      const loopC1 = 1 + Math.floor(rng() * Math.floor(cols * 0.3));
+      const loopC2 = cols - 2 - Math.floor(rng() * Math.floor(cols * 0.3));
+      carveLPathSym(loopR, loopC1, loopR, loopC2, false);
+      // For diagonal / corners layouts, also carve side airlocks on left/right edges!
+      if (layout === 'corners' || layout === 'diagonal') {
+        const sideR = 2 + Math.floor(rng() * Math.max(2, midR - 2));
+        carveLPathSym(sideR, 0, roomCenters[0]?.r ?? midR, roomCenters[0]?.c ?? midC, false);
+      }
+    }
 
     // 7) Greedy rectangle merging of solid hull cells -> clean minimal set of wall pieces
     const visited: boolean[][] = Array.from({ length: rows }, () => Array(cols).fill(false));
@@ -339,10 +378,10 @@ export function generateThemedTerrain(
             visited[rr][cc] = true;
           }
         }
-        const x1 = c * cellW;
-        const x2 = (maxC + 1) * cellW;
-        const y1 = topRoomY + r * cellH;
-        const y2 = topRoomY + (maxR + 1) * cellH;
+        const x1 = areaX0 + c * cellW;
+        const x2 = areaX0 + (maxC + 1) * cellW;
+        const y1 = areaY0 + r * cellH;
+        const y2 = areaY0 + (maxR + 1) * cellH;
         add(
           'Kadłub',
           'blocking',
@@ -361,15 +400,15 @@ export function generateThemedTerrain(
     add('Konsola', 'cover', 'rect', ['cover'], width / 2, height / 2, 2.4, 1.4, 0);
     if (roomCenters.length > 0) {
       const r0 = roomCenters[0];
-      const rx = (r0.c + 0.5) * cellW;
-      const ry = topRoomY + (r0.r + 0.5) * cellH;
+      const rx = areaX0 + (r0.c + 0.5) * cellW;
+      const ry = areaY0 + (r0.r + 0.5) * cellH;
       add('Barykada', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.2, 0);
       add('Barykada', 'cover', 'rect', ['cover'], width - rx, height - ry, 2.2, 1.2, 0);
     }
     if (roomCenters.length > 1) {
       const r1 = roomCenters[1];
-      const rx = (r1.c + 0.5) * cellW;
-      const ry = topRoomY + (r1.r + 0.5) * cellH;
+      const rx = areaX0 + (r1.c + 0.5) * cellW;
+      const ry = areaY0 + (r1.r + 0.5) * cellH;
       add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.4, 2.4, 0);
       add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width - rx, height - ry, 2.4, 2.4, 0);
     }
@@ -543,6 +582,72 @@ export function sampleDeploymentPoint(
   // Default: 'top_bottom' (classic 12" long edges)
   const y = side === 'ai' ? randRange(3.5, 9.5, rng) : randRange(tableH - 9.5, tableH - 3.5, rng);
   const x = Math.max(4, Math.min(tableW - 4, 4 + frac * (tableW - 8) + jitter()));
+  return { x, y };
+}
+
+/**
+ * Clamps a model position inside its side's deployment zone during the Deploy phase.
+ * Supports OPR Scout (+9" beyond zone) and Ambush/Infiltrate (anywhere on table).
+ */
+export function clampToDeploymentZone(
+  pt: Vec2,
+  radius: number,
+  side: FactionSide,
+  layout: DeploymentLayout,
+  tableW: number,
+  tableH: number,
+  extraReachInches = 0,
+  unrestricted = false,
+): Vec2 {
+  let x = Math.max(radius, Math.min(tableW - radius, pt.x));
+  let y = Math.max(radius, Math.min(tableH - radius, pt.y));
+  if (unrestricted) return { x, y };
+
+  if (layout === 'left_right') {
+    const depth = Math.min(tableW - radius * 2, 12 + extraReachInches);
+    if (side === 'ai') x = Math.min(depth - radius, x);
+    else x = Math.max(tableW - depth + radius, x);
+    return { x, y };
+  }
+
+  if (layout === 'corners') {
+    const qw = Math.min(tableW - radius * 2, tableW * 0.42 + extraReachInches);
+    const qh = Math.min(tableH - radius * 2, tableH * 0.42 + extraReachInches);
+    if (side === 'ai') {
+      x = Math.min(qw - radius, x);
+      y = Math.min(qh - radius, y);
+    } else {
+      x = Math.max(tableW - qw + radius, x);
+      y = Math.max(tableH - qh + radius, y);
+    }
+    return { x, y };
+  }
+
+  if (layout === 'diagonal') {
+    const extraFrac = extraReachInches / Math.min(tableW, tableH);
+    const s = x / tableW + y / tableH;
+    if (side === 'ai') {
+      const maxS = Math.min(1.8, 0.72 + extraFrac);
+      if (s > maxS) {
+        const excess = (s - maxS) / 2;
+        x = Math.max(radius, x - excess * tableW);
+        y = Math.max(radius, y - excess * tableH);
+      }
+    } else {
+      const minS = Math.max(0.2, 1.28 - extraFrac);
+      if (s < minS) {
+        const deficit = (minS - s) / 2;
+        x = Math.min(tableW - radius, x + deficit * tableW);
+        y = Math.min(tableH - radius, y + deficit * tableH);
+      }
+    }
+    return { x, y };
+  }
+
+  // Default: 'top_bottom'
+  const depth = Math.min(tableH - radius * 2, 12 + extraReachInches);
+  if (side === 'ai') y = Math.min(depth - radius, y);
+  else y = Math.max(tableH - depth + radius, y);
   return { x, y };
 }
 

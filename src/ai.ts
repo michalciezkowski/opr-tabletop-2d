@@ -10,6 +10,7 @@ import {
 import type { AttackResolution } from './combat.ts';
 import {
   circleIntersectsTerrain,
+  computePathDistance,
   distBaseToBase,
   distPoints,
   evaluateUnitLOS,
@@ -428,7 +429,10 @@ export function runAiActivation(
         ),
     );
 
-  // Choose strategic destination: prefer an uncaptured objective WITHOUT another AI unit already on it (anti-traffic-jam!)
+  // Choose strategic destination:
+  // 1) Prefer uncaptured objectives WITHOUT another AI unit already on them (anti-traffic-jam)
+  // 2) Within those, prefer objectives in the unit's OWN lane/zone (Left / Center / Right) first!
+  // 3) Sort by real A* path distance around Blocking walls (not straight-line ruler distance!)
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
   const otherAiUnits = state.units.filter(
     (u) => u.side === 'ai' && u.id !== unit.id && u.activity !== 'destroyed',
@@ -440,16 +444,46 @@ export function runAiActivation(
       ),
     );
 
+  const getLane = (pt: Vec2): number => {
+    const isHoriz = state.deploymentLayout === 'left_right';
+    const coord = isHoriz ? pt.y : pt.x;
+    const span = isHoriz ? state.tableHeight : state.tableWidth;
+    if (coord < span / 3) return 0;
+    if (coord > (span * 2) / 3) return 2;
+    return 1;
+  };
+
+  const myLane = getLane(centroid);
   const unoccupiedOpenObjectives = openObjectives.filter((o) => !isObjOccupiedByOtherAi(o));
-  const candidateObjectives =
+  const basePool =
     unoccupiedOpenObjectives.length > 0 ? unoccupiedOpenObjectives : openObjectives;
+  const sameLaneObjectives = basePool.filter((o) => getLane(o) === myLane);
+  const candidateObjectives = sameLaneObjectives.length > 0 ? sameLaneObjectives : basePool;
 
   let goalPoint: Vec2 | null = null;
   let goalLabel = '';
 
   if (candidateObjectives.length > 0) {
     const sortedObj = [...candidateObjectives].sort(
-      (a, b) => distPoints(centroid, a) - distPoints(centroid, b),
+      (a, b) =>
+        computePathDistance(
+          centroid,
+          a,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        ) -
+        computePathDistance(
+          centroid,
+          b,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        ),
     );
     goalPoint = findFreeFormationCenter({ x: sortedObj[0].x, y: sortedObj[0].y }, unit, state);
     goalLabel = `znacznik #${sortedObj[0].id}`;
