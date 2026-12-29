@@ -3155,11 +3155,13 @@ function moveFormationAlongPath(
   unit              ,
   path        ,
   state               ,
+  isCharge = false,
 )       {
   if (path.length < 2) return;
   const start = path[0];
   const rawEnd = path[path.length - 1];
-  const safeEnd = findFreeFormationCenter(rawEnd, unit, state);
+  // On Charge, move directly into base-to-base contact without pushing away into a wide ring!
+  const safeEnd = isCharge ? rawEnd : findFreeFormationCenter(rawEnd, unit, state);
   const dx = safeEnd.x - start.x;
   const dy = safeEnd.y - start.y;
   moveUnitOrModel(unit, null, dx, dy, state.terrains, state.tableWidth, state.tableHeight, undefined, state.units);
@@ -3436,9 +3438,28 @@ function runAiActivation(
   }
 
   // 1) CHARGE decision:
-  // - If enemy is in Charge range AND unit has Assault weapons -> ALWAYS Charge (fires Assault + Melee!)
-  // - Otherwise compare expected Charge damage vs expected Ranged damage (pick whichever deals more)
-  if (meleeWeapons.length > 0 && nearest && nearest.distance <= rushMax + 0.5) {
+  //    Verify REAL A* path distance around Blocking walls (never charge through a wall out of reach!)
+  const enemyCenterForCharge = nearest ? getUnitCentroid(nearest.enemy) : null;
+  const enemyLeadRadius = nearest?.enemy.models.find((m) => m.alive)?.radius ?? 0.63;
+  const realChargeDist =
+    nearest && enemyCenterForCharge
+      ? Math.max(
+          0,
+          computePathDistance(
+            centroid,
+            enemyCenterForCharge,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          ) -
+            leadRadius -
+            enemyLeadRadius,
+        )
+      : Infinity;
+
+  if (meleeWeapons.length > 0 && nearest && realChargeDist <= rushMax + 0.25) {
     const chargeDmg = estimateChargeDamage(nearest.enemy);
     const rangedDmg = estimateCurrentRangedDamage();
     const shouldCharge =
@@ -3447,7 +3468,7 @@ function runAiActivation(
     if (shouldCharge) {
       const enemyCenter = getUnitCentroid(nearest.enemy);
       const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
-      const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius * 2 + 0.3));
+      const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius + enemyLeadRadius + 0.08));
       const chargeDest       = {
         x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
         y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
@@ -3462,7 +3483,7 @@ function runAiActivation(
         state.tableHeight,
         isFlying,
       );
-      moveFormationAlongPath(unit, path, state);
+      moveFormationAlongPath(unit, path, state, true);
       unit.currentAction = 'charge';
 
       // On Charge: use ALL Assault ranged weapons AND all melee weapons!
