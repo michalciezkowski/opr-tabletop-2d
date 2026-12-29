@@ -484,13 +484,17 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         (selectedWeapon.range > 0 && !isAssaultWeapon(selectedWeapon) && (isRushing || isInMelee))),
   );
 
+  const playerLockedByAiTurn = unit.side === 'player' && isPlayerTurnLocked();
+
   let combatHtml = isActivated
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
-    : isShaken
-      ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
-      : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
+    : playerLockedByAiTurn
+      ? `<div class="small" style="color:#fca5a5;margin-top:6px;">🔴 <strong>Teraz tura AI</strong> — kliknij <strong>🤖 Wykonaj Ruch AI</strong>, zanim aktywujesz kolejną swoją jednostkę.</div>`
+      : isShaken
+        ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
+        : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
-  if (target && selectedWeapon && !isActivated && !isShaken) {
+  if (target && selectedWeapon && !isActivated && !isShaken && !playerLockedByAiTurn) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains, state.units);
     const los = evaluateUnitLOS(
@@ -629,8 +633,8 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
           isActivated
             ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
             : isShaken
-              ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}">🛡️ Odpocznij (zdejmij Shaken)</button>`
-              : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ aktywację</button>`
+              ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
+              : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -642,6 +646,12 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       ${combatHtml}
     </div>
   `;
+}
+
+function isPlayerTurnLocked(): boolean {
+  if (state.phase !== 'play') return false;
+  const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
+  return state.turnSide === 'ai' && readyAi > 0;
 }
 
 function getCommittedActiveUnit(): TabletopUnit | null {
@@ -725,8 +735,9 @@ function renderPlaySidebar(): string {
     <div class="card">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
-        <span class="pill pill-player">🔵 Znaczniki: ${playerObj}</span>
-        <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
+        <span class="pill ${isPlayerTurnLocked() ? 'pill-ai' : 'pill-player'}">
+          ${roundDone ? '✓ Koniec rundy' : isPlayerTurnLocked() ? '🔴 Tura AI' : '🔵 Tura Gracza'}
+        </span>
       </div>
       <div class="row">
         <button
@@ -954,7 +965,8 @@ function attachCanvasEvents(): void {
       if (
         hitModel.unit.side === 'player' &&
         hitModel.unit.activity === 'ready' &&
-        state.phase === 'play'
+        state.phase === 'play' &&
+        !isPlayerTurnLocked()
       ) {
         hitModel.unit.activity = 'active';
         snapshotUnitStartPositions(hitModel.unit);
@@ -962,12 +974,13 @@ function attachCanvasEvents(): void {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated, Shaken, or units that already attacked cannot be dragged in play phase
+      // Hard lock: activated, Shaken, already attacked, or waiting for AI turn cannot be dragged in play phase
       if (
         state.phase === 'play' &&
         (hitModel.unit.activity === 'activated' ||
           hitModel.unit.hasAttacked ||
-          hitModel.unit.morale === 'shaken')
+          hitModel.unit.morale === 'shaken' ||
+          (hitModel.unit.side === 'player' && isPlayerTurnLocked()))
       ) {
         saveState();
         renderApp();
@@ -1438,7 +1451,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (curTarget && curTarget.side === u.side) {
         state.targetUnitId = null;
       }
-      if (u.side === 'player' && u.activity === 'ready') {
+      if (u.side === 'player' && u.activity === 'ready' && !isPlayerTurnLocked()) {
         u.activity = 'active';
         snapshotUnitStartPositions(u);
       }
@@ -1527,6 +1540,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'rally-shaken': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
+      if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
       u.morale = 'normal';
       u.activity = 'activated';
@@ -1541,6 +1555,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'finish-unit-activation': {
       const u = state.units.find((x) => x.id === el.dataset.unitId);
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
+      if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
       u.activity = 'activated';
       if (u.side === 'player') state.turnSide = 'ai';
