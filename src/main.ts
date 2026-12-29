@@ -90,6 +90,7 @@ let undoStack: string[] = [];
 let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
+let pendingFocusUnitId: string | null = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -285,7 +286,7 @@ function renderSetupView(): string {
       <div class="toolbar">
         <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
         <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
-        <button class="btn btn-primary" data-action="open-guide">❓ Jak grać</button>
+        <button class="btn" data-action="open-guide">📖 Ściągawka zasad</button>
       </div>
     </header>
     <div class="setup-container">
@@ -356,6 +357,7 @@ function renderSetupView(): string {
         <div class="row-between">
           <span class="muted">Przed 1. rundą możesz dowolnie przestawić wylosowane jednostki w strefie i rzucić na inicjatywę.</span>
           <div class="row">
+            <button class="btn" data-action="start-tour">❓ Jak grać</button>
             <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu</button>
             <button class="btn btn-primary" data-action="go-deploy">🎲 Rozstawienie i Start</button>
           </div>
@@ -2044,16 +2046,34 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'start-tour': {
       guideOpen = false;
       if (state.phase === 'setup' || state.units.length === 0) {
+        const pEl = document.getElementById('player-roster-input') as HTMLTextAreaElement | null;
+        const aEl = document.getElementById('ai-roster-input') as HTMLTextAreaElement | null;
+        if (pEl && pEl.value.trim()) state.playerRosterRaw = pEl.value;
+        if (aEl && aEl.value.trim()) state.aiRosterRaw = aEl.value;
         if (!state.playerRosterRaw.trim()) state.playerRosterRaw = DEMO_SKIRMISH_PLAYER;
         if (!state.aiRosterRaw.trim()) state.aiRosterRaw = DEMO_SKIRMISH_AI;
         buildBattleFromRosters();
+        autoLoadAiTransports(state.units);
         state.phase = 'play';
         state.turnSide = 'player';
         state.round = 1;
-        saveState();
-      } else if (state.phase === 'terrain') {
+        state.firstFinishedSide = null;
+        addLog('system', '🎓 Uruchomiono tryb samouczka — zaczyna Gracz. Przesuń zaznaczoną jednostkę!');
+      } else if (state.phase === 'terrain' || state.phase === 'deploy') {
+        autoLoadAiTransports(state.units);
         state.phase = 'play';
+        state.turnSide = 'player';
       }
+      const firstPlayer = state.units.find(
+        (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+      );
+      if (firstPlayer) {
+        state.selectedUnitId = firstPlayer.id;
+        state.selectedWeaponId = firstPlayer.weapons[0]?.id ?? null;
+        zoom = 1.65;
+        pendingFocusUnitId = firstPlayer.id;
+      }
+      saveState();
       tourStep = 0;
       renderApp();
       return;
@@ -2109,14 +2129,20 @@ function positionTourOverlay(): void {
     const cardH = card.offsetHeight || 170;
     let cx = r.left - cardW - 18;
     let cy = Math.max(12, Math.min(window.innerHeight - cardH - 12, r.top));
-    if (cx < 12) {
-      cx = r.right + 18;
-    }
-    if (cx + cardW > window.innerWidth - 12) {
-      cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
-      cy = r.bottom + 14;
-      if (cy + cardH > window.innerHeight - 12) {
-        cy = Math.max(12, r.top - cardH - 14);
+    if (step.id === 'canvas') {
+      // Keep the centered player unit completely unobstructed while dragging!
+      cx = Math.max(12, r.right - cardW - 16);
+      cy = Math.max(12, r.top + 14);
+    } else {
+      if (cx < 12) {
+        cx = r.right + 18;
+      }
+      if (cx + cardW > window.innerWidth - 12) {
+        cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
+        cy = r.bottom + 14;
+        if (cy + cardH > window.innerHeight - 12) {
+          cy = Math.max(12, r.top - cardH - 14);
+        }
       }
     }
     card.style.left = `${cx}px`;
@@ -2157,6 +2183,11 @@ function renderApp(): void {
   } else {
     attachCanvasEvents();
     requestAnimationFrame(() => {
+      if (pendingFocusUnitId) {
+        const focusU = state.units.find((u) => u.id === pendingFocusUnitId);
+        pendingFocusUnitId = null;
+        if (focusU) centerCameraOnUnit(focusU);
+      }
       redrawCanvas();
       positionTourOverlay();
     });

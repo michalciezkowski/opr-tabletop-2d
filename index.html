@@ -4875,35 +4875,35 @@ const GUIDE_TABS             = [
 const TOUR_STEPS             = [
   {
     id: 'canvas',
-    title: '1/5 • Stół 2D i ruch oddziałów',
-    body: 'Przeciągnij dowolny model lewym przyciskiem, aby przesunąć cały oddział (modele kleją się do formacji i omijają przeszkody). Przytrzymaj Shift, aby ustawić 1 model. Kółko = zoom, prawy przycisk = przesuwanie mapy.',
+    title: '1/5 • Przesuń swoją pierwszą jednostkę',
+    body: 'Kamera jest już ustawiona na Twoim pierwszym oddziale. Złap niebieski model lewym przyciskiem myszy i przesuń go po stole: zielony okrąg to Advance (możesz po nim strzelać), pomarańczowy to Rush/Charge. Przytrzymaj Shift, by przesunąć 1 model. Gdy ustawisz oddział, kliknij Dalej.',
     selector: '#tabletop-canvas',
   },
   {
     id: 'active-card',
-    title: '2/5 • Panel aktywnej jednostki i atak',
-    body: 'Tu widzisz przebyty dystans, typ ruchu (Advance / Rush / Charge), dostępne bronie oraz podgląd linii LOS i modyfikatorów (AP, Cover, Devout, Piercing Charge). Kliknij wroga na mapie, żeby ustawić cel i zaatakować.',
+    title: '2/5 • Wybierz cel i zaatakuj',
+    body: 'Kliknij czerwoną jednostkę AI na mapie (albo ikonę 🎯 na liście), aby wyznaczyć cel — zobaczysz linię LOS (CLEAR / COVER / BLOCKED). W tym panelu wybierz broń i kliknij 🎲 Atakuj (lub 🔥 Użyj wszystkich broni), a po wszystkim ✓ Zakończ aktywację.',
     selector: '#tour-active-card',
     fallbackSelector: '.sidebar',
   },
   {
-    id: 'roster',
-    title: '3/5 • Lista armii i szybki focus kamery',
-    body: 'Kliknięcie dowolnego oddziału na liście po prawej od razu centruje na nim kamerę i pokazuje jego bronie oraz zasady specjalne — także dla jednostek AI (ikona 🎯 ustawia wroga jako cel).',
-    selector: '#tour-units-panel',
-    fallbackSelector: '.sidebar',
-  },
-  {
     id: 'ai-log',
-    title: '4/5 • Naprzemienna tura AI i Dziennik Bitwy',
-    body: 'Aktywacje są ściśle naprzemienne: po kliknięciu „Zakończ aktywację” uruchamiasz ruch przeciwnika przyciskiem „🤖 Wykonaj Ruch AI”. Wszystkie rzuty kośćmi i testy morale zapisują się w Dzienniku.',
+    title: '3/5 • Naprzemienna tura AI',
+    body: 'Aktywacje są naprzemienne: po zakończeniu ruchu swojej jednostki kliknij 🤖 Wykonaj Ruch AI. Przeciwnik sam wybierze najlepszy znacznik, cel i broń, a szczegółowe rzuty kośćmi pojawią się w Dzienniku Bitwy na dole.',
     selector: '#tour-ai-panel',
     fallbackSelector: '#tour-log-panel',
   },
   {
+    id: 'roster',
+    title: '4/5 • Lista armii i szybki focus kamery',
+    body: 'Kliknięcie dowolnego oddziału na liście (Twojego lub AI) natychmiast centruje na nim kamerę i wyświetla jego bronie oraz zasady specjalne — wygodne przy większych armiach.',
+    selector: '#tour-units-panel',
+    fallbackSelector: '.sidebar',
+  },
+  {
     id: 'scoreboard',
-    title: '5/5 • Wynik, znaczniki, kości i Cofnij',
-    body: 'W górnym pasku śledzisz kontrolę znaczników i punkty VP, przełączasz tryb Auto / Ręczne kości, włączasz Miarkę 📏 oraz w dowolnym momencie cofasz pomyłkę przyciskiem ↩️ Cofnij. Powodzenia na polu bitwy!',
+    title: '5/5 • Znaczniki, wynik VP, kości i Cofnij',
+    body: 'Na koniec każdej z 4 rund przejmujesz znaczniki w promieniu 3". W górnym pasku śledzisz wynik VP, przełączasz Auto / Ręczne kości, Miarkę 📏, ściągawkę ❓ Jak grać oraz ↩️ Cofnij. Powodzenia!',
     selector: '#tour-scoreboard',
     fallbackSelector: '.topbar',
   },
@@ -5376,6 +5376,7 @@ let undoStack           = [];
 let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep                = null;
+let pendingFocusUnitId                = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -5571,7 +5572,7 @@ function renderSetupView()         {
       <div class="toolbar">
         <button class="btn" data-action="load-demo-skirmish">Załaduj Demo Skirmish (GFF 48"×48")</button>
         <button class="btn" data-action="load-demo-full">Załaduj Demo Pełna Skala (GF 72"×48")</button>
-        <button class="btn btn-primary" data-action="open-guide">❓ Jak grać</button>
+        <button class="btn" data-action="open-guide">📖 Ściągawka zasad</button>
       </div>
     </header>
     <div class="setup-container">
@@ -5642,6 +5643,7 @@ function renderSetupView()         {
         <div class="row-between">
           <span class="muted">Przed 1. rundą możesz dowolnie przestawić wylosowane jednostki w strefie i rzucić na inicjatywę.</span>
           <div class="row">
+            <button class="btn" data-action="start-tour">❓ Jak grać</button>
             <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu</button>
             <button class="btn btn-primary" data-action="go-deploy">🎲 Rozstawienie i Start</button>
           </div>
@@ -7330,16 +7332,34 @@ function handleAction(action        , el             )       {
     case 'start-tour': {
       guideOpen = false;
       if (state.phase === 'setup' || state.units.length === 0) {
+        const pEl = document.getElementById('player-roster-input')                              ;
+        const aEl = document.getElementById('ai-roster-input')                              ;
+        if (pEl && pEl.value.trim()) state.playerRosterRaw = pEl.value;
+        if (aEl && aEl.value.trim()) state.aiRosterRaw = aEl.value;
         if (!state.playerRosterRaw.trim()) state.playerRosterRaw = DEMO_SKIRMISH_PLAYER;
         if (!state.aiRosterRaw.trim()) state.aiRosterRaw = DEMO_SKIRMISH_AI;
         buildBattleFromRosters();
+        autoLoadAiTransports(state.units);
         state.phase = 'play';
         state.turnSide = 'player';
         state.round = 1;
-        saveState();
-      } else if (state.phase === 'terrain') {
+        state.firstFinishedSide = null;
+        addLog('system', '🎓 Uruchomiono tryb samouczka — zaczyna Gracz. Przesuń zaznaczoną jednostkę!');
+      } else if (state.phase === 'terrain' || state.phase === 'deploy') {
+        autoLoadAiTransports(state.units);
         state.phase = 'play';
+        state.turnSide = 'player';
       }
+      const firstPlayer = state.units.find(
+        (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+      );
+      if (firstPlayer) {
+        state.selectedUnitId = firstPlayer.id;
+        state.selectedWeaponId = firstPlayer.weapons[0]?.id ?? null;
+        zoom = 1.65;
+        pendingFocusUnitId = firstPlayer.id;
+      }
+      saveState();
       tourStep = 0;
       renderApp();
       return;
@@ -7395,14 +7415,20 @@ function positionTourOverlay()       {
     const cardH = card.offsetHeight || 170;
     let cx = r.left - cardW - 18;
     let cy = Math.max(12, Math.min(window.innerHeight - cardH - 12, r.top));
-    if (cx < 12) {
-      cx = r.right + 18;
-    }
-    if (cx + cardW > window.innerWidth - 12) {
-      cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
-      cy = r.bottom + 14;
-      if (cy + cardH > window.innerHeight - 12) {
-        cy = Math.max(12, r.top - cardH - 14);
+    if (step.id === 'canvas') {
+      // Keep the centered player unit completely unobstructed while dragging!
+      cx = Math.max(12, r.right - cardW - 16);
+      cy = Math.max(12, r.top + 14);
+    } else {
+      if (cx < 12) {
+        cx = r.right + 18;
+      }
+      if (cx + cardW > window.innerWidth - 12) {
+        cx = Math.max(12, Math.min(window.innerWidth - cardW - 12, r.left + r.width / 2 - cardW / 2));
+        cy = r.bottom + 14;
+        if (cy + cardH > window.innerHeight - 12) {
+          cy = Math.max(12, r.top - cardH - 14);
+        }
       }
     }
     card.style.left = `${cx}px`;
@@ -7443,6 +7469,11 @@ function renderApp()       {
   } else {
     attachCanvasEvents();
     requestAnimationFrame(() => {
+      if (pendingFocusUnitId) {
+        const focusU = state.units.find((u) => u.id === pendingFocusUnitId);
+        pendingFocusUnitId = null;
+        if (focusU) centerCameraOnUnit(focusU);
+      }
       redrawCanvas();
       positionTourOverlay();
     });
