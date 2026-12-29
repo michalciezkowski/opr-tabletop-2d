@@ -34,7 +34,15 @@ export type MiniatureSpriteKey =
   | 'orc_boss'
   | 'orc_boy'
   | 'orc_loota'
-  | 'orc_walker';
+  | 'orc_walker'
+  | 'orc_berserker'
+  | 'orc_jump'
+  | 'orc_sniper'
+  | 'orc_ultra'
+  | 'orc_biker'
+  | 'orc_hover_biker'
+  | 'orc_beast_rider'
+  | 'orc_trike';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -94,12 +102,19 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Orc Marauders / Greenskins
   const isOrc =
-    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot)\b/i.test(n) ||
+    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot|goblin)\b/i.test(n) ||
     unitHasRule(unit, /\b(Ferocious|Bad Shot)\b/i);
   if (isOrc) {
     if (isWalker) return 'orc_walker';
+    if (/\btrike\b/i.test(n)) return 'orc_trike';
     if (isTank) return 'tank';
-    if (isBiker) return 'biker';
+    if (/\b(hover[- ]?biker|jetbike|kopter|deffkopta)\b/i.test(n)) return 'orc_hover_biker';
+    if (/\b(beast rider|boar|squig|cavalry)\b/i.test(n)) return 'orc_beast_rider';
+    if (isBiker) return 'orc_biker';
+    if (/\b(ultra veteran|ultra boss|mega|meganob)\b/i.test(n)) return 'orc_ultra';
+    if (/\b(jump pack|stormboy)\b/i.test(n) || isFlying) return 'orc_jump';
+    if (/\b(infiltrator|sniper|commando|kommando)\b/i.test(n)) return 'orc_sniper';
+    if (/\b(berserker|savage)\b/i.test(n)) return 'orc_berserker';
     if (isHero || /\bboss\b/i.test(n)) return 'orc_boss';
     if (
       /\b(loota|flash|gunner)\b/i.test(n) ||
@@ -181,7 +196,8 @@ export function drawStandeeMiniature25d(
 
   const facing = model.facing ?? getDefaultFacing(unit);
   const flipLeft = Math.cos(facing) < -0.15;
-  const isFlying = key === 'flying' || key === 'sister_assault';
+  const isFlying =
+    key === 'flying' || key === 'sister_assault' || key === 'orc_jump' || key === 'orc_hover_biker';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -191,10 +207,16 @@ export function drawStandeeMiniature25d(
     key === 'sister_altar' ||
     key === 'sister_infernal' ||
     key === 'sister_organ_tank' ||
-    key === 'sister_battle_tank';
+    key === 'sister_battle_tank' ||
+    key === 'orc_biker' ||
+    key === 'orc_hover_biker' ||
+    key === 'orc_beast_rider' ||
+    key === 'orc_trike';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
+    key === 'orc_trike' ||
+    key === 'orc_ultra' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
