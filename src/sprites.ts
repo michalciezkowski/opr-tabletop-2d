@@ -10,7 +10,15 @@ export type MiniatureSpriteKey =
   | 'flying'
   | 'biker'
   | 'walker'
-  | 'tank';
+  | 'tank'
+  | 'sister_canoness'
+  | 'sister_warrior'
+  | 'sister_support'
+  | 'sister_assault'
+  | 'orc_boss'
+  | 'orc_boy'
+  | 'orc_loota'
+  | 'orc_walker';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -24,33 +32,63 @@ export function classifyMiniatureSpriteKey(
   model: ModelToken,
 ): MiniatureSpriteKey {
   const n = unit.name.toLowerCase();
-  if (
+  const isTank =
     unit.transportCapacity !== null ||
     /\b(tank|apc|truck|vehicle|battlewagon|land raider|rhino|chimera|gunship|barge)\b/i.test(n) ||
     (model.maxWounds >= 9 &&
       !unitHasRule(unit, /\bHero\b/i) &&
-      !/\b(walker|mech|titan|suit)\b/i.test(n))
-  ) {
-    return 'tank';
+      !/\b(walker|mech|titan|suit|dread)\b/i.test(n));
+  const isWalker =
+    /\b(walker|exo-suit|dreadnought|mech|titan|oni|suit|golem|giant|monster|dread)\b/i.test(n) ||
+    (model.maxWounds >= 6 && unit.models.length <= 3 && !unitHasRule(unit, /\bHero\b/i) && !isTank);
+  const isBiker = /\b(biker|bike|cavalry|rider|speeder|jetbike|steed|hound|buggy)\b/i.test(n);
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isHero = model.label === 'H' || (unit.models.length === 1 && unitHasRule(unit, /\bHero\b/i));
+
+  // Faction-specific sprites: Blessed Sisters (Adeptas Sororitas)
+  const isSister =
+    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor)\b/i.test(n) ||
+    unitHasRule(unit, /\bDevout\b/i);
+  if (isSister) {
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (isBiker) return 'biker';
+    if (isFlying) return 'sister_assault';
+    if (isHero || /\b(canoness|superior)\b/i.test(n)) return 'sister_canoness';
+    if (
+      /\bsupport\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(flamer|heavy|melta)\b/i.test(w.name))
+    ) {
+      return 'sister_support';
+    }
+    return 'sister_warrior';
   }
-  if (
-    /\b(walker|exo-suit|dreadnought|mech|titan|oni|suit|golem|giant|monster)\b/i.test(n) ||
-    (model.maxWounds >= 6 && unit.models.length <= 3 && !unitHasRule(unit, /\bHero\b/i))
-  ) {
-    return 'walker';
+
+  // Faction-specific sprites: Orc Marauders / Greenskins
+  const isOrc =
+    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Ferocious|Bad Shot)\b/i);
+  if (isOrc) {
+    if (isWalker) return 'orc_walker';
+    if (isTank) return 'tank';
+    if (isBiker) return 'biker';
+    if (isHero || /\bboss\b/i.test(n)) return 'orc_boss';
+    if (
+      /\b(loota|flash|gunner)\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(heavy machinegun|deffgun|big shoota|rocket)\b/i.test(w.name))
+    ) {
+      return 'orc_loota';
+    }
+    return 'orc_boy';
   }
-  if (/\b(biker|bike|cavalry|rider|speeder|jetbike|steed|hound|buggy)\b/i.test(n)) {
-    return 'biker';
-  }
-  if (unitHasRule(unit, /\bFlying\b/i)) {
-    return 'flying';
-  }
-  if (model.label === 'H' || (unit.models.length === 1 && unitHasRule(unit, /\bHero\b/i))) {
-    return 'hero';
-  }
-  if (model.maxWounds >= 3) {
-    return 'heavy_infantry';
-  }
+
+  // Generic grimdark sci-fi archetypes for any other ArmyForge faction
+  if (isTank) return 'tank';
+  if (isWalker) return 'walker';
+  if (isBiker) return 'biker';
+  if (isFlying) return 'flying';
+  if (isHero) return 'hero';
+  if (model.maxWounds >= 3) return 'heavy_infantry';
   const hasRanged = unit.weapons.some((w) => w.range > 12 || (w.range > 0 && w.attacks >= 2));
   const hasOnlyShortOrMelee =
     !hasRanged &&
@@ -115,12 +153,13 @@ export function drawStandeeMiniature25d(
 
   const facing = model.facing ?? getDefaultFacing(unit);
   const flipLeft = Math.cos(facing) < -0.15;
-  const isFlying = key === 'flying';
+  const isFlying = key === 'flying' || key === 'sister_assault';
   const isVehicle = key === 'tank' || key === 'biker';
-  const isBig = key === 'walker' || key === 'tank';
+  const isBig = key === 'walker' || key === 'orc_walker' || key === 'tank';
 
   // Scale standee height cleanly relative to base radius
-  const heightMult = isBig ? 2.55 : key === 'hero' ? 2.7 : isVehicle ? 2.25 : 2.45;
+  const heightMult =
+    isBig ? 2.55 : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' ? 2.75 : isVehicle ? 2.25 : 2.45;
   const drawH = Math.max(22, rx * heightMult);
   const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
   const drawW = drawH * aspect;
