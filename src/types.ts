@@ -198,6 +198,8 @@ export interface TabletopState {
   firstFinishedSide: FactionSide | null;
   playerVp: number;
   aiVp: number;
+  gameOver?: boolean;
+  gameOverVerdict?: string;
   rollMode: RollMode;
   dragMode: DragMode;
   playerRosterRaw: string;

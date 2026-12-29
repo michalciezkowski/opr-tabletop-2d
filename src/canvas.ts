@@ -405,6 +405,7 @@ export function renderTabletopCanvas(
       targetUnit,
       state.terrains,
       selectedWeapon && selectedWeapon.range > 0 ? selectedWeapon.range : undefined,
+      state.units,
     );
     ctx.save();
     for (const ray of los.rays) {

@@ -63,7 +63,7 @@ export function buildAttackPlan(
     }
   } else {
     const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
-    const los = evaluateUnitLOS(attacker, target, terrains, weapon.range);
+    const los = evaluateUnitLOS(attacker, target, terrains, weapon.range, allUnits);
     minDistance = los.minDistance;
     if (indirect) {
       eligibleShooters = aliveAttackers.filter((m) =>

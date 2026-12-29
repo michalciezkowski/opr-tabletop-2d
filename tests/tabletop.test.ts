@@ -13,6 +13,7 @@ import {
   resolveMoraleTest,
 } from '../src/combat.ts';
 import {
+  advanceToNextRound,
   autoLoadAiTransports,
   canUnitEmbarkIn,
   disembarkUnitFromTransport,
@@ -766,6 +767,69 @@ describe('combat engine & AI', () => {
     // Counter-attack by a Piercing Charge unit does NOT count as charging!
     const counterPlan = buildAttackPlan(bikers, guard, bikers.weapons[1], [], [bikers, guard], true);
     assert.equal(counterPlan.ap, 0, 'Kontratak nie jest szarza -> brak Piercing Charge');
+
+    // Models from other living units block LOS (and fallen models do NOT block LOS)
+    const shooterU = parseRosterToUnits(`Shooter [1] Q4+ D4+ | 50pts |\nRifle (24", A1)`, 'player', 'skirmish', 48, 48)[0];
+    const targetU = parseRosterToUnits(`Target [1] Q4+ D4+ | 50pts |\nRifle (24", A1)`, 'ai', 'skirmish', 48, 48)[0];
+    const blockerU = parseRosterToUnits(`Blocker [1] Q4+ D4+ | 50pts | Tough(6)\nAxe (A1)`, 'player', 'skirmish', 48, 48)[0];
+    blockerU.id = 'player-blocker';
+    shooterU.models[0].x = 10; shooterU.models[0].y = 20;
+    targetU.models[0].x = 26; targetU.models[0].y = 20;
+    blockerU.models[0].x = 18; blockerU.models[0].y = 20;
+    blockerU.models[0].radius = 1.1; // large base right in the middle of the LOS ray
+    assert.equal(
+      evaluateUnitLOS(shooterU, targetU, [], 24, [shooterU, targetU, blockerU]).status,
+      'blocked',
+      'Zywy model innego oddzialu na linii strzalu powinien blokowac LOS',
+    );
+    // Destroyed unit (wreck/fallen) must NOT block LOS
+    blockerU.models[0].alive = false;
+    blockerU.activity = 'destroyed';
+    assert.equal(
+      evaluateUnitLOS(shooterU, targetU, [], 24, [shooterU, targetU, blockerU]).status,
+      'clear',
+      'Zniszczony model nie powinien blokowac LOS',
+    );
+
+    // Game ends cleanly after Round 4 (no Round 5, no double VP scoring)
+    const endState: TabletopState = {
+      phase: 'play',
+      scale: 'skirmish',
+      terrainTheme: 'balanced',
+      deploymentLayout: 'top_bottom',
+      tableWidth: 48,
+      tableHeight: 48,
+      round: 4,
+      maxRounds: 4,
+      turnSide: 'player',
+      firstFinishedSide: null,
+      playerVp: 3,
+      aiVp: 1,
+      rollMode: 'auto',
+      dragMode: 'unit',
+      playerRosterRaw: '',
+      aiRosterRaw: '',
+      terrains: [],
+      objectives: [{ id: 1, x: 10, y: 20, owner: 'neutral' }],
+      units: [shooterU, targetU],
+      selectedUnitId: null,
+      selectedModelId: null,
+      targetUnitId: null,
+      selectedWeaponId: null,
+      selectedTerrainId: null,
+      showRanges: true,
+      showLos: true,
+      measureMode: false,
+      log: [],
+    };
+    const endMsg = advanceToNextRound(endState);
+    assert.equal(endState.gameOver, true);
+    assert.equal(endState.round, 4, 'Po 4. rundzie nie przechodzimy do Rundy 5');
+    assert.equal(endState.playerVp, 4);
+    assert.ok(endMsg.includes('Zwycięstwo Gracza'));
+    // Calling advanceToNextRound again does NOT score extra VP
+    advanceToNextRound(endState);
+    assert.equal(endState.playerVp, 4);
   });
 
   it('Transport(X) OPR v3.6: pojemnosc (Tough 3 = 3 miejsca, Hero = 1), wsiadanie, synchronizacja ruchu, wysiadanie w 6" i auto-zaladunek AI', () => {

@@ -287,6 +287,7 @@ export function evaluateUnitLOS(
   target: TabletopUnit,
   terrains: TerrainPiece[],
   weaponRange?: number,
+  allUnits?: TabletopUnit[],
 ): UnitLosResult {
   const aliveShooters = attacker.models.filter((m) => m.alive);
   const aliveTargets = target.models.filter((m) => m.alive);
@@ -300,6 +301,41 @@ export function evaluateUnitLOS(
       coverApplies: false,
       rays: [],
     };
+  }
+
+  // OPR v3.6 Core Rules (p. 12): Models from other living units (friendly or enemy)
+  // act as Sight Blockers and can grant Cover (fallen models and embarked units do not block LOS).
+  let effectiveTerrains = terrains;
+  if (allUnits && allUnits.length > 0) {
+    const modelBlockers: TerrainPiece[] = [];
+    for (const u of allUnits) {
+      if (
+        u.id === attacker.id ||
+        u.id === target.id ||
+        u.activity === 'destroyed' ||
+        u.embarkedInId
+      ) {
+        continue;
+      }
+      for (const m of u.models) {
+        if (!m.alive) continue;
+        modelBlockers.push({
+          id: `los-model-${m.id}`,
+          name: u.name,
+          kind: 'blocking',
+          shape: 'circle',
+          traits: ['sight_blocking'],
+          x: m.x,
+          y: m.y,
+          w: m.radius * 2,
+          h: m.radius * 2,
+          angle: 0,
+        });
+      }
+    }
+    if (modelBlockers.length > 0) {
+      effectiveTerrains = [...terrains, ...modelBlockers];
+    }
   }
 
   let minDistance = Infinity;
@@ -316,7 +352,7 @@ export function evaluateUnitLOS(
   for (const shooter of aliveShooters) {
     let bestRay: LosRay | null = null;
     for (const tgt of aliveTargets) {
-      const ray = evaluateModelLOS(shooter, tgt, terrains);
+      const ray = evaluateModelLOS(shooter, tgt, effectiveTerrains);
       if (ray.distance < minDistance) {
         minDistance = ray.distance;
       }

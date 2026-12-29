@@ -127,7 +127,7 @@ export function pickBestRangedTarget(
   const candidates = enemies
     .filter((e) => e.activity !== 'destroyed')
     .map((enemy) => {
-      const los = evaluateUnitLOS(attacker, enemy, state.terrains, weapon.range);
+      const los = evaluateUnitLOS(attacker, enemy, state.terrains, weapon.range, state.units);
       const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
       const inRange = indirect
         ? los.minDistance <= weapon.range + 0.05

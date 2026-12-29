@@ -512,6 +512,10 @@ export function canEndRound(state: TabletopState): boolean {
 }
 
 export function advanceToNextRound(state: TabletopState): string {
+  if (state.gameOver) {
+    return state.gameOverVerdict ?? 'Bitwa została już zakończona po 4 rundach.';
+  }
+
   const changes = updateObjectiveOwnership(state.objectives, state.units);
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
@@ -519,6 +523,33 @@ export function advanceToNextRound(state: TabletopState): string {
   state.aiVp = (state.aiVp ?? 0) + aiObj;
   const finishedRound = state.round;
   const changesText = changes.length > 0 ? ` Zmiany: ${changes.join(', ')}.` : '';
+
+  state.selectedUnitId = null;
+  state.selectedModelId = null;
+  state.targetUnitId = null;
+  state.selectedWeaponId = null;
+
+  if (finishedRound >= state.maxRounds) {
+    const verdict =
+      playerObj > aiObj
+        ? '🏆 Zwycięstwo Gracza!'
+        : aiObj > playerObj
+          ? '🤖 Zwycięstwo AI!'
+          : state.playerVp > state.aiVp
+            ? '🏆 Zwycięstwo Gracza (na VP)!'
+            : state.aiVp > state.playerVp
+              ? '🤖 Zwycięstwo AI (na VP)!'
+              : '🤝 Remis!';
+    state.gameOver = true;
+    state.gameOverVerdict = verdict;
+    for (const u of state.units) {
+      if (u.activity !== 'destroyed') {
+        u.activity = 'activated';
+        u.pendingMelee = undefined;
+      }
+    }
+    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). ${verdict}`;
+  }
 
   for (const u of state.units) {
     if (u.activity === 'destroyed') continue;
@@ -540,24 +571,6 @@ export function advanceToNextRound(state: TabletopState): string {
   const nextStarter = state.firstFinishedSide ?? 'player';
   state.turnSide = nextStarter;
   state.firstFinishedSide = null;
-  state.selectedUnitId = null;
-  state.selectedModelId = null;
-  state.targetUnitId = null;
-  state.selectedWeaponId = null;
-
-  if (finishedRound >= state.maxRounds) {
-    const verdict =
-      playerObj > aiObj
-        ? '🏆 Zwycięstwo Gracza!'
-        : aiObj > playerObj
-          ? '🤖 Zwycięstwo AI!'
-          : state.playerVp > state.aiVp
-            ? '🏆 Zwycięstwo Gracza (na VP)!'
-            : state.aiVp > state.playerVp
-              ? '🤖 Zwycięstwo AI (na VP)!'
-              : '🤝 Remis!';
-    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). ${verdict}`;
-  }
 
   const starterLabel = nextStarter === 'player' ? '🔵 Gracz' : '🔴 AI';
   return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). Rundę ${state.round} zaczyna: ${starterLabel}.`;

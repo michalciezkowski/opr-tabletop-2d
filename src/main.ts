@@ -91,6 +91,7 @@ let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
 let pendingFocusUnitId: string | null = null;
+let gameOverModalOpen = false;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -264,6 +265,9 @@ function buildUnitsFromRosters(): void {
   state.firstFinishedSide = null;
   state.playerVp = 0;
   state.aiVp = 0;
+  state.gameOver = false;
+  state.gameOverVerdict = undefined;
+  gameOverModalOpen = false;
   state.selectedUnitId = playerUnits[0]?.id ?? null;
   state.selectedModelId = null;
   state.targetUnitId = null;
@@ -627,6 +631,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       target,
       state.terrains,
       selectedWeapon.range > 0 ? selectedWeapon.range : undefined,
+      state.units,
     );
     const losLabel =
       selectedWeapon.range === 0
@@ -788,6 +793,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
 function isPlayerTurnLocked(): boolean {
   if (state.phase !== 'play') return false;
+  if (state.gameOver) return true;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   return state.turnSide === 'ai' && readyAi > 0;
 }
@@ -882,23 +888,38 @@ function renderPlaySidebar(): string {
     <div class="card" id="tour-ai-panel">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="pill">Runda ${state.round} / ${state.maxRounds}</span>
-        <span class="pill ${isPlayerTurnLocked() ? 'pill-ai' : 'pill-player'}">
-          ${roundDone ? '✓ Koniec rundy' : isPlayerTurnLocked() ? '🔴 Tura AI' : '🔵 Tura Gracza'}
+        <span class="pill ${state.gameOver ? 'pill-player' : isPlayerTurnLocked() ? 'pill-ai' : 'pill-player'}">
+          ${state.gameOver ? '🏁 Koniec Bitwy' : roundDone ? '✓ Koniec rundy' : isPlayerTurnLocked() ? '🔴 Tura AI' : '🔵 Tura Gracza'}
         </span>
       </div>
-      <div class="row">
-        <button
-          class="btn btn-primary"
-          data-action="run-ai"
-          ${readyAi === 0 || committedUnit || aiBtnLockedByTurn ? 'disabled' : ''}
-          title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : aiBtnLockedByTurn ? 'Najpierw wykonaj aktywację swojej jednostki (Gracza)' : ''}"
-        >
-          🤖 ${aiBtnLockedByTurn ? `Ruch AI (teraz tura Gracza)` : `Wykonaj Ruch AI (${readyAi})`}
-        </button>
-        <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round" ${committedUnit ? 'disabled' : ''}>
-          ⏭️ Zakończ Rundę
-        </button>
-      </div>
+      ${
+        state.gameOver
+          ? `
+            <div style="padding:8px 10px;border-radius:6px;background:rgba(56,189,248,0.12);border:1px solid var(--accent);margin-bottom:8px;">
+              <strong>${escapeHtml(state.gameOverVerdict ?? '🏁 Koniec Bitwy')}</strong>
+              <div class="small muted" style="margin-top:3px;">Znaczniki: 🔵 ${playerObj} vs 🔴 ${aiObj} • Suma VP: 🔵 ${state.playerVp ?? 0} vs 🔴 ${state.aiVp ?? 0}</div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary" data-action="open-gameover">🏆 Podsumowanie bitwy</button>
+              <button class="btn btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
+            </div>
+          `
+          : `
+            <div class="row">
+              <button
+                class="btn btn-primary"
+                data-action="run-ai"
+                ${readyAi === 0 || committedUnit || aiBtnLockedByTurn ? 'disabled' : ''}
+                title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : aiBtnLockedByTurn ? 'Najpierw wykonaj aktywację swojej jednostki (Gracza)' : ''}"
+              >
+                🤖 ${aiBtnLockedByTurn ? `Ruch AI (teraz tura Gracza)` : `Wykonaj Ruch AI (${readyAi})`}
+              </button>
+              <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round" ${committedUnit ? 'disabled' : ''}>
+                ${state.round >= state.maxRounds ? '🏁 Zakończ Bitwę (R4)' : '⏭️ Zakończ Rundę'}
+              </button>
+            </div>
+          `
+      }
       ${
         committedUnit
           ? `<div class="small" style="color:#fde68a;margin-top:6px;">🔒 Trwa aktywacja: <strong>${escapeHtml(committedUnit.name)}</strong> — kliknij <strong>✓ Zakończ aktywację</strong> lub <strong>↩️ Cofnij</strong>, aby wybrać inną jednostkę.</div>`
@@ -2026,11 +2047,29 @@ function handleAction(action: string, el: HTMLElement): void {
       return;
     }
     case 'end-round': {
+      if (state.gameOver) {
+        gameOverModalOpen = true;
+        renderApp();
+        return;
+      }
       pushUndo();
       const msg = advanceToNextRound(state);
       overlay.aiPath = [];
       addLog('system', msg);
+      if (state.gameOver) {
+        gameOverModalOpen = true;
+      }
       saveState();
+      renderApp();
+      return;
+    }
+    case 'open-gameover': {
+      gameOverModalOpen = true;
+      renderApp();
+      return;
+    }
+    case 'close-gameover': {
+      gameOverModalOpen = false;
       renderApp();
       return;
     }
@@ -2169,13 +2208,67 @@ function positionTourOverlay(): void {
   }
 }
 
+function renderGameOverModalHtml(): string {
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const neutralObj = state.objectives.filter((o) => o.owner === 'neutral').length;
+  const pAliveUnits = state.units.filter((u) => u.side === 'player' && u.activity !== 'destroyed').length;
+  const pTotalUnits = state.units.filter((u) => u.side === 'player').length;
+  const aAliveUnits = state.units.filter((u) => u.side === 'ai' && u.activity !== 'destroyed').length;
+  const aTotalUnits = state.units.filter((u) => u.side === 'ai').length;
+  const objRows = state.objectives
+    .map((o) => {
+      const badge =
+        o.owner === 'player'
+          ? '<span style="color:#60a5fa;font-weight:600;">🔵 Gracz</span>'
+          : o.owner === 'ai'
+            ? '<span style="color:#f87171;font-weight:600;">🔴 AI</span>'
+            : '<span class="muted">⚪ Neutralny</span>';
+      return `<li>Znacznik <strong>#${o.id}</strong>: ${badge}</li>`;
+    })
+    .join('');
+
+  return `
+    <div class="guide-backdrop" data-action="close-gameover">
+      <div class="guide-modal" style="max-width:540px;" data-action="noop">
+        <div class="guide-header">
+          <div>
+            <h2>${escapeHtml(state.gameOverVerdict ?? '🏁 Koniec Bitwy')}</h2>
+            <div class="muted">Bitwa zakończona po ${state.maxRounds} rundach — końcowe podsumowanie</div>
+          </div>
+          <button class="btn btn-sm" data-action="close-gameover" title="Zamknij (Esc)">✕</button>
+        </div>
+        <div class="guide-body">
+          <div class="guide-section">
+            <h4>📊 Wynik końcowy</h4>
+            <ul>
+              <li><strong>Przejęte strefy (Runda ${state.maxRounds}):</strong> 🔵 Gracz: <strong>${playerObj}</strong> • 🔴 AI: <strong>${aiObj}</strong> ${neutralObj > 0 ? `• ⚪ Neutralne: ${neutralObj}` : ''}</li>
+              <li><strong>Suma punktów VP (R1–R${state.maxRounds}):</strong> 🔵 Gracz: <strong>${state.playerVp ?? 0} VP</strong> • 🔴 AI: <strong>${state.aiVp ?? 0} VP</strong></li>
+              <li><strong>Ocalałe jednostki:</strong> 🔵 Gracz: <strong>${pAliveUnits}/${pTotalUnits}</strong> • 🔴 AI: <strong>${aAliveUnits}/${aTotalUnits}</strong></li>
+            </ul>
+          </div>
+          <div class="guide-section">
+            <h4>🟡 Kontrola znaczników na koniec gry</h4>
+            <ul>${objRows}</ul>
+          </div>
+        </div>
+        <div class="guide-footer">
+          <button class="btn" data-action="close-gameover">👁️ Obejrzyj stół i Dziennik</button>
+          <button class="btn btn-primary" data-action="go-setup">⚙️ Nowa Gra</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderApp(): void {
   const root = document.getElementById('app');
   if (!root) return;
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
   const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
   const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
-  root.innerHTML = baseHtml + guideHtml + tourHtml;
+  const gameOverHtml = state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
+  root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
 
   const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;
   if (weaponSelect) {
@@ -2222,9 +2315,10 @@ function bootstrap(): void {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && (guideOpen || tourStep !== null)) {
+    if (e.key === 'Escape' && (guideOpen || tourStep !== null || gameOverModalOpen)) {
       guideOpen = false;
       tourStep = null;
+      gameOverModalOpen = false;
       renderApp();
     }
   });
