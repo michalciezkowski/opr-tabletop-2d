@@ -42,7 +42,8 @@ export type MiniatureSpriteKey =
   | 'orc_biker'
   | 'orc_hover_biker'
   | 'orc_beast_rider'
-  | 'orc_trike';
+  | 'orc_trike'
+  | 'orc_truck';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -107,6 +108,7 @@ export function classifyMiniatureSpriteKey(
   if (isOrc) {
     if (isWalker) return 'orc_walker';
     if (/\btrike\b/i.test(n)) return 'orc_trike';
+    if (/\b(truck|trukk)\b/i.test(n) || unit.transportCapacity !== null) return 'orc_truck';
     if (isTank) return 'tank';
     if (/\b(hover[- ]?biker|jetbike|kopter|deffkopta)\b/i.test(n)) return 'orc_hover_biker';
     if (/\b(beast rider|boar|squig|cavalry)\b/i.test(n)) return 'orc_beast_rider';
@@ -211,11 +213,13 @@ export function drawStandeeMiniature25d(
     key === 'orc_biker' ||
     key === 'orc_hover_biker' ||
     key === 'orc_beast_rider' ||
-    key === 'orc_trike';
+    key === 'orc_trike' ||
+    key === 'orc_truck';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
     key === 'orc_trike' ||
+    key === 'orc_truck' ||
     key === 'orc_ultra' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||

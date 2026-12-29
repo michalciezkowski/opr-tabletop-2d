@@ -80,6 +80,8 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'orc_hover_biker',
   'orc_beast_rider',
   'orc_trike',
+  // 2B: Orc Marauders LABS — Vehicles, Walkers & Aircraft
+  'orc_truck',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
