@@ -17,8 +17,9 @@ import {
   getDiagonalMaxS,
   sampleDeploymentPoint,
 } from './terrain.ts';
+import { getAtlasImage } from './atlas.ts';
 import { getTableSurfacePattern } from './textures.ts';
-import { drawFacingChevron25d } from './sprites.ts';
+import { drawFacingChevron25d, drawStandeeMiniature25d } from './sprites.ts';
 import type { ModelToken, TabletopState, TabletopUnit, TerrainPiece, Vec2, ViewMode } from './types.ts';
 
 export interface ViewportTransform {
@@ -189,6 +190,7 @@ function drawTerrain25d(
   vp: ViewportTransform,
   isSelected: boolean,
   semiTransparent: boolean,
+  onImageLoad?: () => void,
 ): void {
   const meta = TERRAIN_META[terrain.kind];
   const hIn = getTerrainHeightInches(terrain);
@@ -201,22 +203,36 @@ function drawTerrain25d(
     ctx.globalAlpha = 0.34;
   }
 
-  // 1) Dense Forest (clustered layered tree canopies with drop shadows)
+  // 1) Dense Forest (painted sprite atlas + dashed tactical footprint)
   if (terrainHasTrait(terrain, 'dense') && isCircle) {
     const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
 
-    // Ground foliage footprint
+    // Ground tactical footprint ring
     ctx.beginPath();
     ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(20, 83, 45, 0.48)';
+    ctx.fillStyle = 'rgba(20, 83, 45, 0.32)';
     ctx.fill();
-    ctx.strokeStyle = isSelected ? '#38bdf8' : '#4ade80';
+    ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(74, 222, 128, 0.75)';
     ctx.lineWidth = isSelected ? 3 : 1.5;
     ctx.setLineDash([5, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    const forestImg = getAtlasImage('terrain_forest', onImageLoad);
+    if (forestImg) {
+      const drawW = rx * 2.18;
+      const drawH = drawW * (forestImg.naturalHeight / Math.max(1, forestImg.naturalWidth));
+      ctx.drawImage(forestImg, c.x - drawW / 2, c.y + ry * 0.85 - drawH, drawW, drawH);
+      ctx.fillStyle = '#f0fdf4';
+      ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, c.x, c.y + ry * 0.55);
+      ctx.restore();
+      return;
+    }
 
     // Deterministic tree cluster inside footprint
     const seed = terrain.id.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
@@ -271,18 +287,21 @@ function drawTerrain25d(
       const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
       const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
       const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+      const craterImg = getAtlasImage('terrain_crater', onImageLoad);
+      if (craterImg) {
+        const drawW = rx * 2.15;
+        const drawH = drawW * (craterImg.naturalHeight / Math.max(1, craterImg.naturalWidth));
+        ctx.drawImage(craterImg, c.x - drawW / 2, c.y - drawH * 0.55, drawW, drawH);
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(28, 22, 17, 0.82)';
+        ctx.fill();
+      }
       ctx.beginPath();
       ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(28, 22, 17, 0.82)';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(c.x, c.y + 3, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(10, 8, 6, 0.75)';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = isSelected ? '#38bdf8' : '#a16207';
-      ctx.lineWidth = isSelected ? 3 : 2;
+      ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(217, 119, 6, 0.65)';
+      ctx.lineWidth = isSelected ? 3 : 1.4;
       ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -290,7 +309,7 @@ function drawTerrain25d(
       ctx.font = `600 ${Math.max(9, Math.min(11.5, vp.scale * 0.55))}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, c.x, c.y);
+      ctx.fillText(label, c.x, c.y + ry * 0.58);
     } else {
       const corners = getTerrainScreenCorners(terrain, vp);
       const tracePoly = (pts: Vec2[]) => {
@@ -356,11 +375,32 @@ function drawTerrain25d(
     return;
   }
 
-  // 3) Extruded Circular Blocking (Rock / Pillbox Bunker)
+  // 3) Extruded Circular Blocking (Rock / Pillbox Bunker -> painted bunker sprite!)
   if (isCircle && hPx > 0) {
     const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+
+    const bunkerImg = getAtlasImage('terrain_bunker', onImageLoad);
+    if (bunkerImg) {
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(203, 213, 225, 0.45)';
+      ctx.lineWidth = isSelected ? 3 : 1.2;
+      if (semiTransparent) ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const drawW = rx * 2.22;
+      const drawH = drawW * (bunkerImg.naturalHeight / Math.max(1, bunkerImg.naturalWidth));
+      ctx.drawImage(bunkerImg, c.x - drawW / 2, c.y + ry * 0.85 - drawH, drawW, drawH);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, c.x, c.y + ry * 0.62);
+      ctx.restore();
+      return;
+    }
 
     // Ground shadow
     ctx.beginPath();
@@ -413,6 +453,42 @@ function drawTerrain25d(
       ctx.closePath();
     };
 
+    const isCoverLow = terrain.kind === 'cover';
+    const isHull = /kadłub|hulk/i.test(terrain.name);
+    const isNarrowWall = /ściana|mur/i.test(terrain.name) || Math.min(terrain.w, terrain.h) < 3.0;
+
+    // Painted sprite for large standalone buildings / bastions / bunkers and low barricades
+    const spriteKey = isCoverLow
+      ? 'terrain_barricade'
+      : !isHull && !isNarrowWall
+        ? 'terrain_building'
+        : null;
+    const rectImg = spriteKey ? getAtlasImage(spriteKey, onImageLoad) : null;
+    if (rectImg) {
+      tracePoly(base);
+      ctx.strokeStyle = isSelected ? '#38bdf8' : isCoverLow ? 'rgba(251, 191, 36, 0.55)' : 'rgba(203, 213, 225, 0.4)';
+      ctx.lineWidth = isSelected ? 3 : 1.2;
+      if (semiTransparent) ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const minX = Math.min(...base.map((p) => p.x));
+      const maxX = Math.max(...base.map((p) => p.x));
+      const maxY = Math.max(...base.map((p) => p.y));
+      const cx = (minX + maxX) / 2;
+      const drawW = Math.max(44, (maxX - minX) * 1.12);
+      const drawH = drawW * (rectImg.naturalHeight / Math.max(1, rectImg.naturalWidth));
+      ctx.drawImage(rectImg, cx - drawW / 2, maxY - drawH * 0.92, drawW, drawH);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.55))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, maxY - 6);
+      ctx.restore();
+      return;
+    }
+
     // Drop shadow on tabletop
     const shadowPts = base.map((p) => ({ x: p.x + hPx * 0.42, y: p.y + hPx * 0.28 }));
     tracePoly(shadowPts);
@@ -432,8 +508,6 @@ function drawTerrain25d(
       ctx.restore();
     }
 
-    const isCoverLow = terrain.kind === 'cover';
-    const isHull = /kadłub|hulk/i.test(terrain.name);
     // Visible front-facing side walls (draw edges whose outward normal points downward in screen Y)
     for (let i = 0; i < 4; i++) {
       const a = base[i];
@@ -535,9 +609,9 @@ function drawTerrain25d(
     ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
     if (terrain.kind === 'dangerous') {
       const g = ctx.createRadialGradient(c.x, c.y, rx * 0.1, c.x, c.y, rx);
-      g.addColorStop(0, 'rgba(239, 68, 68, 0.52)');
-      g.addColorStop(0.7, 'rgba(185, 28, 28, 0.34)');
-      g.addColorStop(1, 'rgba(127, 29, 29, 0.14)');
+      g.addColorStop(0, 'rgba(239, 68, 68, 0.45)');
+      g.addColorStop(0.7, 'rgba(185, 28, 28, 0.28)');
+      g.addColorStop(1, 'rgba(127, 29, 29, 0.10)');
       ctx.fillStyle = g;
     } else {
       ctx.fillStyle = meta.fill;
@@ -548,11 +622,19 @@ function drawTerrain25d(
     ctx.setLineDash([5, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
+    if (terrain.kind === 'dangerous') {
+      const wreckImg = getAtlasImage('terrain_wreck', onImageLoad);
+      if (wreckImg) {
+        const drawW = rx * 1.95;
+        const drawH = drawW * (wreckImg.naturalHeight / Math.max(1, wreckImg.naturalWidth));
+        ctx.drawImage(wreckImg, c.x - drawW / 2, c.y + ry * 0.65 - drawH, drawW, drawH);
+      }
+    }
     ctx.fillStyle = '#f8fafc';
     ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, c.x, c.y);
+    ctx.fillText(label, c.x, c.y + ry * 0.62);
   } else {
     const corners = getTerrainScreenCorners(terrain, vp);
     const traceFlat = () => {
@@ -756,6 +838,13 @@ export function renderTabletopCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
+  let scheduledRedraw = false;
+  const triggerRedrawOnLoad = () => {
+    if (scheduledRedraw) return;
+    scheduledRedraw = true;
+    requestAnimationFrame(() => renderTabletopCanvas(canvas, state, vp, overlay));
+  };
+
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
@@ -839,7 +928,7 @@ export function renderTabletopCanvas(
     } else if (getTerrainHeightInches(terrain) > 0) {
       elevatedTerrains25d.push(terrain);
     } else {
-      drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, false);
+      drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, false, triggerRedrawOnLoad);
     }
   }
 
@@ -1153,15 +1242,46 @@ export function renderTabletopCanvas(
     ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
     ctx.stroke();
 
-    // Clean base label + subtle directional facing chevron in 2.5D
+    // Painted 2.5D standee miniature + subtle facing chevron (or clean circle label in 2D)
     if (vp.is25d) {
       drawFacingChevron25d(ctx, unit, m, mp.x, topY, rx, ry);
+      const drewSprite = drawStandeeMiniature25d(
+        ctx,
+        unit,
+        m,
+        mp.x,
+        topY,
+        rx,
+        ry,
+        triggerRedrawOnLoad,
+      );
+      if (drewSprite) {
+        const badgeW = Math.max(14, m.label.length * 6.5 + 6);
+        const by = topY + ry * 0.32;
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+        ctx.fillRect(mp.x - badgeW / 2, by, badgeW, 11);
+        ctx.strokeStyle = unit.side === 'player' ? '#60a5fa' : '#f87171';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(mp.x - badgeW / 2, by, badgeW, 11);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 8.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m.label, mp.x, by + 5.5);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m.label, mp.x, topY);
+      }
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(m.label, mp.x, topY);
     }
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(m.label, mp.x, topY);
 
     // Tough HP bar + high-contrast HP pill if maxWounds > 1
     if (m.maxWounds > 1) {
@@ -1245,7 +1365,14 @@ export function renderTabletopCanvas(
       depthQueue.push({
         sortY: getTerrainSortY(terrain),
         draw: () =>
-          drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, occludes),
+          drawTerrain25d(
+            ctx,
+            terrain,
+            vp,
+            state.selectedTerrainId === terrain.id,
+            occludes,
+            triggerRedrawOnLoad,
+          ),
       });
     }
     depthQueue.sort((a, b) => a.sortY - b.sortY);
@@ -1264,8 +1391,13 @@ export function renderTabletopCanvas(
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
     const topY =
-      Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scaleY))) -
-      (vp.is25d ? 21 : 15);
+      Math.min(
+        ...alive.map(
+          (m) =>
+            worldToScreen(m, vp).y -
+            (vp.is25d ? Math.max(26, m.radius * vp.scale * 2.45) : Math.max(7, m.radius * vp.scaleY)),
+        ),
+      ) - (vp.is25d ? 10 : 15);
     const moved = isSelected
       ? getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight)
       : 0;
@@ -1347,6 +1479,13 @@ export function renderSetupPreviewCanvas(
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  let scheduledRedraw = false;
+  const triggerRedrawOnLoad = () => {
+    if (scheduledRedraw) return;
+    scheduledRedraw = true;
+    requestAnimationFrame(() => renderTabletopCanvas(canvas, state, vp, overlay));
+  };
 
   const w = canvas.width;
   const h = canvas.height;
