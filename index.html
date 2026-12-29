@@ -1164,7 +1164,7 @@ const TERRAIN_TRAIT_LABELS                               = {
 
 const TERRAIN_THEMES                                                           = [
   { id: 'balanced', label: '⚖️ Klasyczny Zbalansowany', desc: 'Miks budynków, barykad, lasów i stref zagrożenia' },
-  { id: 'verdun', label: '🪖 Okopy (Verdun)', desc: 'Linie okopów (Cover tylko w środku), kratery i drut kolczasty' },
+  { id: 'verdun', label: '🪖 Okopy', desc: 'Dwie ciągłe linie okopów przecinające cały stół, leje i drut kolczasty' },
   { id: 'space_hulk', label: '🚀 Korytarze (Space Hulk)', desc: 'Ciasne grodzie, wąskie przejścia i reaktory' },
   { id: 'jungle', label: '🌴 Dżungla', desc: 'Okrągłe placki gęstego lasu (Dense+Cover+Difficult) i skały' },
   { id: 'military_base', label: '🏰 Baza Wojskowa', desc: 'Linie murów, bunkry, stanowiska obronne i pola minowe' },
@@ -1288,27 +1288,88 @@ function generateThemedTerrain(
   };
 
   if (theme === 'verdun') {
-    // Trench Crusade / Verdun: connected zigzag trench network + communication trenches + pillboxes + craters + wire
-    // North zigzag trench line (AI side)
-    add('Okop Płn-Z', 'cover', 'rect', ['cover_inside'], width * 0.2, height * 0.27, width * 0.24, 2.5, 4);
-    add('Okop Płn-Śr', 'cover', 'rect', ['cover_inside'], width * 0.5, height * 0.31, width * 0.26, 2.5, -5);
-    add('Okop Płn-W', 'cover', 'rect', ['cover_inside'], width * 0.8, height * 0.27, width * 0.24, 2.5, 4);
-    // South zigzag trench line (Player side)
-    add('Okop Płd-Z', 'cover', 'rect', ['cover_inside'], width * 0.2, height * 0.73, width * 0.24, 2.5, -4);
-    add('Okop Płd-Śr', 'cover', 'rect', ['cover_inside'], width * 0.5, height * 0.69, width * 0.26, 2.5, 5);
-    add('Okop Płd-W', 'cover', 'rect', ['cover_inside'], width * 0.8, height * 0.73, width * 0.24, 2.5, -4);
-    // Vertical communication trenches connecting lines
-    add('Łącznik Zach.', 'cover', 'rect', ['cover_inside'], width * 0.28, height * 0.5, 2.4, height * 0.38, 8);
-    add('Łącznik Wsch.', 'cover', 'rect', ['cover_inside'], width * 0.72, height * 0.5, 2.4, height * 0.38, -8);
-    // Central No-Man's-Land pillbox + flanking bunkers
-    add('Bunkier Kopułowy', 'blocking', 'circle', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 4.8, 4.8, 0);
-    add('Bunkier Płn.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.14, height * 0.36, 4.2, 3.6, 12);
-    add('Bunkier Płd.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.86, height * 0.64, 4.2, 3.6, 12);
+    // Two continuous zigzagging trench lines spanning edge-to-edge (extending past table borders)
+    // + randomized communication trenches, bunkers, shell craters & razorwire with 180° point symmetry.
+    const isVert = layout === 'left_right';
+    const flip = rng() < 0.5 ? 1 : -1;
+
+    // Helper: builds a continuous broken/zigzag line of overlapping trench segments from -2" to span+2"
+    const addContinuousTrenchLine = (
+      labelPrefix        ,
+      basePos        ,
+      span        ,
+      waypoints          ,
+    ) => {
+      const segCount = waypoints.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const t1 = i === 0 ? -2.2 : (i / segCount) * span;
+        const t2 = i === segCount - 1 ? span + 2.2 : ((i + 1) / segCount) * span;
+        const p1 = basePos + waypoints[i];
+        const p2 = basePos + waypoints[i + 1];
+        const dt = t2 - t1;
+        const dp = p2 - p1;
+        const segLen = Math.hypot(dt, dp) + 1.2; // slight overlap so joints stay seamless
+        const midT = (t1 + t2) / 2;
+        const midP = (p1 + p2) / 2;
+        const angDeg = (Math.atan2(dp, dt) * 180) / Math.PI;
+        if (isVert) {
+          add(`${labelPrefix} #${i + 1}`, 'cover', 'rect', ['cover_inside'], midP, midT, 2.6, segLen, -angDeg);
+        } else {
+          add(`${labelPrefix} #${i + 1}`, 'cover', 'rect', ['cover_inside'], midT, midP, segLen, 2.6, angDeg);
+        }
+      }
+    };
+
+    const segs = 4;
+    const offsetsA           = [];
+    for (let i = 0; i <= segs; i++) {
+      const wave = (i % 2 === 0 ? 1 : -1) * flip * randRange(1.4, 3.2, rng);
+      offsetsA.push(wave);
+    }
+    // 180° point-symmetric second line
+    const offsetsB = [...offsetsA].reverse().map((v) => -v);
+
+    const span = isVert ? height : width;
+    const depth = isVert ? width : height;
+    const line1Pos = depth * randRange(0.26, 0.32, rng);
+    const line2Pos = depth - line1Pos;
+
+    addContinuousTrenchLine('Linia Okopów A', line1Pos, span, offsetsA);
+    addContinuousTrenchLine('Linia Okopów B', line2Pos, span, offsetsB);
+
+    // Randomized communication trenches connecting the two lines
+    const connPos1 = span * randRange(0.22, 0.34, rng);
+    const connPos2 = span - connPos1;
+    const connAng = flip * randRange(5, 14, rng);
+    const connLen = Math.max(8, line2Pos - line1Pos - 1.5);
+    if (isVert) {
+      add('Łącznik', 'cover', 'rect', ['cover_inside'], depth * 0.5, connPos1, connLen, 2.4, connAng);
+      add('Łącznik', 'cover', 'rect', ['cover_inside'], depth * 0.5, connPos2, connLen, 2.4, connAng);
+    } else {
+      add('Łącznik', 'cover', 'rect', ['cover_inside'], connPos1, depth * 0.5, 2.4, connLen, connAng);
+      add('Łącznik', 'cover', 'rect', ['cover_inside'], connPos2, depth * 0.5, 2.4, connLen, connAng);
+    }
+
+    // Central pillbox + point-symmetric flanking bunkers
+    const bx = width * randRange(0.12, 0.22, rng);
+    const by = height * randRange(0.32, 0.42, rng);
+    const bAng = flip * randRange(6, 22, rng);
+    add('Bunkier Kopułowy', 'blocking', 'circle', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, randRange(4.2, 5.4, rng), randRange(4.2, 5.4, rng), 0);
+    add('Bunkier Polowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], flip > 0 ? bx : width - bx, by, 4.4, 3.6, bAng);
+    add('Bunkier Polowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], flip > 0 ? width - bx : bx, height - by, 4.4, 3.6, bAng);
+
     // Shell craters (Difficult + Cover inside) & razorwire (Dangerous)
-    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.4, height * 0.46, 5.2, 5.2, 0);
-    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.6, height * 0.54, 5.2, 5.2, 0);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.48, height * 0.39, 7.5, 1.5, -6);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.52, height * 0.61, 7.5, 1.5, -6);
+    const cx = width * randRange(0.34, 0.44, rng);
+    const cy = height * randRange(0.42, 0.48, rng);
+    const cSz = randRange(4.6, 6.0, rng);
+    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], flip > 0 ? cx : width - cx, cy, cSz, cSz, 0);
+    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], flip > 0 ? width - cx : cx, height - cy, cSz, cSz, 0);
+
+    const wx = width * randRange(0.42, 0.54, rng);
+    const wy = height * randRange(0.37, 0.42, rng);
+    const wAng = flip * randRange(-14, 14, rng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], wx, wy, randRange(6.5, 8.5, rng), 1.6, wAng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width - wx, height - wy, randRange(6.5, 8.5, rng), 1.6, wAng);
     return pieces;
   }
 
@@ -1516,103 +1577,144 @@ function generateThemedTerrain(
   }
 
   if (theme === 'jungle') {
-    // Organic clusters of circular dense forests (Difficult+Cover+Dense) + circular rocky outcrops + swamps
-    const forests                                  = [
-      [0.18, 0.32, 7.6],
-      [0.82, 0.68, 7.6],
-      [0.44, 0.38, 7.2],
-      [0.56, 0.62, 7.2],
-      [0.24, 0.68, 6.8],
-      [0.76, 0.32, 6.8],
+    // Organic 180°-symmetric clusters of circular dense forests + rocky outcrops + swamps
+    const flip = rng() < 0.5 ? 1 : -1;
+    const fx = (f        ) => (flip > 0 ? width * f : width * (1 - f));
+    const pairsForest                                  = [
+      [randRange(0.14, 0.25, rng), randRange(0.24, 0.38, rng), randRange(6.4, 8.4, rng)],
+      [randRange(0.36, 0.48, rng), randRange(0.3, 0.44, rng), randRange(6.2, 7.8, rng)],
+      [randRange(0.18, 0.32, rng), randRange(0.6, 0.76, rng), randRange(6.0, 7.6, rng)],
     ];
-    for (const [fx, fy, sz] of forests) {
-      add(
-        'Gęsty Las',
-        'difficult',
-        'circle',
-        ['difficult', 'cover', 'dense'],
-        width * fx + randRange(-1.5, 1.5, rng),
-        height * fy + randRange(-1.5, 1.5, rng),
-        sz,
-        sz,
-        0,
-      );
+    for (const [px, py, sz] of pairsForest) {
+      const x1 = fx(px);
+      const y1 = height * py;
+      add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], x1, y1, sz, sz, 0);
+      add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width - x1, height - y1, sz, sz, 0);
     }
-    const rocks                                  = [
-      [0.34, 0.52, 4.8],
-      [0.66, 0.48, 4.8],
-      [0.5, 0.24, 4.4],
-      [0.5, 0.76, 4.4],
-      [0.14, 0.5, 4.0],
-      [0.86, 0.5, 4.0],
+    const pairsRock                                  = [
+      [randRange(0.28, 0.4, rng), randRange(0.46, 0.58, rng), randRange(4.0, 5.4, rng)],
+      [randRange(0.44, 0.58, rng), randRange(0.2, 0.3, rng), randRange(3.8, 5.0, rng)],
+      [randRange(0.1, 0.19, rng), randRange(0.44, 0.56, rng), randRange(3.6, 4.6, rng)],
     ];
-    for (const [rx, ry, sz] of rocks) {
-      add(
-        'Skała Monolit',
-        'blocking',
-        'circle',
-        ['impassable', 'sight_blocking'],
-        width * rx + randRange(-1.2, 1.2, rng),
-        height * ry + randRange(-1.2, 1.2, rng),
-        sz,
-        sz,
-        0,
-      );
+    for (const [px, py, sz] of pairsRock) {
+      const x1 = fx(px);
+      const y1 = height * py;
+      add('Skała Monolit', 'blocking', 'circle', ['impassable', 'sight_blocking'], x1, y1, sz, sz, 0);
+      add('Skała Monolit', 'blocking', 'circle', ['impassable', 'sight_blocking'], width - x1, height - y1, sz, sz, 0);
     }
-    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.5, height * 0.5, 5.2, 5.2, 0);
-    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.32, height * 0.28, 4.0, 4.0, 0);
-    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.68, height * 0.72, 4.0, 4.0, 0);
+    const swampX = fx(randRange(0.26, 0.38, rng));
+    const swampY = height * randRange(0.24, 0.34, rng);
+    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.5, height * 0.5, randRange(4.4, 5.8, rng), randRange(4.4, 5.8, rng), 0);
+    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], swampX, swampY, 4.2, 4.2, 0);
+    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width - swampX, height - swampY, 4.2, 4.2, 0);
     return pieces;
   }
 
   if (theme === 'military_base') {
-    // Symmetrical WTC-inspired fortified base: perimeter walls, angled bastions, central citadel, trenches & mines
-    add('Cytadela Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 7.5, 5, 0);
-    addLRuin('Bastion Płn-Z', width * 0.25, height * 0.33, 6.2, 4.8, 0, 1, 1);
-    addLRuin('Bastion Płd-W', width * 0.75, height * 0.67, 6.2, 4.8, 0, -1, -1);
-    add('Mur Fortecy Płn', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.72, height * 0.3, 8.5, 1.8, -12);
-    add('Mur Fortecy Płd', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.28, height * 0.7, 8.5, 1.8, -12);
-    add('Okop Obrony L', 'cover', 'rect', ['cover_inside'], width * 0.34, height * 0.5, 2.4, 7.5, 0);
-    add('Okop Obrony P', 'cover', 'rect', ['cover_inside'], width * 0.66, height * 0.5, 2.4, 7.5, 0);
-    add('Barykada Bramy', 'cover', 'rect', ['cover'], width * 0.5, height * 0.26, 6.5, 1.8, 0);
-    add('Barykada Bramy', 'cover', 'rect', ['cover'], width * 0.5, height * 0.74, 6.5, 1.8, 0);
-    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.5, 4.8, 5, 0);
-    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.86, height * 0.5, 4.8, 5, 0);
+    // Randomized 180°-symmetric fortified base: perimeter walls, angled bastions, central citadel, trenches & mines
+    const flip = rng() < 0.5 ? 1 : -1;
+    const fx = (f        ) => (flip > 0 ? width * f : width * (1 - f));
+    const citAng = flip * randRange(-18, 18, rng);
+    add('Cytadela Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, randRange(6.5, 8.5, rng), randRange(4.4, 5.8, rng), citAng);
+
+    const bx = fx(randRange(0.2, 0.3, rng));
+    const by = height * randRange(0.28, 0.38, rng);
+    const bAng = flip * randRange(-16, 16, rng);
+    addLRuin('Bastion Płn', bx, by, 6.2, 4.8, bAng, flip, 1);
+    addLRuin('Bastion Płd', width - bx, height - by, 6.2, 4.8, bAng, -flip, -1);
+
+    const wx = fx(randRange(0.66, 0.78, rng));
+    const wy = height * randRange(0.26, 0.36, rng);
+    const wAng = flip * randRange(-22, -6, rng);
+    add('Mur Fortecy', 'blocking', 'rect', ['impassable', 'sight_blocking'], wx, wy, randRange(7.5, 9.5, rng), 1.8, wAng);
+    add('Mur Fortecy', 'blocking', 'rect', ['impassable', 'sight_blocking'], width - wx, height - wy, randRange(7.5, 9.5, rng), 1.8, wAng);
+
+    const tx = fx(randRange(0.3, 0.38, rng));
+    const ty = height * randRange(0.46, 0.56, rng);
+    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], tx, ty, 2.4, randRange(6.5, 8.5, rng), flip * randRange(-10, 10, rng));
+    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], width - tx, height - ty, 2.4, randRange(6.5, 8.5, rng), flip * randRange(-10, 10, rng));
+
+    const gx = fx(randRange(0.44, 0.56, rng));
+    const gy = height * randRange(0.22, 0.29, rng);
+    add('Barykada Bramy', 'cover', 'rect', ['cover'], gx, gy, 6.2, 1.8, flip * randRange(-12, 12, rng));
+    add('Barykada Bramy', 'cover', 'rect', ['cover'], width - gx, height - gy, 6.2, 1.8, flip * randRange(-12, 12, rng));
+
+    const mx = fx(randRange(0.11, 0.19, rng));
+    const my = height * randRange(0.44, 0.56, rng);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], mx, my, 4.6, 4.8, 0);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width - mx, height - my, 4.6, 4.8, 0);
     return pieces;
   }
 
   if (theme === 'city') {
-    // Dense asymmetric urban street grid inspired by reference #1: large city blocks, L-building, avenues & ruins
-    add('Kwartał Płn-Z', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.18, height * 0.29, width * 0.19, height * 0.2, 0);
-    add('Kwartał Płn-Śr', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.48, height * 0.26, width * 0.17, height * 0.16, 0);
-    add('Kwartał Płn-W', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.82, height * 0.32, width * 0.18, height * 0.18, 0);
-    // Central L-shaped complex (two joined rectangles like reference #1!)
-    add('Kompleks Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.47, height * 0.52, width * 0.16, height * 0.16, 0);
-    add('Skrzydło Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.53, height * 0.43, width * 0.08, height * 0.1, 0);
-    add('Kwartał Płd-Z', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.18, height * 0.68, width * 0.18, height * 0.18, 0);
-    add('Kwartał Płd-Śr', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.52, height * 0.74, width * 0.17, height * 0.16, 0);
-    add('Kwartał Płd-W', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.82, height * 0.71, width * 0.19, height * 0.2, 0);
-    // Street ruins, rubble & barricades along avenues
-    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], width * 0.32, height * 0.44, 5.2, 3.8, 0);
-    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], width * 0.68, height * 0.56, 5.2, 3.8, 0);
-    add('Barykada Alei', 'cover', 'rect', ['cover'], width * 0.32, height * 0.68, 4.8, 1.6, 0);
-    add('Barykada Alei', 'cover', 'rect', ['cover'], width * 0.68, height * 0.32, 4.8, 1.6, 0);
-    add('Gruzowisko', 'difficult', 'rect', ['difficult'], width * 0.32, height * 0.26, 4.5, 3.5, 0);
-    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width * 0.68, height * 0.74, 3.8, 3.8, 0);
+    // Randomized 180°-symmetric urban street grid: city blocks, central L-complex, avenues, ruins & burning wrecks
+    const flip = rng() < 0.5 ? 1 : -1;
+    const fx = (f        ) => (flip > 0 ? width * f : width * (1 - f));
+    const b1x = fx(randRange(0.15, 0.22, rng));
+    const b1y = height * randRange(0.26, 0.34, rng);
+    const b2x = fx(randRange(0.44, 0.54, rng));
+    const b2y = height * randRange(0.23, 0.3, rng);
+    const b3x = fx(randRange(0.78, 0.85, rng));
+    const b3y = height * randRange(0.28, 0.36, rng);
+
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], b1x, b1y, width * randRange(0.16, 0.2, rng), height * randRange(0.16, 0.21, rng), 0);
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], width - b1x, height - b1y, width * randRange(0.16, 0.2, rng), height * randRange(0.16, 0.21, rng), 0);
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], b2x, b2y, width * randRange(0.14, 0.18, rng), height * randRange(0.14, 0.18, rng), 0);
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], width - b2x, height - b2y, width * randRange(0.14, 0.18, rng), height * randRange(0.14, 0.18, rng), 0);
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], b3x, b3y, width * randRange(0.16, 0.2, rng), height * randRange(0.16, 0.2, rng), 0);
+    add('Kwartał', 'blocking', 'rect', ['impassable', 'sight_blocking'], width - b3x, height - b3y, width * randRange(0.16, 0.2, rng), height * randRange(0.16, 0.2, rng), 0);
+
+    // Central L-shaped complex (randomly flipped!)
+    add('Kompleks Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * (0.5 - flip * 0.03), height * 0.52, width * 0.15, height * 0.15, 0);
+    add('Skrzydło Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * (0.5 + flip * 0.03), height * 0.43, width * 0.08, height * 0.1, 0);
+
+    // Street ruins, barricades, rubble & burning wrecks
+    const rX = fx(randRange(0.28, 0.36, rng));
+    const rY = height * randRange(0.42, 0.5, rng);
+    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], rX, rY, 5.2, 3.8, flip * randRange(-10, 10, rng));
+    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], width - rX, height - rY, 5.2, 3.8, flip * randRange(-10, 10, rng));
+    const barX = fx(randRange(0.28, 0.38, rng));
+    const barY = height * randRange(0.64, 0.74, rng);
+    add('Barykada Alei', 'cover', 'rect', ['cover'], barX, barY, 4.8, 1.6, 0);
+    add('Barykada Alei', 'cover', 'rect', ['cover'], width - barX, height - barY, 4.8, 1.6, 0);
+    const rubX = fx(randRange(0.28, 0.36, rng));
+    const rubY = height * randRange(0.22, 0.3, rng);
+    add('Gruzowisko', 'difficult', 'rect', ['difficult'], rubX, rubY, 4.5, 3.5, 0);
+    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width - rubX, height - rubY, 3.8, 3.8, 0);
     return pieces;
   }
 
-  // Default: 'balanced' — WTC/GW tournament-inspired 180-degree rotationally symmetric layout (references #2–#4!)
-  addLRuin('Ruiny Centrum N', width * 0.46, height * 0.44, 6.2, 4.8, 12, 1, 1);
-  addLRuin('Ruiny Centrum S', width * 0.54, height * 0.56, 6.2, 4.8, 12, -1, -1);
-  addLRuin('Ruiny Flanki Z', width * 0.22, height * 0.34, 6.5, 4.5, -24, 1, -1);
-  addLRuin('Ruiny Flanki W', width * 0.78, height * 0.66, 6.5, 4.5, -24, -1, 1);
-  add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.24, height * 0.64, 6.5, 1.8, 22);
-  add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.76, height * 0.36, 6.5, 1.8, 22);
-  add('Gęsty Las Płn', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.66, height * 0.26, 6.4, 6.4, 0);
-  add('Gęsty Las Płd', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.34, height * 0.74, 6.4, 6.4, 0);
-  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.14, height * 0.5, 4.2, 4.2, 0);
-  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.86, height * 0.5, 4.2, 4.2, 0);
+  // Default: 'balanced' — randomized 180°-symmetric WTC/GW tournament layout!
+  const flip = rng() < 0.5 ? 1 : -1;
+  const fx = (f        ) => (flip > 0 ? width * f : width * (1 - f));
+  const cX = fx(randRange(0.42, 0.48, rng));
+  const cY = height * randRange(0.39, 0.46, rng);
+  const cAng = flip * randRange(-25, 25, rng);
+  addLRuin('Ruiny Centrum N', cX, cY, randRange(5.6, 6.8, rng), randRange(4.4, 5.4, rng), cAng, flip, 1);
+  addLRuin('Ruiny Centrum S', width - cX, height - cY, randRange(5.6, 6.8, rng), randRange(4.4, 5.4, rng), cAng, -flip, -1);
+
+  const flX = fx(randRange(0.18, 0.27, rng));
+  const flY = height * randRange(0.28, 0.39, rng);
+  const flAng = flip * randRange(-32, -8, rng);
+  addLRuin('Ruiny Flanki Z', flX, flY, randRange(5.8, 7.0, rng), randRange(4.2, 5.0, rng), flAng, flip, -1);
+  addLRuin('Ruiny Flanki W', width - flX, height - flY, randRange(5.8, 7.0, rng), randRange(4.2, 5.0, rng), flAng, -flip, 1);
+
+  const bX = fx(randRange(0.2, 0.3, rng));
+  const bY = height * randRange(0.6, 0.72, rng);
+  const bAng = flip * randRange(10, 32, rng);
+  add('Barykada Korytarza', 'cover', 'rect', ['cover'], bX, bY, 6.5, 1.8, bAng);
+  add('Barykada Korytarza', 'cover', 'rect', ['cover'], width - bX, height - bY, 6.5, 1.8, bAng);
+
+  const lX = fx(randRange(0.6, 0.74, rng));
+  const lY = height * randRange(0.22, 0.34, rng);
+  const lSz = randRange(5.8, 7.2, rng);
+  add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], lX, lY, lSz, lSz, 0);
+  add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width - lX, height - lY, lSz, lSz, 0);
+
+  const dX = fx(randRange(0.11, 0.19, rng));
+  const dY = height * randRange(0.45, 0.56, rng);
+  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], dX, dY, 4.2, 4.2, 0);
+  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width - dX, height - dY, 4.2, 4.2, 0);
   return pieces;
 }
 
@@ -6771,6 +6873,10 @@ function handleAction(action        , el             )       {
     }
     case 'go-setup': {
       state.phase = 'setup';
+      state.gameOver = false;
+      gameOverModalOpen = false;
+      tourStep = null;
+      guideOpen = false;
       saveState();
       renderApp();
       return;
@@ -7615,7 +7721,8 @@ function renderApp()       {
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
   const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
   const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
-  const gameOverHtml = state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
+  const gameOverHtml =
+    state.phase === 'play' && state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
   root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
 
   const weaponSelect = document.getElementById('weapon-select')                            ;

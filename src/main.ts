@@ -1423,6 +1423,10 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'go-setup': {
       state.phase = 'setup';
+      state.gameOver = false;
+      gameOverModalOpen = false;
+      tourStep = null;
+      guideOpen = false;
       saveState();
       renderApp();
       return;
@@ -2267,7 +2271,8 @@ function renderApp(): void {
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
   const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
   const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
-  const gameOverHtml = state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
+  const gameOverHtml =
+    state.phase === 'play' && state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
   root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
 
   const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;
