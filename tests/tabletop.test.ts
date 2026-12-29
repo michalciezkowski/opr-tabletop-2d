@@ -109,6 +109,21 @@ describe('parser ArmyForge & coherency', () => {
     assert.equal(weapons[0].range, 24);
     assert.equal(weapons[1].ap, 2);
     assert.equal(weapons[1].deadly, 3);
+
+    // Joined to: Hero + Squad merged into a single unit with Hero model (Tough 3) at the end
+    const joinedRoster = `++ Human Inquisition (v3.6.1) [GF 315pts] [1 Unit] ++
+Inquisitor [1] Q3+ D3+ | 105pts | Hero, Tough(3), Inquisitorial Agent
+Hand Weapon (A1), Burst Battle Rifle (24", A3)
+| Joined to:
+Breacher Guard [10] Q5+ D5+ | 210pts | 10x Inquisitorial Agent
+7x Battle Rifle (24", A1), 9x Strike (A1), 2x Heavy Machinegun (30", A3, AP(1)), Sgt. Pistol (12", A1, Assault), Sgt. Hand Weapon (A1)`;
+    const parsed = parseRosterToUnits(joinedRoster, 'player', 'full', 72, 48);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].name, 'Inquisitor + Breacher Guard');
+    assert.equal(parsed[0].models.length, 11);
+    assert.equal(parsed[0].points, 315);
+    assert.equal(parsed[0].models[10].label, 'H');
+    assert.equal(parsed[0].models[10].maxWounds, 3);
   });
 
   it('tworzy spojna formacje modeli i przesuwa caly oddzial razem lub 1 model osobno', () => {

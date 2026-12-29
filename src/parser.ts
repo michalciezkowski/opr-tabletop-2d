@@ -197,23 +197,40 @@ export function parseRosterToUnits(
     rawRules: string;
     weaponsLine: string;
     copies: number;
+    joinedHero?: RawParsedEntry;
   }
 
   const entries: RawParsedEntry[] = [];
   let current: RawParsedEntry | null = null;
+  let pendingHeroToJoin: RawParsedEntry | null = null;
+
+  const flushCurrent = () => {
+    if (!current) return;
+    if (pendingHeroToJoin) {
+      current.joinedHero = pendingHeroToJoin;
+      pendingHeroToJoin = null;
+    }
+    entries.push(current);
+    current = null;
+  };
 
   for (const line of lines) {
-    if (!line || line.startsWith('++') || /^\|/.test(line)) {
+    if (/^\|?\s*Joined to:/i.test(line)) {
       if (current) {
-        entries.push(current);
+        pendingHeroToJoin = current;
         current = null;
       }
       continue;
     }
 
+    if (!line || line.startsWith('++') || /^\|/.test(line)) {
+      flushCurrent();
+      continue;
+    }
+
     const match = line.match(HEADER_REGEX);
     if (match) {
-      if (current) entries.push(current);
+      flushCurrent();
       current = {
         copies: match[1] ? Math.max(1, parseInt(match[1], 10)) : 1,
         name: match[2].trim(),
@@ -227,11 +244,14 @@ export function parseRosterToUnits(
       continue;
     }
 
-    if (current && !/^Joined to:/i.test(line)) {
+    if (current) {
       current.weaponsLine = current.weaponsLine ? `${current.weaponsLine}, ${line}` : line;
     }
   }
-  if (current) entries.push(current);
+  flushCurrent();
+  if (pendingHeroToJoin) {
+    entries.push(pendingHeroToJoin);
+  }
 
   const expanded: RawParsedEntry[] = [];
   for (const entry of entries) {
@@ -251,33 +271,59 @@ export function parseRosterToUnits(
 
   return expanded.map((entry, idx) => {
     const unitId = `${side}-u${idx + 1}`;
-    const cleanedRules = splitTopLevelComma(entry.rawRules)
+    const hero = entry.joinedHero;
+    const baseRules = splitTopLevelComma(entry.rawRules)
       .map((r) => r.replace(/^\d+\s*x\s+/i, '').trim())
       .filter(Boolean);
-    const tough = extractToughValue(cleanedRules);
-    const weapons = parseWeaponsLine(entry.weaponsLine, unitId);
-    const role = inferTacticalRole(weapons, cleanedRules, tough, scale);
+    const heroRules = hero
+      ? splitTopLevelComma(hero.rawRules)
+          .map((r) => r.replace(/^\d+\s*x\s+/i, '').trim())
+          .filter(Boolean)
+      : [];
+    const cleanedRules = [...new Set([...baseRules, ...heroRules])];
+
+    const baseTough = extractToughValue(baseRules);
+    const heroTough = hero ? extractToughValue(heroRules) : 1;
+    const totalModels = entry.modelCount + (hero ? hero.modelCount : 0);
+
+    const combinedWeaponsLine = [entry.weaponsLine, hero?.weaponsLine].filter(Boolean).join(', ');
+    const weapons = parseWeaponsLine(combinedWeaponsLine, unitId);
+    const unitTough = Math.max(baseTough, heroTough);
+    const role = inferTacticalRole(weapons, cleanedRules, baseTough, scale);
     const centerX = count === 1 ? tableW / 2 : marginX + (usableW * idx) / (count - 1);
+
+    const displayName = hero ? `${hero.name} + ${entry.name}` : entry.name;
     const models = createFormationModels(
       unitId,
-      entry.name,
-      entry.modelCount,
-      tough,
+      displayName,
+      totalModels,
+      baseTough,
       centerX,
       deployY,
       tableW,
       tableH,
     );
 
+    // Put Joined Hero model(s) at the end of models array so squad casualties are removed first (OPR Hero rule)
+    if (hero) {
+      const heroStartIdx = entry.modelCount;
+      const heroRadius = inferBaseRadius(heroTough, 1);
+      for (let i = heroStartIdx; i < models.length; i++) {
+        models[i].label = 'H';
+        models[i].maxWounds = heroTough;
+        models[i].radius = Math.max(models[i].radius, heroRadius);
+      }
+    }
+
     return {
       id: unitId,
-      name: entry.name,
+      name: displayName,
       side,
       role,
       quality: entry.quality,
       defense: entry.defense,
-      tough,
-      points: entry.points,
+      tough: unitTough,
+      points: entry.points + (hero ? hero.points : 0),
       rules: cleanedRules,
       rawRules: cleanedRules.join(', '),
       weapons,
