@@ -31,9 +31,13 @@ export interface ViewportTransform {
 }
 
 export interface VisualEffect {
-  kind: 'tracer' | 'melee' | 'floater';
+  kind: 'tracer' | 'salvo' | 'flamer' | 'beam' | 'blast' | 'melee' | 'explosion' | 'floater';
   from: Vec2;
   to: Vec2;
+  origins?: Vec2[];
+  targets?: Vec2[];
+  radiusIn?: number;
+  isVehicle?: boolean;
   color: string;
   text?: string;
   createdAt: number;
@@ -47,6 +51,8 @@ export interface CanvasOverlayState {
   hoverWorld: Vec2 | null;
   disembarkOrigin?: Vec2 | null;
   effects?: VisualEffect[];
+  modelRenderOverrides?: Map<string, Vec2>;
+  hitFlashUnitIds?: Map<string, number>;
 }
 
 export function computeViewport(
@@ -1348,6 +1354,9 @@ export function renderTabletopCanvas(
     }
   }
 
+  const renderNow = performance.now();
+  const getModelWorldPos = (m: ModelToken): Vec2 => overlay.modelRenderOverrides?.get(m.id) ?? m;
+
   // Helper to draw a single living model base (supports both 2D circle and 2.5D tilted 3D base)
   const drawLivingModel = (
     unit: TabletopUnit,
@@ -1356,7 +1365,14 @@ export function renderTabletopCanvas(
     isTarget: boolean,
     isBrokenCoherency: boolean,
   ) => {
-    const mp = worldToScreen(m, vp);
+    const pos = getModelWorldPos(m);
+    const mpRaw = worldToScreen(pos, vp);
+    const flashUntil = overlay.hitFlashUnitIds?.get(unit.id) ?? 0;
+    const flashRemaining = flashUntil - renderNow;
+    const isFlashing = flashRemaining > 0;
+    const shakeX = isFlashing ? Math.sin(flashRemaining * 0.11) * 3.8 : 0;
+    const shakeY = isFlashing ? Math.cos(flashRemaining * 0.16) * 2.0 : 0;
+    const mp = { x: mpRaw.x + shakeX, y: mpRaw.y + shakeY };
     const rx = Math.max(7, m.radius * vp.scale);
     const ry = Math.max(5, m.radius * vp.scaleY);
     const isSelectedModel = isSelected && state.selectedModelId === m.id;
@@ -1486,6 +1502,26 @@ export function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(hpText, mp.x, pillY + 7);
     }
+
+    // Hit-flash glow overlay when struck
+    if (isFlashing) {
+      const flashAlpha = Math.min(0.75, (flashRemaining / 340) * 0.75);
+      ctx.beginPath();
+      ctx.ellipse(
+        mp.x,
+        vp.is25d ? topY - rx * 0.95 : topY,
+        rx * 1.15,
+        vp.is25d ? rx * 1.25 : ry * 1.15,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = `rgba(254, 202, 202, ${flashAlpha.toFixed(3)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(1, flashAlpha * 1.3).toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
     ctx.restore();
   };
 
@@ -1519,12 +1555,13 @@ export function renderTabletopCanvas(
     }
 
     for (const m of alive) {
-      const sp = worldToScreen(m, vp);
+      const pos = getModelWorldPos(m);
+      const sp = worldToScreen(pos, vp);
       livingModelsScreen.push({ m, sp });
       const broken = coherency.brokenModelIds.includes(m.id);
       if (vp.is25d) {
         depthQueue.push({
-          sortY: m.y,
+          sortY: pos.y,
           draw: () => drawLivingModel(unit, m, isSelected, isTarget, broken),
         });
       } else {
@@ -1564,13 +1601,18 @@ export function renderTabletopCanvas(
     if (alive.length === 0) continue;
     const isSelected = unit.id === state.selectedUnitId;
 
-    // Unit name plate above centroid
-    const cent = worldToScreen(getUnitCentroid(unit), vp);
+    // Unit name plate above rendered centroid (tracks smooth AI movement!)
+    const renderedPositions = alive.map((m) => getModelWorldPos(m));
+    const renderCentroid = {
+      x: renderedPositions.reduce((s, p) => s + p.x, 0) / renderedPositions.length,
+      y: renderedPositions.reduce((s, p) => s + p.y, 0) / renderedPositions.length,
+    };
+    const cent = worldToScreen(renderCentroid, vp);
     const topY =
       Math.min(
         ...alive.map(
           (m) =>
-            worldToScreen(m, vp).y -
+            worldToScreen(getModelWorldPos(m), vp).y -
             (vp.is25d ? Math.max(26, m.radius * vp.scale * 2.45) : Math.max(7, m.radius * vp.scaleY)),
         ),
       ) - (vp.is25d ? 10 : 15);
@@ -1644,103 +1686,318 @@ export function renderTabletopCanvas(
     ctx.restore();
   }
 
-  // Short-lived animated combat feedback (tracers, melee slashes & floating damage/status pills)
+  // Animated weapon-specific combat feedback (salvos, flamers, beams, blasts, melee slashes, explosions & floaters)
   if (overlay.effects && overlay.effects.length > 0) {
     const now = performance.now();
+    const liftPx = vp.is25d ? Math.max(12, vp.scale * 0.8) : 0;
+
     for (const ef of overlay.effects) {
       const elapsed = now - ef.createdAt;
       if (elapsed < 0 || elapsed >= ef.durationMs) continue;
       const t = elapsed / ef.durationMs;
-      const fade = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+      const fade = t < 0.14 ? t / 0.14 : Math.max(0, 1 - (t - 0.14) / 0.86);
 
-      if (ef.kind === 'tracer') {
-        const a = worldToScreen(ef.from, vp);
-        const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
-        const ax = a.x;
-        const ay = a.y - lift;
-        const bx = b.x;
-        const by = b.y - lift;
+      if (ef.kind === 'salvo' || ef.kind === 'tracer') {
+        const origins = ef.origins && ef.origins.length > 0 ? ef.origins : [ef.from];
+        const targets = ef.targets && ef.targets.length > 0 ? ef.targets : [ef.to];
+        const boltCount = Math.max(origins.length, Math.min(6, origins.length * 2));
 
         ctx.save();
-        // Outer glow beam
-        ctx.globalAlpha = fade * 0.45;
-        ctx.strokeStyle = ef.color;
-        ctx.lineWidth = 6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+        for (let i = 0; i < boltCount; i++) {
+          const stagger = (i / Math.max(1, boltCount)) * 0.36;
+          const bt = (t - stagger) / 0.64;
+          if (bt < 0 || bt > 1) continue;
+          const o = worldToScreen(origins[i % origins.length], vp);
+          const dst = worldToScreen(targets[i % targets.length], vp);
+          const ax = o.x;
+          const ay = o.y - liftPx;
+          const bx = dst.x;
+          const by = dst.y - liftPx;
 
-        // Crisp inner tracer core
-        ctx.globalAlpha = fade * 0.95;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+          // Muzzle flash at shooter
+          if (bt < 0.25) {
+            const mf = 1 - bt / 0.25;
+            ctx.globalAlpha = mf * 0.9;
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(ax, ay, 4 + mf * 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
-        // Moving bright bolt traveling from attacker -> target in first 55% of duration
-        const boltT = Math.min(1, t / 0.55);
-        const px = ax + (bx - ax) * boltT;
-        const py = ay + (by - ay) * boltT;
-        ctx.fillStyle = '#fef08a';
+          // Glowing tracer streak traveling from shooter -> target
+          const headT = Math.min(1, bt / 0.58);
+          const tailT = Math.max(0, headT - 0.28);
+          const hx = ax + (bx - ax) * headT;
+          const hy = ay + (by - ay) * headT;
+          const tx0 = ax + (bx - ax) * tailT;
+          const ty0 = ay + (by - ay) * tailT;
+
+          if (bt < 0.72) {
+            const streakAlpha = bt < 0.58 ? 0.95 : Math.max(0, 1 - (bt - 0.58) / 0.14);
+            ctx.globalAlpha = streakAlpha * 0.5;
+            ctx.strokeStyle = ef.color;
+            ctx.lineWidth = 6;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(tx0, ty0);
+            ctx.lineTo(hx, hy);
+            ctx.stroke();
+
+            ctx.globalAlpha = streakAlpha;
+            ctx.strokeStyle = '#fef9c3';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(tx0, ty0);
+            ctx.lineTo(hx, hy);
+            ctx.stroke();
+          }
+
+          // Impact spark ring at target
+          if (bt > 0.5) {
+            const rt = (bt - 0.5) / 0.5;
+            ctx.globalAlpha = Math.max(0, (1 - rt) * 0.85);
+            ctx.strokeStyle = ef.color;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(bx, by, 4 + rt * 16, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      } else if (ef.kind === 'flamer') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const ang = Math.atan2(by - ay, bx - ax);
+        const dist = Math.max(24, Math.hypot(bx - ax, by - ay));
+        const reach = Math.min(1, t / 0.35);
+
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        const coneLen = dist * reach;
+        const coneHalfW = Math.max(18, coneLen * 0.24);
+        const grad = ctx.createLinearGradient(0, 0, coneLen, 0);
+        grad.addColorStop(0, 'rgba(254, 249, 195, 0.92)');
+        grad.addColorStop(0.35, 'rgba(251, 146, 60, 0.78)');
+        grad.addColorStop(0.8, 'rgba(239, 68, 68, 0.52)');
+        grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(coneLen, -coneHalfW);
+        ctx.quadraticCurveTo(coneLen * 1.12, 0, coneLen, coneHalfW);
+        ctx.closePath();
         ctx.fill();
 
-        // Impact flash ring at target
-        if (t > 0.3) {
-          const ringT = (t - 0.3) / 0.7;
-          ctx.globalAlpha = Math.max(0, (1 - ringT) * 0.85);
-          ctx.strokeStyle = ef.color;
-          ctx.lineWidth = 2.4;
+        // Swirling flame & ember tongues
+        for (let i = 0; i < 12; i++) {
+          const pFrac = ((i / 12 + t * 1.4) % 1) * reach;
+          const px = pFrac * dist;
+          const spread = Math.sin(i * 2.7 + t * 9) * coneHalfW * pFrac * 0.82;
+          const rad = (5 + (i % 4) * 2.5) * (1 - pFrac * 0.35);
+          ctx.globalAlpha = fade * (0.85 - pFrac * 0.5);
+          ctx.fillStyle = i % 3 === 0 ? '#fef08a' : i % 3 === 1 ? '#fb923c' : '#ef4444';
           ctx.beginPath();
-          ctx.arc(bx, by, 6 + ringT * 18, 0, Math.PI * 2);
+          ctx.arc(px, spread, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else if (ef.kind === 'beam') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const pulse = 1 + Math.sin(t * Math.PI * 6) * 0.18;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        // Wide outer plasma/laser aura
+        ctx.globalAlpha = fade * 0.42;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 13 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Mid glow
+        ctx.globalAlpha = fade * 0.8;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 6 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // White hot core
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Muzzle & impact scorch rings
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ax, ay, 5.5 * fade, 0, Math.PI * 2);
+        ctx.arc(bx, by, 7 * fade, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = fade * 0.85;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(bx, by, 8 + t * 24, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (ef.kind === 'blast') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const dist = Math.hypot(bx - ax, by - ay);
+        const arcH = Math.min(95, Math.max(26, dist * 0.28));
+
+        ctx.save();
+        if (t < 0.42) {
+          // Parabolic shell flight with smoke trail
+          const ft = t / 0.42;
+          for (let s = 0; s < 5; s++) {
+            const st = Math.max(0, ft - s * 0.06);
+            const sx = ax + (bx - ax) * st;
+            const sy = ay + (by - ay) * st - Math.sin(st * Math.PI) * arcH;
+            ctx.globalAlpha = Math.max(0, (1 - s * 0.2) * 0.65);
+            ctx.fillStyle = s === 0 ? '#fef08a' : '#94a3b8';
+            ctx.beginPath();
+            ctx.arc(sx, sy, s === 0 ? 5.5 : 3.5 + s * 0.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          // Expanding blast fireball + shockwave ring
+          const et = (t - 0.42) / 0.58;
+          const blastR = Math.max(24, (ef.radiusIn ?? 2.2) * vp.scale * 0.85);
+          const curR = blastR * (0.25 + et * 0.95);
+          const eFade = Math.max(0, 1 - et);
+
+          const grad = ctx.createRadialGradient(bx, by, 2, bx, by, curR);
+          grad.addColorStop(0, `rgba(254, 249, 195, ${(eFade * 0.92).toFixed(3)})`);
+          grad.addColorStop(0.45, `rgba(251, 146, 60, ${(eFade * 0.72).toFixed(3)})`);
+          grad.addColorStop(0.8, `rgba(220, 38, 38, ${(eFade * 0.35).toFixed(3)})`);
+          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(bx, by, curR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.globalAlpha = eFade * 0.9;
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3 * eFade + 1;
+          ctx.beginPath();
+          ctx.arc(bx, by, curR * 1.08, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Flying shrapnel sparks
+          for (let k = 0; k < 8; k++) {
+            const ka = (k / 8) * Math.PI * 2 + 0.3;
+            const kr = curR * (0.55 + et * 0.75);
+            ctx.fillStyle = k % 2 === 0 ? '#fef08a' : '#fb923c';
+            ctx.beginPath();
+            ctx.arc(bx + Math.cos(ka) * kr, by + Math.sin(ka) * kr * 0.8, 2.5 * eFade + 0.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      } else if (ef.kind === 'explosion') {
+        const b = worldToScreen(ef.to, vp);
+        const cx = b.x;
+        const cy = b.y - liftPx * 0.8;
+        const maxR = ef.isVehicle ? Math.max(38, vp.scale * 2.4) : Math.max(18, vp.scale * 1.05);
+        const curR = maxR * (0.2 + t * 0.95);
+        const eFade = Math.max(0, 1 - t);
+
+        ctx.save();
+        const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, curR);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${(eFade * 0.95).toFixed(3)})`);
+        grad.addColorStop(0.35, `rgba(251, 146, 60, ${(eFade * 0.82).toFixed(3)})`);
+        grad.addColorStop(0.75, `rgba(185, 28, 28, ${(eFade * 0.45).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(30, 41, 59, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (ef.isVehicle) {
+          ctx.globalAlpha = eFade * 0.9;
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(cx, cy, curR * 1.15, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
       } else if (ef.kind === 'melee') {
+        const a = worldToScreen(ef.from, vp);
         const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
         const cx = b.x;
-        const cy = b.y - lift;
-        const r = 10 + t * 14;
+        const cy = b.y - liftPx;
+        const baseAng = Math.atan2(b.y - a.y, b.x - a.x);
+        const r = Math.max(16, vp.scale * 1.05) + t * 12;
+        const sweep = Math.min(1, t / 0.45);
 
         ctx.save();
-        ctx.globalAlpha = fade;
+        // Dynamic sweeping curved slash arc
+        const startA = baseAng - 1.15;
+        const endA = startA + 2.3 * sweep;
+        ctx.globalAlpha = fade * 0.55;
         ctx.strokeStyle = ef.color;
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 10 * (1 - t * 0.4);
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(cx - r, cy - r * 0.7);
-        ctx.lineTo(cx + r, cy + r * 0.7);
-        ctx.moveTo(cx + r * 0.85, cy - r * 0.8);
-        ctx.lineTo(cx - r * 0.85, cy + r * 0.8);
+        ctx.arc(cx, cy, r, startA, endA);
         ctx.stroke();
 
+        ctx.globalAlpha = fade;
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
-        ctx.moveTo(cx - r * 0.75, cy - r * 0.5);
-        ctx.lineTo(cx + r * 0.75, cy + r * 0.5);
+        ctx.arc(cx, cy, r, startA + 0.15 * sweep, endA);
         ctx.stroke();
+
+        // Cross-slash spark burst
+        for (let k = 0; k < 6; k++) {
+          const sa = baseAng - 0.9 + k * 0.36;
+          const sr = 6 + t * 24;
+          ctx.globalAlpha = fade * 0.9;
+          ctx.fillStyle = k % 2 === 0 ? '#fef08a' : '#ffffff';
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(sa) * sr, cy + Math.sin(sa) * sr, 2.6 * fade + 0.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       } else if (ef.kind === 'floater' && ef.text) {
         const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(22, vp.scale * 1.45) : 14;
-        const y = b.y - lift - t * 28;
-        const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+        const lift = vp.is25d ? Math.max(26, vp.scale * 1.65) : 16;
+        const y = b.y - lift - t * 34;
+        const alpha = t < 0.72 ? 1 : Math.max(0, (1 - t) / 0.28);
 
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.font = '800 13px system-ui, sans-serif';
+        ctx.font = '800 14px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+        ctx.lineWidth = 4.5;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.94)';
         ctx.strokeText(ef.text, b.x, y);
         ctx.fillStyle = ef.color;
         ctx.fillText(ef.text, b.x, y);

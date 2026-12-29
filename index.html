@@ -6648,6 +6648,9 @@ function renderTabletopCanvas(
     }
   }
 
+  const renderNow = performance.now();
+  const getModelWorldPos = (m            )       => overlay.modelRenderOverrides?.get(m.id) ?? m;
+
   // Helper to draw a single living model base (supports both 2D circle and 2.5D tilted 3D base)
   const drawLivingModel = (
     unit              ,
@@ -6656,7 +6659,14 @@ function renderTabletopCanvas(
     isTarget         ,
     isBrokenCoherency         ,
   ) => {
-    const mp = worldToScreen(m, vp);
+    const pos = getModelWorldPos(m);
+    const mpRaw = worldToScreen(pos, vp);
+    const flashUntil = overlay.hitFlashUnitIds?.get(unit.id) ?? 0;
+    const flashRemaining = flashUntil - renderNow;
+    const isFlashing = flashRemaining > 0;
+    const shakeX = isFlashing ? Math.sin(flashRemaining * 0.11) * 3.8 : 0;
+    const shakeY = isFlashing ? Math.cos(flashRemaining * 0.16) * 2.0 : 0;
+    const mp = { x: mpRaw.x + shakeX, y: mpRaw.y + shakeY };
     const rx = Math.max(7, m.radius * vp.scale);
     const ry = Math.max(5, m.radius * vp.scaleY);
     const isSelectedModel = isSelected && state.selectedModelId === m.id;
@@ -6786,6 +6796,26 @@ function renderTabletopCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(hpText, mp.x, pillY + 7);
     }
+
+    // Hit-flash glow overlay when struck
+    if (isFlashing) {
+      const flashAlpha = Math.min(0.75, (flashRemaining / 340) * 0.75);
+      ctx.beginPath();
+      ctx.ellipse(
+        mp.x,
+        vp.is25d ? topY - rx * 0.95 : topY,
+        rx * 1.15,
+        vp.is25d ? rx * 1.25 : ry * 1.15,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = `rgba(254, 202, 202, ${flashAlpha.toFixed(3)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(1, flashAlpha * 1.3).toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
     ctx.restore();
   };
 
@@ -6819,12 +6849,13 @@ function renderTabletopCanvas(
     }
 
     for (const m of alive) {
-      const sp = worldToScreen(m, vp);
+      const pos = getModelWorldPos(m);
+      const sp = worldToScreen(pos, vp);
       livingModelsScreen.push({ m, sp });
       const broken = coherency.brokenModelIds.includes(m.id);
       if (vp.is25d) {
         depthQueue.push({
-          sortY: m.y,
+          sortY: pos.y,
           draw: () => drawLivingModel(unit, m, isSelected, isTarget, broken),
         });
       } else {
@@ -6864,13 +6895,18 @@ function renderTabletopCanvas(
     if (alive.length === 0) continue;
     const isSelected = unit.id === state.selectedUnitId;
 
-    // Unit name plate above centroid
-    const cent = worldToScreen(getUnitCentroid(unit), vp);
+    // Unit name plate above rendered centroid (tracks smooth AI movement!)
+    const renderedPositions = alive.map((m) => getModelWorldPos(m));
+    const renderCentroid = {
+      x: renderedPositions.reduce((s, p) => s + p.x, 0) / renderedPositions.length,
+      y: renderedPositions.reduce((s, p) => s + p.y, 0) / renderedPositions.length,
+    };
+    const cent = worldToScreen(renderCentroid, vp);
     const topY =
       Math.min(
         ...alive.map(
           (m) =>
-            worldToScreen(m, vp).y -
+            worldToScreen(getModelWorldPos(m), vp).y -
             (vp.is25d ? Math.max(26, m.radius * vp.scale * 2.45) : Math.max(7, m.radius * vp.scaleY)),
         ),
       ) - (vp.is25d ? 10 : 15);
@@ -6944,103 +6980,318 @@ function renderTabletopCanvas(
     ctx.restore();
   }
 
-  // Short-lived animated combat feedback (tracers, melee slashes & floating damage/status pills)
+  // Animated weapon-specific combat feedback (salvos, flamers, beams, blasts, melee slashes, explosions & floaters)
   if (overlay.effects && overlay.effects.length > 0) {
     const now = performance.now();
+    const liftPx = vp.is25d ? Math.max(12, vp.scale * 0.8) : 0;
+
     for (const ef of overlay.effects) {
       const elapsed = now - ef.createdAt;
       if (elapsed < 0 || elapsed >= ef.durationMs) continue;
       const t = elapsed / ef.durationMs;
-      const fade = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+      const fade = t < 0.14 ? t / 0.14 : Math.max(0, 1 - (t - 0.14) / 0.86);
 
-      if (ef.kind === 'tracer') {
-        const a = worldToScreen(ef.from, vp);
-        const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
-        const ax = a.x;
-        const ay = a.y - lift;
-        const bx = b.x;
-        const by = b.y - lift;
+      if (ef.kind === 'salvo' || ef.kind === 'tracer') {
+        const origins = ef.origins && ef.origins.length > 0 ? ef.origins : [ef.from];
+        const targets = ef.targets && ef.targets.length > 0 ? ef.targets : [ef.to];
+        const boltCount = Math.max(origins.length, Math.min(6, origins.length * 2));
 
         ctx.save();
-        // Outer glow beam
-        ctx.globalAlpha = fade * 0.45;
-        ctx.strokeStyle = ef.color;
-        ctx.lineWidth = 6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+        for (let i = 0; i < boltCount; i++) {
+          const stagger = (i / Math.max(1, boltCount)) * 0.36;
+          const bt = (t - stagger) / 0.64;
+          if (bt < 0 || bt > 1) continue;
+          const o = worldToScreen(origins[i % origins.length], vp);
+          const dst = worldToScreen(targets[i % targets.length], vp);
+          const ax = o.x;
+          const ay = o.y - liftPx;
+          const bx = dst.x;
+          const by = dst.y - liftPx;
 
-        // Crisp inner tracer core
-        ctx.globalAlpha = fade * 0.95;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+          // Muzzle flash at shooter
+          if (bt < 0.25) {
+            const mf = 1 - bt / 0.25;
+            ctx.globalAlpha = mf * 0.9;
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(ax, ay, 4 + mf * 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
-        // Moving bright bolt traveling from attacker -> target in first 55% of duration
-        const boltT = Math.min(1, t / 0.55);
-        const px = ax + (bx - ax) * boltT;
-        const py = ay + (by - ay) * boltT;
-        ctx.fillStyle = '#fef08a';
+          // Glowing tracer streak traveling from shooter -> target
+          const headT = Math.min(1, bt / 0.58);
+          const tailT = Math.max(0, headT - 0.28);
+          const hx = ax + (bx - ax) * headT;
+          const hy = ay + (by - ay) * headT;
+          const tx0 = ax + (bx - ax) * tailT;
+          const ty0 = ay + (by - ay) * tailT;
+
+          if (bt < 0.72) {
+            const streakAlpha = bt < 0.58 ? 0.95 : Math.max(0, 1 - (bt - 0.58) / 0.14);
+            ctx.globalAlpha = streakAlpha * 0.5;
+            ctx.strokeStyle = ef.color;
+            ctx.lineWidth = 6;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(tx0, ty0);
+            ctx.lineTo(hx, hy);
+            ctx.stroke();
+
+            ctx.globalAlpha = streakAlpha;
+            ctx.strokeStyle = '#fef9c3';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(tx0, ty0);
+            ctx.lineTo(hx, hy);
+            ctx.stroke();
+          }
+
+          // Impact spark ring at target
+          if (bt > 0.5) {
+            const rt = (bt - 0.5) / 0.5;
+            ctx.globalAlpha = Math.max(0, (1 - rt) * 0.85);
+            ctx.strokeStyle = ef.color;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(bx, by, 4 + rt * 16, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      } else if (ef.kind === 'flamer') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const ang = Math.atan2(by - ay, bx - ax);
+        const dist = Math.max(24, Math.hypot(bx - ax, by - ay));
+        const reach = Math.min(1, t / 0.35);
+
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        const coneLen = dist * reach;
+        const coneHalfW = Math.max(18, coneLen * 0.24);
+        const grad = ctx.createLinearGradient(0, 0, coneLen, 0);
+        grad.addColorStop(0, 'rgba(254, 249, 195, 0.92)');
+        grad.addColorStop(0.35, 'rgba(251, 146, 60, 0.78)');
+        grad.addColorStop(0.8, 'rgba(239, 68, 68, 0.52)');
+        grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(coneLen, -coneHalfW);
+        ctx.quadraticCurveTo(coneLen * 1.12, 0, coneLen, coneHalfW);
+        ctx.closePath();
         ctx.fill();
 
-        // Impact flash ring at target
-        if (t > 0.3) {
-          const ringT = (t - 0.3) / 0.7;
-          ctx.globalAlpha = Math.max(0, (1 - ringT) * 0.85);
-          ctx.strokeStyle = ef.color;
-          ctx.lineWidth = 2.4;
+        // Swirling flame & ember tongues
+        for (let i = 0; i < 12; i++) {
+          const pFrac = ((i / 12 + t * 1.4) % 1) * reach;
+          const px = pFrac * dist;
+          const spread = Math.sin(i * 2.7 + t * 9) * coneHalfW * pFrac * 0.82;
+          const rad = (5 + (i % 4) * 2.5) * (1 - pFrac * 0.35);
+          ctx.globalAlpha = fade * (0.85 - pFrac * 0.5);
+          ctx.fillStyle = i % 3 === 0 ? '#fef08a' : i % 3 === 1 ? '#fb923c' : '#ef4444';
           ctx.beginPath();
-          ctx.arc(bx, by, 6 + ringT * 18, 0, Math.PI * 2);
+          ctx.arc(px, spread, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else if (ef.kind === 'beam') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const pulse = 1 + Math.sin(t * Math.PI * 6) * 0.18;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        // Wide outer plasma/laser aura
+        ctx.globalAlpha = fade * 0.42;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 13 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Mid glow
+        ctx.globalAlpha = fade * 0.8;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 6 * pulse;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // White hot core
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Muzzle & impact scorch rings
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ax, ay, 5.5 * fade, 0, Math.PI * 2);
+        ctx.arc(bx, by, 7 * fade, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = fade * 0.85;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(bx, by, 8 + t * 24, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (ef.kind === 'blast') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const ax = a.x;
+        const ay = a.y - liftPx;
+        const bx = b.x;
+        const by = b.y - liftPx;
+        const dist = Math.hypot(bx - ax, by - ay);
+        const arcH = Math.min(95, Math.max(26, dist * 0.28));
+
+        ctx.save();
+        if (t < 0.42) {
+          // Parabolic shell flight with smoke trail
+          const ft = t / 0.42;
+          for (let s = 0; s < 5; s++) {
+            const st = Math.max(0, ft - s * 0.06);
+            const sx = ax + (bx - ax) * st;
+            const sy = ay + (by - ay) * st - Math.sin(st * Math.PI) * arcH;
+            ctx.globalAlpha = Math.max(0, (1 - s * 0.2) * 0.65);
+            ctx.fillStyle = s === 0 ? '#fef08a' : '#94a3b8';
+            ctx.beginPath();
+            ctx.arc(sx, sy, s === 0 ? 5.5 : 3.5 + s * 0.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          // Expanding blast fireball + shockwave ring
+          const et = (t - 0.42) / 0.58;
+          const blastR = Math.max(24, (ef.radiusIn ?? 2.2) * vp.scale * 0.85);
+          const curR = blastR * (0.25 + et * 0.95);
+          const eFade = Math.max(0, 1 - et);
+
+          const grad = ctx.createRadialGradient(bx, by, 2, bx, by, curR);
+          grad.addColorStop(0, `rgba(254, 249, 195, ${(eFade * 0.92).toFixed(3)})`);
+          grad.addColorStop(0.45, `rgba(251, 146, 60, ${(eFade * 0.72).toFixed(3)})`);
+          grad.addColorStop(0.8, `rgba(220, 38, 38, ${(eFade * 0.35).toFixed(3)})`);
+          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(bx, by, curR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.globalAlpha = eFade * 0.9;
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3 * eFade + 1;
+          ctx.beginPath();
+          ctx.arc(bx, by, curR * 1.08, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Flying shrapnel sparks
+          for (let k = 0; k < 8; k++) {
+            const ka = (k / 8) * Math.PI * 2 + 0.3;
+            const kr = curR * (0.55 + et * 0.75);
+            ctx.fillStyle = k % 2 === 0 ? '#fef08a' : '#fb923c';
+            ctx.beginPath();
+            ctx.arc(bx + Math.cos(ka) * kr, by + Math.sin(ka) * kr * 0.8, 2.5 * eFade + 0.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      } else if (ef.kind === 'explosion') {
+        const b = worldToScreen(ef.to, vp);
+        const cx = b.x;
+        const cy = b.y - liftPx * 0.8;
+        const maxR = ef.isVehicle ? Math.max(38, vp.scale * 2.4) : Math.max(18, vp.scale * 1.05);
+        const curR = maxR * (0.2 + t * 0.95);
+        const eFade = Math.max(0, 1 - t);
+
+        ctx.save();
+        const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, curR);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${(eFade * 0.95).toFixed(3)})`);
+        grad.addColorStop(0.35, `rgba(251, 146, 60, ${(eFade * 0.82).toFixed(3)})`);
+        grad.addColorStop(0.75, `rgba(185, 28, 28, ${(eFade * 0.45).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(30, 41, 59, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (ef.isVehicle) {
+          ctx.globalAlpha = eFade * 0.9;
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(cx, cy, curR * 1.15, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
       } else if (ef.kind === 'melee') {
+        const a = worldToScreen(ef.from, vp);
         const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
         const cx = b.x;
-        const cy = b.y - lift;
-        const r = 10 + t * 14;
+        const cy = b.y - liftPx;
+        const baseAng = Math.atan2(b.y - a.y, b.x - a.x);
+        const r = Math.max(16, vp.scale * 1.05) + t * 12;
+        const sweep = Math.min(1, t / 0.45);
 
         ctx.save();
-        ctx.globalAlpha = fade;
+        // Dynamic sweeping curved slash arc
+        const startA = baseAng - 1.15;
+        const endA = startA + 2.3 * sweep;
+        ctx.globalAlpha = fade * 0.55;
         ctx.strokeStyle = ef.color;
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 10 * (1 - t * 0.4);
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.moveTo(cx - r, cy - r * 0.7);
-        ctx.lineTo(cx + r, cy + r * 0.7);
-        ctx.moveTo(cx + r * 0.85, cy - r * 0.8);
-        ctx.lineTo(cx - r * 0.85, cy + r * 0.8);
+        ctx.arc(cx, cy, r, startA, endA);
         ctx.stroke();
 
+        ctx.globalAlpha = fade;
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
-        ctx.moveTo(cx - r * 0.75, cy - r * 0.5);
-        ctx.lineTo(cx + r * 0.75, cy + r * 0.5);
+        ctx.arc(cx, cy, r, startA + 0.15 * sweep, endA);
         ctx.stroke();
+
+        // Cross-slash spark burst
+        for (let k = 0; k < 6; k++) {
+          const sa = baseAng - 0.9 + k * 0.36;
+          const sr = 6 + t * 24;
+          ctx.globalAlpha = fade * 0.9;
+          ctx.fillStyle = k % 2 === 0 ? '#fef08a' : '#ffffff';
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(sa) * sr, cy + Math.sin(sa) * sr, 2.6 * fade + 0.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       } else if (ef.kind === 'floater' && ef.text) {
         const b = worldToScreen(ef.to, vp);
-        const lift = vp.is25d ? Math.max(22, vp.scale * 1.45) : 14;
-        const y = b.y - lift - t * 28;
-        const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+        const lift = vp.is25d ? Math.max(26, vp.scale * 1.65) : 16;
+        const y = b.y - lift - t * 34;
+        const alpha = t < 0.72 ? 1 : Math.max(0, (1 - t) / 0.28);
 
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.font = '800 13px system-ui, sans-serif';
+        ctx.font = '800 14px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+        ctx.lineWidth = 4.5;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.94)';
         ctx.strokeText(ef.text, b.x, y);
         ctx.fillStyle = ef.color;
         ctx.fillText(ef.text, b.x, y);
@@ -7155,6 +7406,207 @@ function renderSetupPreviewCanvas(
       ctx.stroke();
     }
   }
+}
+
+// === src/sfx.ts ===
+// Zero-dependency procedural Web Audio SFX synthesizer for OPR Tabletop 2D/2.5D.
+// Generates crisp, subtle tactical sound effects with 0 KB external audio assets.
+
+                                                                             
+
+const SFX_STORAGE_KEY = 'opr_tabletop_sfx_muted_v1';
+let audioCtx                      = null;
+let sfxMuted = false;
+
+try {
+  if (typeof localStorage !== 'undefined') {
+    sfxMuted = localStorage.getItem(SFX_STORAGE_KEY) === '1';
+  }
+} catch {
+  sfxMuted = false;
+}
+
+function isSfxMuted()          {
+  return sfxMuted;
+}
+
+function toggleSfxMuted()          {
+  sfxMuted = !sfxMuted;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SFX_STORAGE_KEY, sfxMuted ? '1' : '0');
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return sfxMuted;
+}
+
+function getAudioCtx()                      {
+  if (sfxMuted || typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ||
+    (window                                                           ).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!audioCtx) {
+    audioCtx = new Ctor();
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+function createNoiseBuffer(ctx              , durationSec        )              {
+  const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < sampleCount; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  return buf;
+}
+
+function playWeaponSfx(style                , shots = 3)       {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  if (style === 'salvo') {
+    const count = Math.max(1, Math.min(5, shots));
+    for (let i = 0; i < count; i++) {
+      const t = now + i * 0.065;
+      const noise = ctx.createBufferSource();
+      noise.buffer = createNoiseBuffer(ctx, 0.07);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1100 + i * 90, t);
+      filter.Q.value = 1.4;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+      noise.connect(filter).connect(gain).connect(ctx.destination);
+      noise.start(t);
+
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(210, t);
+      osc.frequency.exponentialRampToValueAtTime(55, t + 0.055);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.09, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+      osc.connect(og).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.06);
+    }
+    return;
+  }
+
+  if (style === 'flamer') {
+    const noise = ctx.createBufferSource();
+    noise.buffer = createNoiseBuffer(ctx, 0.52);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.linearRampToValueAtTime(980, now + 0.14);
+    filter.frequency.exponentialRampToValueAtTime(260, now + 0.5);
+    filter.Q.value = 0.8;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    noise.connect(filter).connect(gain).connect(ctx.destination);
+    noise.start(now);
+    return;
+  }
+
+  if (style === 'beam') {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.28);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2400, now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(filter).connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.31);
+    return;
+  }
+
+  if (style === 'blast') {
+    // Launch thump
+    const launch = ctx.createOscillator();
+    launch.type = 'sine';
+    launch.frequency.setValueAtTime(160, now);
+    launch.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+    const lg = ctx.createGain();
+    lg.gain.setValueAtTime(0.12, now);
+    lg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    launch.connect(lg).connect(ctx.destination);
+    launch.start(now);
+    launch.stop(now + 0.16);
+
+    // Delayed boom on impact
+    const boomT = now + 0.36;
+    const noise = ctx.createBufferSource();
+    noise.buffer = createNoiseBuffer(ctx, 0.45);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(360, boomT);
+    filter.frequency.exponentialRampToValueAtTime(70, boomT + 0.42);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.18, boomT);
+    bg.gain.exponentialRampToValueAtTime(0.001, boomT + 0.44);
+    noise.connect(filter).connect(bg).connect(ctx.destination);
+    noise.start(boomT);
+    return;
+  }
+
+  // melee slash clang
+  const osc = ctx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(1450, now);
+  osc.frequency.exponentialRampToValueAtTime(340, now + 0.18);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.09, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+  osc.connect(g).connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.2);
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = createNoiseBuffer(ctx, 0.12);
+  const hf = ctx.createBiquadFilter();
+  hf.type = 'highpass';
+  hf.frequency.value = 1800;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.08, now);
+  ng.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+  noise.connect(hf).connect(ng).connect(ctx.destination);
+  noise.start(now);
+}
+
+function playExplosionSfx(isVehicle         )       {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const dur = isVehicle ? 0.65 : 0.28;
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = createNoiseBuffer(ctx, dur);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(isVehicle ? 440 : 620, now);
+  filter.frequency.exponentialRampToValueAtTime(55, now + dur);
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(isVehicle ? 0.22 : 0.11, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  noise.connect(filter).connect(gain).connect(ctx.destination);
+  noise.start(now);
 }
 
 // === src/guide.ts ===
@@ -7798,15 +8250,143 @@ let dragMoved = false;
 let lastLogCollapsed = false;
 let effectsRafId                = null;
 
+                      
+                    
+                    
+                    
+                     
+                     
+                     
+                    
+                     
+ 
+
+                    
+                                                      
+                    
+                    
+                     
+                          
+ 
+
+                     
+                                                                    
+                    
+                     
+ 
+
+let activeCameraAnim                    = null;
+let activeMoveAnim                  = null;
+let activeLungeAnims              = [];
+
+function samplePolyline(pts        , t        )       {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1 || t <= 0) return pts[0];
+  if (t >= 1) return pts[pts.length - 1];
+  const segLens           = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    segLens.push(d);
+    total += d;
+  }
+  if (total <= 1e-4) return pts[pts.length - 1];
+  let dist = t * total;
+  for (let i = 0; i < segLens.length; i++) {
+    if (dist <= segLens[i] || i === segLens.length - 1) {
+      const f = segLens[i] > 1e-4 ? dist / segLens[i] : 1;
+      return {
+        x: pts[i].x + (pts[i + 1].x - pts[i].x) * f,
+        y: pts[i].y + (pts[i + 1].y - pts[i].y) * f,
+      };
+    }
+    dist -= segLens[i];
+  }
+  return pts[pts.length - 1];
+}
+
 function runEffectsAnimationLoop()       {
   if (effectsRafId !== null) return;
   const tick = () => {
     const now = performance.now();
+
+    // 1) Smooth camera glide (AI focus & zoom-to-fit attacker + target)
+    if (activeCameraAnim) {
+      const ct = Math.min(1, (now - activeCameraAnim.createdAt) / activeCameraAnim.durationMs);
+      const ease = 1 - Math.pow(1 - ct, 3);
+      zoom = activeCameraAnim.startZoom + (activeCameraAnim.targetZoom - activeCameraAnim.startZoom) * ease;
+      panX = activeCameraAnim.startPanX + (activeCameraAnim.targetPanX - activeCameraAnim.startPanX) * ease;
+      panY = activeCameraAnim.startPanY + (activeCameraAnim.targetPanY - activeCameraAnim.startPanY) * ease;
+      if (ct >= 1) activeCameraAnim = null;
+    }
+
+    // 2) Model render overrides (smooth AI movement along A* path + melee lunges)
+    const overrides = new Map              ();
+    if (activeMoveAnim) {
+      const mt = Math.min(1, (now - activeMoveAnim.createdAt) / activeMoveAnim.durationMs);
+      const ease = mt < 0.5 ? 2 * mt * mt : 1 - Math.pow(-2 * mt + 2, 2) / 2;
+      if (activeMoveAnim.waypoints.length >= 2) {
+        const curCenter = samplePolyline(activeMoveAnim.waypoints, ease);
+        const endCenter = activeMoveAnim.waypoints[activeMoveAnim.waypoints.length - 1];
+        const dx = curCenter.x - endCenter.x;
+        const dy = curCenter.y - endCenter.y;
+        for (const m of activeMoveAnim.models) {
+          overrides.set(m.id, { x: m.to.x + dx, y: m.to.y + dy });
+        }
+      } else {
+        for (const m of activeMoveAnim.models) {
+          overrides.set(m.id, {
+            x: m.from.x + (m.to.x - m.from.x) * ease,
+            y: m.from.y + (m.to.y - m.from.y) * ease,
+          });
+        }
+      }
+      if (mt >= 1) {
+        const cb = activeMoveAnim.onComplete;
+        activeMoveAnim = null;
+        overrides.clear();
+        if (cb) cb();
+      }
+    }
+
+    const aliveLunges              = [];
+    for (const lg of activeLungeAnims) {
+      const elapsed = now - lg.createdAt;
+      if (elapsed >= lg.durationMs) continue;
+      aliveLunges.push(lg);
+      if (elapsed >= 0) {
+        const lt = elapsed / lg.durationMs;
+        const push = Math.sin(lt * Math.PI);
+        for (const m of lg.models) {
+          overrides.set(m.id, { x: m.base.x + m.dx * push, y: m.base.y + m.dy * push });
+        }
+      }
+    }
+    activeLungeAnims = aliveLunges;
+    overlay.modelRenderOverrides = overrides.size > 0 ? overrides : undefined;
+
+    // 3) Hit-flash cleanup
+    if (overlay.hitFlashUnitIds) {
+      for (const [uid, until] of overlay.hitFlashUnitIds.entries()) {
+        if (now >= until) overlay.hitFlashUnitIds.delete(uid);
+      }
+      if (overlay.hitFlashUnitIds.size === 0) overlay.hitFlashUnitIds = undefined;
+    }
+
+    // 4) Weapon VFX & floaters cleanup
     const list = overlay.effects ?? [];
-    const alive = list.filter((ef) => now - ef.createdAt < ef.durationMs);
-    overlay.effects = alive;
+    const aliveEffects = list.filter((ef) => now - ef.createdAt < ef.durationMs);
+    overlay.effects = aliveEffects;
+
     redrawCanvas();
-    if (alive.length > 0) {
+
+    const keepRunning =
+      Boolean(activeCameraAnim) ||
+      Boolean(activeMoveAnim) ||
+      activeLungeAnims.length > 0 ||
+      Boolean(overlay.hitFlashUnitIds && overlay.hitFlashUnitIds.size > 0) ||
+      aliveEffects.length > 0;
+    if (keepRunning) {
       effectsRafId = requestAnimationFrame(tick);
     } else {
       effectsRafId = null;
@@ -7815,29 +8395,137 @@ function runEffectsAnimationLoop()       {
   effectsRafId = requestAnimationFrame(tick);
 }
 
+function classifyWeaponEffectStyle(weapon                           , isMelee         )                 {
+  if (isMelee || (weapon && weapon.range === 0)) return 'melee';
+  if (!weapon) return 'salvo';
+  const wn = weapon.name.toLowerCase();
+  const rulesText = weapon.rules.join(' ').toLowerCase();
+  if (
+    /\bblast\s*\(/i.test(rulesText) ||
+    /\b(rocket|missile|mortar|grenade|artillery|bomb|launcher|battle cannon|demolisher)\b/i.test(wn)
+  ) {
+    return 'blast';
+  }
+  if (/\b(flamer|flame|inferno|burna|pyre|torch|incinerator)\b/i.test(wn)) {
+    return 'flamer';
+  }
+  if (
+    /\b(plasma|laser|las|melta|rail|sniper|fusion|ion|beam|zap|tesla|lance|psy)\b/i.test(wn) ||
+    /\bdeadly\s*\(/i.test(rulesText) ||
+    /\bap\s*\(\s*[2-9]/i.test(rulesText)
+  ) {
+    return 'beam';
+  }
+  return 'salvo';
+}
+
 function spawnCombatEffects(
   attacker              ,
   target              ,
   isMelee         ,
   woundsDealt        ,
   targetShakenNow = false,
+  weapon                ,
+  delayMs = 0,
 )       {
   const from = getUnitCentroid(attacker);
   const to = getUnitCentroid(target);
-  const now = performance.now();
-  const baseColor = attacker.side === 'player' ? '#38bdf8' : '#f97316';
+  const now = performance.now() + delayMs;
+  const style = classifyWeaponEffectStyle(weapon, isMelee);
+
+  const attackerAlive = attacker.models.filter((m) => m.alive);
+  const targetAlive = target.models.filter((m) => m.alive);
+  const origins =
+    attackerAlive.length > 0 ? attackerAlive.slice(0, 5).map((m) => ({ x: m.x, y: m.y })) : [from];
+  const targets =
+    targetAlive.length > 0 ? targetAlive.slice(0, 5).map((m) => ({ x: m.x, y: m.y })) : [to];
+
+  const baseColor =
+    style === 'beam'
+      ? attacker.side === 'player'
+        ? '#22d3ee'
+        : '#c084fc'
+      : style === 'flamer'
+        ? '#fb923c'
+        : attacker.side === 'player'
+          ? '#38bdf8'
+          : '#f97316';
+
+  const blastMatch = weapon?.rules.join(' ').match(/blast\s*\(\s*(\d+)\s*\)/i);
+  const blastVal = blastMatch ? Number(blastMatch[1]) : 3;
+
+  const durationByStyle                                 = {
+    salvo: 920,
+    flamer: 1080,
+    beam: 960,
+    blast: 1180,
+    melee: 880,
+  };
+
   const next                 = [
     ...(overlay.effects ?? []),
     {
-      kind: isMelee ? 'melee' : 'tracer',
+      kind: style,
       from,
       to,
+      origins,
+      targets,
+      radiusIn: style === 'blast' ? Math.max(1.8, Math.min(4.2, blastVal * 0.65)) : undefined,
       color: baseColor,
       createdAt: now,
-      durationMs: 560,
+      durationMs: durationByStyle[style],
     },
   ];
+
+  // Physical melee lunge of attacker models toward target and back
+  if (style === 'melee' && attackerAlive.length > 0) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const d = Math.max(0.01, Math.hypot(dx, dy));
+    const lungeIn = Math.min(0.85, d * 0.35);
+    activeLungeAnims.push({
+      models: attackerAlive.map((m) => ({
+        id: m.id,
+        base: { x: m.x, y: m.y },
+        dx: (dx / d) * lungeIn,
+        dy: (dy / d) * lungeIn,
+      })),
+      createdAt: now,
+      durationMs: 260,
+    });
+  }
+
+  // Hit-flash + micro-shake on struck target
+  if (woundsDealt > 0 && target.activity !== 'destroyed') {
+    const flashDelay = style === 'blast' ? 460 : 140;
+    if (!overlay.hitFlashUnitIds) overlay.hitFlashUnitIds = new Map();
+    overlay.hitFlashUnitIds.set(target.id, now + flashDelay + 340);
+  }
+
+  // Vehicle / model destruction explosion
   const killed = target.activity === 'destroyed';
+  const isHeavyVehicle =
+    target.transportCapacity !== null ||
+    target.models.some((m) => m.maxWounds >= 6) ||
+    /\b(tank|walker|truck|rig|aircraft|titan|apc|altar|biker|trike|buggy)\b/i.test(target.name);
+  if (killed) {
+    const boomDelay = style === 'blast' ? 480 : 180;
+    next.push({
+      kind: 'explosion',
+      from: to,
+      to,
+      isVehicle: isHeavyVehicle,
+      color: '#fb923c',
+      createdAt: now + boomDelay,
+      durationMs: isHeavyVehicle ? 1280 : 760,
+    });
+    if (delayMs > 0) {
+      window.setTimeout(() => playExplosionSfx(isHeavyVehicle), delayMs + boomDelay);
+    } else {
+      window.setTimeout(() => playExplosionSfx(isHeavyVehicle), boomDelay);
+    }
+  }
+
   const label = killed
     ? woundsDealt > 0
       ? `-${woundsDealt} HP 💀`
@@ -7860,9 +8548,16 @@ function spawnCombatEffects(
     to,
     color: labelColor,
     text: label,
-    createdAt: now + 90,
-    durationMs: 1150,
+    createdAt: now + (style === 'blast' ? 420 : 140),
+    durationMs: 1680,
   });
+
+  if (delayMs > 0) {
+    window.setTimeout(() => playWeaponSfx(style, origins.length), delayMs);
+  } else {
+    playWeaponSfx(style, origins.length);
+  }
+
   overlay.effects = next;
   runEffectsAnimationLoop();
 }
@@ -8787,6 +9482,9 @@ function renderTabletopShell()         {
         <button class="btn btn-sm ${(state.viewMode ?? '2.5d') === '2.5d' ? 'btn-active' : ''}" data-action="toggle-view-mode" title="Przełącz widok 2D Taktyczny ↔ 2,5D Stół">
           ${(state.viewMode ?? '2.5d') === '2.5d' ? '🧊 Widok: 2,5D' : '🗺️ Widok: 2D'}
         </button>
+        <button class="btn btn-sm ${!isSfxMuted() ? 'btn-active' : ''}" data-action="toggle-sfx" title="Włącz / wycisz efekty dźwiękowe walki">
+          ${isSfxMuted() ? '🔇 SFX' : '🔊 SFX'}
+        </button>
         <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
         <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
         <button
@@ -8845,6 +9543,84 @@ function centerCameraOnUnit(unit              )       {
   const unitPxY = vpZero.offsetY + c.y * vpZero.scaleY;
   panX = (w / 2 - unitPxX) / dpr;
   panY = (h / 2 - unitPxY) / dpr;
+}
+
+/**
+ * Smoothly frames the camera around a set of world points (e.g. moving AI unit + its shooting/charge target),
+ * automatically zooming out when needed so BOTH attacker and target stay clearly visible on screen.
+ */
+function focusCameraOnPoints(points        , animate = true)       {
+  const canvas = document.getElementById('tabletop-canvas')                            ;
+  if (!canvas || points.length === 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(300, Math.floor(rect.width * dpr));
+  const h = Math.max(240, Math.floor(rect.height * dpr));
+  const viewMode = state.viewMode ?? '2.5d';
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  // Add breathing room in inches around units so standees & floating damage labels never clip
+  const marginIn = points.length > 1 ? 5.5 : 4.5;
+  const spanW = Math.max(10, maxX - minX + marginIn * 2);
+  const spanH = Math.max(10, maxY - minY + marginIn * 2);
+
+  // Base scale at zoom = 1
+  const vpBase = computeViewport(w, h, state.tableWidth, state.tableHeight, 1, 0, 0, viewMode);
+  const fitZoomX = (w * 0.86) / (spanW * vpBase.scale);
+  const fitZoomY = (h * 0.82) / (spanH * vpBase.scaleY);
+  const fitZoom = Math.min(fitZoomX, fitZoomY);
+
+  // Keep user's current zoom if everything already fits nicely, otherwise zoom out smoothly to frame both!
+  const desiredMax = Math.max(1.1, Math.min(1.65, zoom));
+  const targetZoom = Math.max(0.85, Math.min(desiredMax, fitZoom));
+
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  const vpTargetZero = computeViewport(
+    w,
+    h,
+    state.tableWidth,
+    state.tableHeight,
+    targetZoom,
+    0,
+    0,
+    viewMode,
+  );
+  const midPxX = vpTargetZero.offsetX + midX * vpTargetZero.scale;
+  const midPxY = vpTargetZero.offsetY + midY * vpTargetZero.scaleY;
+  const targetPanX = (w / 2 - midPxX) / dpr;
+  const targetPanY = (h / 2 - midPxY) / dpr;
+
+  if (!animate) {
+    activeCameraAnim = null;
+    zoom = targetZoom;
+    panX = targetPanX;
+    panY = targetPanY;
+    redrawCanvas();
+    return;
+  }
+
+  activeCameraAnim = {
+    startZoom: zoom,
+    startPanX: panX,
+    startPanY: panY,
+    targetZoom,
+    targetPanX,
+    targetPanY,
+    createdAt: performance.now(),
+    durationMs: 320,
+  };
+  runEffectsAnimationLoop();
 }
 
 function redrawCanvas()       {
@@ -9553,6 +10329,11 @@ function handleAction(action        , el             )       {
       renderApp();
       return;
     }
+    case 'toggle-sfx': {
+      toggleSfxMuted();
+      renderApp();
+      return;
+    }
     case 'reset-view': {
       zoom = 1;
       panX = 0;
@@ -9708,6 +10489,7 @@ function handleAction(action        , el             )       {
       }
 
       // Resolve deferred melee counter-attack, combined melee Morale Test, and Consolidate (3") / 1" pullback!
+      let counterAnim                                                                     = null;
       if (u.pendingMelee) {
         const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
         const totalAttackerWounds = u.pendingMelee.woundsDealt;
@@ -9722,6 +10504,7 @@ function handleAction(action        , el             )       {
               `⚔️ Kontratak ${defender.name} → ${u.name}: ${counter.summaries.join(' | ')}`,
               counter.details.join(' ; '),
             );
+            counterAnim = { defender, wounds: defenderWounds, shaken: false };
           }
           const attackerScore = totalAttackerWounds + getUnitFearBonus(u);
           const defenderScore = defenderWounds + getUnitFearBonus(defender);
@@ -9730,6 +10513,7 @@ function handleAction(action        , el             )       {
             addLog(defender.side, mRes.summary);
           } else if (defenderScore > attackerScore && u.activity !== 'destroyed') {
             const mRes = resolveMoraleTest(u, 'melee');
+            if (counterAnim) counterAnim.shaken = u.morale === 'shaken';
             addLog(u.side, mRes.summary);
           }
         }
@@ -9743,6 +10527,9 @@ function handleAction(action        , el             )       {
           );
           saveState();
           renderApp();
+          if (counterAnim) {
+            spawnCombatEffects(counterAnim.defender, u, true, counterAnim.wounds, counterAnim.shaken, undefined, 260);
+          }
           return;
         }
         if (defender && defender.activity !== 'destroyed' && u.activity !== 'destroyed') {
@@ -9759,6 +10546,9 @@ function handleAction(action        , el             )       {
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
+      if (counterAnim) {
+        spawnCombatEffects(counterAnim.defender, u, true, counterAnim.wounds, counterAnim.shaken, undefined, 260);
+      }
       return;
     }
     case 'unlock-unit-activation': {
@@ -9840,7 +10630,7 @@ function handleAction(action        , el             )       {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
-      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken);
+      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken, weapon);
       return;
     }
     case 'execute-all-auto-attacks': {
@@ -9905,7 +10695,14 @@ function handleAction(action        , el             )       {
       }
       saveState();
       renderApp();
-      spawnCombatEffects(attacker, target, !isRanged, totalAttackerWounds, targetBecameShaken);
+      spawnCombatEffects(
+        attacker,
+        target,
+        !isRanged,
+        totalAttackerWounds,
+        targetBecameShaken,
+        weaponsToFire[0],
+      );
       return;
     }
     case 'execute-manual-attack': {
@@ -9961,6 +10758,7 @@ function handleAction(action        , el             )       {
         isMelee,
         res.woundsAfterRegen * Math.max(1, plan.deadly || 1),
         target.morale === 'shaken',
+        weapon,
       );
       return;
     }
@@ -9971,6 +10769,16 @@ function handleAction(action        , el             )       {
       ).length;
       if (state.turnSide === 'player' && remainingPlayer > 0) return;
       pushUndo();
+
+      // Snapshot pre-move positions of all AI models so we can smoothly animate the chosen AI unit along its A* path
+      const preAiPositions = new Map                           ();
+      for (const u of state.units) {
+        if (u.side !== 'ai') continue;
+        const mm = new Map              ();
+        for (const m of u.models) mm.set(m.id, { x: m.x, y: m.y });
+        preAiPositions.set(u.id, mm);
+      }
+
       const result = runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
@@ -9988,20 +10796,85 @@ function handleAction(action        , el             )       {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
-      if (result && result.targetId && !result.needsManualRoll) {
-        const aiAttacker = state.units.find((u) => u.id === result.unitId);
-        const aiTarget = state.units.find((u) => u.id === result.targetId);
-        if (aiAttacker && aiTarget) {
-          const woundsDealt =
-            (result.autoResolution?.woundsAfterRegen ?? 0) *
-            Math.max(1, result.attackPlan?.deadly || 1);
-          spawnCombatEffects(
-            aiAttacker,
-            aiTarget,
-            result.action === 'charge',
-            woundsDealt,
-            aiTarget.morale === 'shaken',
+
+      if (result) {
+        const aiUnit = state.units.find((u) => u.id === result.unitId);
+        const aiTarget = result.targetId
+          ? state.units.find((u) => u.id === result.targetId)
+          : undefined;
+
+        if (aiUnit) {
+          const preMap = preAiPositions.get(aiUnit.id);
+          const animModels = aiUnit.models
+            .filter((m) => m.alive)
+            .map((m) => ({
+              id: m.id,
+              from: preMap?.get(m.id) ?? { x: m.x, y: m.y },
+              to: { x: m.x, y: m.y },
+            }));
+          const movedDist = animModels.reduce(
+            (maxD, m) => Math.max(maxD, Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y)),
+            0,
           );
+
+          // Smart camera focus: frame moving AI unit (start + end) AND target unit so BOTH are visible!
+          const focusPts         = [];
+          for (const m of animModels) {
+            focusPts.push(m.from, m.to);
+          }
+          if (aiTarget) {
+            const tAlive = aiTarget.models.filter((m) => m.alive);
+            if (tAlive.length > 0) {
+              for (const tm of tAlive) focusPts.push({ x: tm.x, y: tm.y });
+            } else {
+              focusPts.push(getUnitCentroid(aiTarget));
+            }
+          }
+          if (focusPts.length > 0) {
+            focusCameraOnPoints(focusPts, true);
+          }
+
+          const fireAiCombatVfx = () => {
+            if (!aiTarget || result.needsManualRoll) return;
+            const woundsDealt =
+              (result.autoResolution?.woundsAfterRegen ?? 0) *
+              Math.max(1, result.attackPlan?.deadly || 1);
+            spawnCombatEffects(
+              aiUnit,
+              aiTarget,
+              result.action === 'charge',
+              woundsDealt,
+              aiTarget.morale === 'shaken',
+              result.attackPlan?.weapon,
+            );
+          };
+
+          if (movedDist > 0.35 && animModels.length > 0) {
+            activeMoveAnim = {
+              models: animModels,
+              waypoints: result.movedPath.length >= 2 ? result.movedPath : [],
+              createdAt: performance.now(),
+              durationMs: Math.min(720, Math.max(420, Math.round(movedDist * 55))),
+              onComplete: fireAiCombatVfx,
+            };
+            runEffectsAnimationLoop();
+          } else {
+            // Stationary Hold & Shoot: wait briefly for camera glide to settle, then fire!
+            if (aiTarget && !result.needsManualRoll) {
+              const woundsDealt =
+                (result.autoResolution?.woundsAfterRegen ?? 0) *
+                Math.max(1, result.attackPlan?.deadly || 1);
+              spawnCombatEffects(
+                aiUnit,
+                aiTarget,
+                result.action === 'charge',
+                woundsDealt,
+                aiTarget.morale === 'shaken',
+                result.attackPlan?.weapon,
+                220,
+              );
+            }
+          }
         }
       }
       return;

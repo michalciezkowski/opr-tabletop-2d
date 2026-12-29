@@ -19,6 +19,7 @@ const moduleOrder = [
   'src/atlas.ts',
   'src/sprites.ts',
   'src/canvas.ts',
+  'src/sfx.ts',
   'src/guide.ts',
   'src/styles.ts',
   'src/main.ts',

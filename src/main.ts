@@ -5,6 +5,8 @@ import {
   renderTabletopCanvas,
   screenToWorld,
 } from './canvas.ts';
+import { isSfxMuted, playExplosionSfx, playWeaponSfx, toggleSfxMuted } from './sfx.ts';
+import type { WeaponSfxStyle } from './sfx.ts';
 import type { CanvasOverlayState, ViewportTransform, VisualEffect } from './canvas.ts';
 import {
   applyWoundsToUnit,
@@ -83,6 +85,7 @@ import type {
   TerrainTheme,
   TerrainTrait,
   Vec2,
+  WeaponProfile,
 } from './types.ts';
 
 const STORAGE_KEY = 'opr_tabletop_2d_v1';
@@ -116,15 +119,143 @@ let dragMoved = false;
 let lastLogCollapsed = false;
 let effectsRafId: number | null = null;
 
+interface CameraAnim {
+  startZoom: number;
+  startPanX: number;
+  startPanY: number;
+  targetZoom: number;
+  targetPanX: number;
+  targetPanY: number;
+  createdAt: number;
+  durationMs: number;
+}
+
+interface MoveAnim {
+  models: Array<{ id: string; from: Vec2; to: Vec2 }>;
+  waypoints: Vec2[];
+  createdAt: number;
+  durationMs: number;
+  onComplete?: () => void;
+}
+
+interface LungeAnim {
+  models: Array<{ id: string; base: Vec2; dx: number; dy: number }>;
+  createdAt: number;
+  durationMs: number;
+}
+
+let activeCameraAnim: CameraAnim | null = null;
+let activeMoveAnim: MoveAnim | null = null;
+let activeLungeAnims: LungeAnim[] = [];
+
+function samplePolyline(pts: Vec2[], t: number): Vec2 {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1 || t <= 0) return pts[0];
+  if (t >= 1) return pts[pts.length - 1];
+  const segLens: number[] = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    segLens.push(d);
+    total += d;
+  }
+  if (total <= 1e-4) return pts[pts.length - 1];
+  let dist = t * total;
+  for (let i = 0; i < segLens.length; i++) {
+    if (dist <= segLens[i] || i === segLens.length - 1) {
+      const f = segLens[i] > 1e-4 ? dist / segLens[i] : 1;
+      return {
+        x: pts[i].x + (pts[i + 1].x - pts[i].x) * f,
+        y: pts[i].y + (pts[i + 1].y - pts[i].y) * f,
+      };
+    }
+    dist -= segLens[i];
+  }
+  return pts[pts.length - 1];
+}
+
 function runEffectsAnimationLoop(): void {
   if (effectsRafId !== null) return;
   const tick = () => {
     const now = performance.now();
+
+    // 1) Smooth camera glide (AI focus & zoom-to-fit attacker + target)
+    if (activeCameraAnim) {
+      const ct = Math.min(1, (now - activeCameraAnim.createdAt) / activeCameraAnim.durationMs);
+      const ease = 1 - Math.pow(1 - ct, 3);
+      zoom = activeCameraAnim.startZoom + (activeCameraAnim.targetZoom - activeCameraAnim.startZoom) * ease;
+      panX = activeCameraAnim.startPanX + (activeCameraAnim.targetPanX - activeCameraAnim.startPanX) * ease;
+      panY = activeCameraAnim.startPanY + (activeCameraAnim.targetPanY - activeCameraAnim.startPanY) * ease;
+      if (ct >= 1) activeCameraAnim = null;
+    }
+
+    // 2) Model render overrides (smooth AI movement along A* path + melee lunges)
+    const overrides = new Map<string, Vec2>();
+    if (activeMoveAnim) {
+      const mt = Math.min(1, (now - activeMoveAnim.createdAt) / activeMoveAnim.durationMs);
+      const ease = mt < 0.5 ? 2 * mt * mt : 1 - Math.pow(-2 * mt + 2, 2) / 2;
+      if (activeMoveAnim.waypoints.length >= 2) {
+        const curCenter = samplePolyline(activeMoveAnim.waypoints, ease);
+        const endCenter = activeMoveAnim.waypoints[activeMoveAnim.waypoints.length - 1];
+        const dx = curCenter.x - endCenter.x;
+        const dy = curCenter.y - endCenter.y;
+        for (const m of activeMoveAnim.models) {
+          overrides.set(m.id, { x: m.to.x + dx, y: m.to.y + dy });
+        }
+      } else {
+        for (const m of activeMoveAnim.models) {
+          overrides.set(m.id, {
+            x: m.from.x + (m.to.x - m.from.x) * ease,
+            y: m.from.y + (m.to.y - m.from.y) * ease,
+          });
+        }
+      }
+      if (mt >= 1) {
+        const cb = activeMoveAnim.onComplete;
+        activeMoveAnim = null;
+        overrides.clear();
+        if (cb) cb();
+      }
+    }
+
+    const aliveLunges: LungeAnim[] = [];
+    for (const lg of activeLungeAnims) {
+      const elapsed = now - lg.createdAt;
+      if (elapsed >= lg.durationMs) continue;
+      aliveLunges.push(lg);
+      if (elapsed >= 0) {
+        const lt = elapsed / lg.durationMs;
+        const push = Math.sin(lt * Math.PI);
+        for (const m of lg.models) {
+          overrides.set(m.id, { x: m.base.x + m.dx * push, y: m.base.y + m.dy * push });
+        }
+      }
+    }
+    activeLungeAnims = aliveLunges;
+    overlay.modelRenderOverrides = overrides.size > 0 ? overrides : undefined;
+
+    // 3) Hit-flash cleanup
+    if (overlay.hitFlashUnitIds) {
+      for (const [uid, until] of overlay.hitFlashUnitIds.entries()) {
+        if (now >= until) overlay.hitFlashUnitIds.delete(uid);
+      }
+      if (overlay.hitFlashUnitIds.size === 0) overlay.hitFlashUnitIds = undefined;
+    }
+
+    // 4) Weapon VFX & floaters cleanup
     const list = overlay.effects ?? [];
-    const alive = list.filter((ef) => now - ef.createdAt < ef.durationMs);
-    overlay.effects = alive;
+    const aliveEffects = list.filter((ef) => now - ef.createdAt < ef.durationMs);
+    overlay.effects = aliveEffects;
+
     redrawCanvas();
-    if (alive.length > 0) {
+
+    const keepRunning =
+      Boolean(activeCameraAnim) ||
+      Boolean(activeMoveAnim) ||
+      activeLungeAnims.length > 0 ||
+      Boolean(overlay.hitFlashUnitIds && overlay.hitFlashUnitIds.size > 0) ||
+      aliveEffects.length > 0;
+    if (keepRunning) {
       effectsRafId = requestAnimationFrame(tick);
     } else {
       effectsRafId = null;
@@ -133,29 +264,137 @@ function runEffectsAnimationLoop(): void {
   effectsRafId = requestAnimationFrame(tick);
 }
 
+function classifyWeaponEffectStyle(weapon: WeaponProfile | undefined, isMelee: boolean): WeaponSfxStyle {
+  if (isMelee || (weapon && weapon.range === 0)) return 'melee';
+  if (!weapon) return 'salvo';
+  const wn = weapon.name.toLowerCase();
+  const rulesText = weapon.rules.join(' ').toLowerCase();
+  if (
+    /\bblast\s*\(/i.test(rulesText) ||
+    /\b(rocket|missile|mortar|grenade|artillery|bomb|launcher|battle cannon|demolisher)\b/i.test(wn)
+  ) {
+    return 'blast';
+  }
+  if (/\b(flamer|flame|inferno|burna|pyre|torch|incinerator)\b/i.test(wn)) {
+    return 'flamer';
+  }
+  if (
+    /\b(plasma|laser|las|melta|rail|sniper|fusion|ion|beam|zap|tesla|lance|psy)\b/i.test(wn) ||
+    /\bdeadly\s*\(/i.test(rulesText) ||
+    /\bap\s*\(\s*[2-9]/i.test(rulesText)
+  ) {
+    return 'beam';
+  }
+  return 'salvo';
+}
+
 function spawnCombatEffects(
   attacker: TabletopUnit,
   target: TabletopUnit,
   isMelee: boolean,
   woundsDealt: number,
   targetShakenNow = false,
+  weapon?: WeaponProfile,
+  delayMs = 0,
 ): void {
   const from = getUnitCentroid(attacker);
   const to = getUnitCentroid(target);
-  const now = performance.now();
-  const baseColor = attacker.side === 'player' ? '#38bdf8' : '#f97316';
+  const now = performance.now() + delayMs;
+  const style = classifyWeaponEffectStyle(weapon, isMelee);
+
+  const attackerAlive = attacker.models.filter((m) => m.alive);
+  const targetAlive = target.models.filter((m) => m.alive);
+  const origins =
+    attackerAlive.length > 0 ? attackerAlive.slice(0, 5).map((m) => ({ x: m.x, y: m.y })) : [from];
+  const targets =
+    targetAlive.length > 0 ? targetAlive.slice(0, 5).map((m) => ({ x: m.x, y: m.y })) : [to];
+
+  const baseColor =
+    style === 'beam'
+      ? attacker.side === 'player'
+        ? '#22d3ee'
+        : '#c084fc'
+      : style === 'flamer'
+        ? '#fb923c'
+        : attacker.side === 'player'
+          ? '#38bdf8'
+          : '#f97316';
+
+  const blastMatch = weapon?.rules.join(' ').match(/blast\s*\(\s*(\d+)\s*\)/i);
+  const blastVal = blastMatch ? Number(blastMatch[1]) : 3;
+
+  const durationByStyle: Record<WeaponSfxStyle, number> = {
+    salvo: 920,
+    flamer: 1080,
+    beam: 960,
+    blast: 1180,
+    melee: 880,
+  };
+
   const next: VisualEffect[] = [
     ...(overlay.effects ?? []),
     {
-      kind: isMelee ? 'melee' : 'tracer',
+      kind: style,
       from,
       to,
+      origins,
+      targets,
+      radiusIn: style === 'blast' ? Math.max(1.8, Math.min(4.2, blastVal * 0.65)) : undefined,
       color: baseColor,
       createdAt: now,
-      durationMs: 560,
+      durationMs: durationByStyle[style],
     },
   ];
+
+  // Physical melee lunge of attacker models toward target and back
+  if (style === 'melee' && attackerAlive.length > 0) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const d = Math.max(0.01, Math.hypot(dx, dy));
+    const lungeIn = Math.min(0.85, d * 0.35);
+    activeLungeAnims.push({
+      models: attackerAlive.map((m) => ({
+        id: m.id,
+        base: { x: m.x, y: m.y },
+        dx: (dx / d) * lungeIn,
+        dy: (dy / d) * lungeIn,
+      })),
+      createdAt: now,
+      durationMs: 260,
+    });
+  }
+
+  // Hit-flash + micro-shake on struck target
+  if (woundsDealt > 0 && target.activity !== 'destroyed') {
+    const flashDelay = style === 'blast' ? 460 : 140;
+    if (!overlay.hitFlashUnitIds) overlay.hitFlashUnitIds = new Map();
+    overlay.hitFlashUnitIds.set(target.id, now + flashDelay + 340);
+  }
+
+  // Vehicle / model destruction explosion
   const killed = target.activity === 'destroyed';
+  const isHeavyVehicle =
+    target.transportCapacity !== null ||
+    target.models.some((m) => m.maxWounds >= 6) ||
+    /\b(tank|walker|truck|rig|aircraft|titan|apc|altar|biker|trike|buggy)\b/i.test(target.name);
+  if (killed) {
+    const boomDelay = style === 'blast' ? 480 : 180;
+    next.push({
+      kind: 'explosion',
+      from: to,
+      to,
+      isVehicle: isHeavyVehicle,
+      color: '#fb923c',
+      createdAt: now + boomDelay,
+      durationMs: isHeavyVehicle ? 1280 : 760,
+    });
+    if (delayMs > 0) {
+      window.setTimeout(() => playExplosionSfx(isHeavyVehicle), delayMs + boomDelay);
+    } else {
+      window.setTimeout(() => playExplosionSfx(isHeavyVehicle), boomDelay);
+    }
+  }
+
   const label = killed
     ? woundsDealt > 0
       ? `-${woundsDealt} HP 💀`
@@ -178,9 +417,16 @@ function spawnCombatEffects(
     to,
     color: labelColor,
     text: label,
-    createdAt: now + 90,
-    durationMs: 1150,
+    createdAt: now + (style === 'blast' ? 420 : 140),
+    durationMs: 1680,
   });
+
+  if (delayMs > 0) {
+    window.setTimeout(() => playWeaponSfx(style, origins.length), delayMs);
+  } else {
+    playWeaponSfx(style, origins.length);
+  }
+
   overlay.effects = next;
   runEffectsAnimationLoop();
 }
@@ -1105,6 +1351,9 @@ function renderTabletopShell(): string {
         <button class="btn btn-sm ${(state.viewMode ?? '2.5d') === '2.5d' ? 'btn-active' : ''}" data-action="toggle-view-mode" title="Przełącz widok 2D Taktyczny ↔ 2,5D Stół">
           ${(state.viewMode ?? '2.5d') === '2.5d' ? '🧊 Widok: 2,5D' : '🗺️ Widok: 2D'}
         </button>
+        <button class="btn btn-sm ${!isSfxMuted() ? 'btn-active' : ''}" data-action="toggle-sfx" title="Włącz / wycisz efekty dźwiękowe walki">
+          ${isSfxMuted() ? '🔇 SFX' : '🔊 SFX'}
+        </button>
         <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
         <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
         <button
@@ -1163,6 +1412,84 @@ function centerCameraOnUnit(unit: TabletopUnit): void {
   const unitPxY = vpZero.offsetY + c.y * vpZero.scaleY;
   panX = (w / 2 - unitPxX) / dpr;
   panY = (h / 2 - unitPxY) / dpr;
+}
+
+/**
+ * Smoothly frames the camera around a set of world points (e.g. moving AI unit + its shooting/charge target),
+ * automatically zooming out when needed so BOTH attacker and target stay clearly visible on screen.
+ */
+function focusCameraOnPoints(points: Vec2[], animate = true): void {
+  const canvas = document.getElementById('tabletop-canvas') as HTMLCanvasElement | null;
+  if (!canvas || points.length === 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(300, Math.floor(rect.width * dpr));
+  const h = Math.max(240, Math.floor(rect.height * dpr));
+  const viewMode = state.viewMode ?? '2.5d';
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  // Add breathing room in inches around units so standees & floating damage labels never clip
+  const marginIn = points.length > 1 ? 5.5 : 4.5;
+  const spanW = Math.max(10, maxX - minX + marginIn * 2);
+  const spanH = Math.max(10, maxY - minY + marginIn * 2);
+
+  // Base scale at zoom = 1
+  const vpBase = computeViewport(w, h, state.tableWidth, state.tableHeight, 1, 0, 0, viewMode);
+  const fitZoomX = (w * 0.86) / (spanW * vpBase.scale);
+  const fitZoomY = (h * 0.82) / (spanH * vpBase.scaleY);
+  const fitZoom = Math.min(fitZoomX, fitZoomY);
+
+  // Keep user's current zoom if everything already fits nicely, otherwise zoom out smoothly to frame both!
+  const desiredMax = Math.max(1.1, Math.min(1.65, zoom));
+  const targetZoom = Math.max(0.85, Math.min(desiredMax, fitZoom));
+
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  const vpTargetZero = computeViewport(
+    w,
+    h,
+    state.tableWidth,
+    state.tableHeight,
+    targetZoom,
+    0,
+    0,
+    viewMode,
+  );
+  const midPxX = vpTargetZero.offsetX + midX * vpTargetZero.scale;
+  const midPxY = vpTargetZero.offsetY + midY * vpTargetZero.scaleY;
+  const targetPanX = (w / 2 - midPxX) / dpr;
+  const targetPanY = (h / 2 - midPxY) / dpr;
+
+  if (!animate) {
+    activeCameraAnim = null;
+    zoom = targetZoom;
+    panX = targetPanX;
+    panY = targetPanY;
+    redrawCanvas();
+    return;
+  }
+
+  activeCameraAnim = {
+    startZoom: zoom,
+    startPanX: panX,
+    startPanY: panY,
+    targetZoom,
+    targetPanX,
+    targetPanY,
+    createdAt: performance.now(),
+    durationMs: 320,
+  };
+  runEffectsAnimationLoop();
 }
 
 function redrawCanvas(): void {
@@ -1871,6 +2198,11 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
+    case 'toggle-sfx': {
+      toggleSfxMuted();
+      renderApp();
+      return;
+    }
     case 'reset-view': {
       zoom = 1;
       panX = 0;
@@ -2026,6 +2358,7 @@ function handleAction(action: string, el: HTMLElement): void {
       }
 
       // Resolve deferred melee counter-attack, combined melee Morale Test, and Consolidate (3") / 1" pullback!
+      let counterAnim: { defender: TabletopUnit; wounds: number; shaken: boolean } | null = null;
       if (u.pendingMelee) {
         const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
         const totalAttackerWounds = u.pendingMelee.woundsDealt;
@@ -2040,6 +2373,7 @@ function handleAction(action: string, el: HTMLElement): void {
               `⚔️ Kontratak ${defender.name} → ${u.name}: ${counter.summaries.join(' | ')}`,
               counter.details.join(' ; '),
             );
+            counterAnim = { defender, wounds: defenderWounds, shaken: false };
           }
           const attackerScore = totalAttackerWounds + getUnitFearBonus(u);
           const defenderScore = defenderWounds + getUnitFearBonus(defender);
@@ -2048,6 +2382,7 @@ function handleAction(action: string, el: HTMLElement): void {
             addLog(defender.side, mRes.summary);
           } else if (defenderScore > attackerScore && u.activity !== 'destroyed') {
             const mRes = resolveMoraleTest(u, 'melee');
+            if (counterAnim) counterAnim.shaken = u.morale === 'shaken';
             addLog(u.side, mRes.summary);
           }
         }
@@ -2061,6 +2396,9 @@ function handleAction(action: string, el: HTMLElement): void {
           );
           saveState();
           renderApp();
+          if (counterAnim) {
+            spawnCombatEffects(counterAnim.defender, u, true, counterAnim.wounds, counterAnim.shaken, undefined, 260);
+          }
           return;
         }
         if (defender && defender.activity !== 'destroyed' && u.activity !== 'destroyed') {
@@ -2077,6 +2415,9 @@ function handleAction(action: string, el: HTMLElement): void {
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
+      if (counterAnim) {
+        spawnCombatEffects(counterAnim.defender, u, true, counterAnim.wounds, counterAnim.shaken, undefined, 260);
+      }
       return;
     }
     case 'unlock-unit-activation': {
@@ -2158,7 +2499,7 @@ function handleAction(action: string, el: HTMLElement): void {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
-      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken);
+      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken, weapon);
       return;
     }
     case 'execute-all-auto-attacks': {
@@ -2223,7 +2564,14 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       saveState();
       renderApp();
-      spawnCombatEffects(attacker, target, !isRanged, totalAttackerWounds, targetBecameShaken);
+      spawnCombatEffects(
+        attacker,
+        target,
+        !isRanged,
+        totalAttackerWounds,
+        targetBecameShaken,
+        weaponsToFire[0],
+      );
       return;
     }
     case 'execute-manual-attack': {
@@ -2279,6 +2627,7 @@ function handleAction(action: string, el: HTMLElement): void {
         isMelee,
         res.woundsAfterRegen * Math.max(1, plan.deadly || 1),
         target.morale === 'shaken',
+        weapon,
       );
       return;
     }
@@ -2289,6 +2638,16 @@ function handleAction(action: string, el: HTMLElement): void {
       ).length;
       if (state.turnSide === 'player' && remainingPlayer > 0) return;
       pushUndo();
+
+      // Snapshot pre-move positions of all AI models so we can smoothly animate the chosen AI unit along its A* path
+      const preAiPositions = new Map<string, Map<string, Vec2>>();
+      for (const u of state.units) {
+        if (u.side !== 'ai') continue;
+        const mm = new Map<string, Vec2>();
+        for (const m of u.models) mm.set(m.id, { x: m.x, y: m.y });
+        preAiPositions.set(u.id, mm);
+      }
+
       const result = runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
@@ -2306,20 +2665,85 @@ function handleAction(action: string, el: HTMLElement): void {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
-      if (result && result.targetId && !result.needsManualRoll) {
-        const aiAttacker = state.units.find((u) => u.id === result.unitId);
-        const aiTarget = state.units.find((u) => u.id === result.targetId);
-        if (aiAttacker && aiTarget) {
-          const woundsDealt =
-            (result.autoResolution?.woundsAfterRegen ?? 0) *
-            Math.max(1, result.attackPlan?.deadly || 1);
-          spawnCombatEffects(
-            aiAttacker,
-            aiTarget,
-            result.action === 'charge',
-            woundsDealt,
-            aiTarget.morale === 'shaken',
+
+      if (result) {
+        const aiUnit = state.units.find((u) => u.id === result.unitId);
+        const aiTarget = result.targetId
+          ? state.units.find((u) => u.id === result.targetId)
+          : undefined;
+
+        if (aiUnit) {
+          const preMap = preAiPositions.get(aiUnit.id);
+          const animModels = aiUnit.models
+            .filter((m) => m.alive)
+            .map((m) => ({
+              id: m.id,
+              from: preMap?.get(m.id) ?? { x: m.x, y: m.y },
+              to: { x: m.x, y: m.y },
+            }));
+          const movedDist = animModels.reduce(
+            (maxD, m) => Math.max(maxD, Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y)),
+            0,
           );
+
+          // Smart camera focus: frame moving AI unit (start + end) AND target unit so BOTH are visible!
+          const focusPts: Vec2[] = [];
+          for (const m of animModels) {
+            focusPts.push(m.from, m.to);
+          }
+          if (aiTarget) {
+            const tAlive = aiTarget.models.filter((m) => m.alive);
+            if (tAlive.length > 0) {
+              for (const tm of tAlive) focusPts.push({ x: tm.x, y: tm.y });
+            } else {
+              focusPts.push(getUnitCentroid(aiTarget));
+            }
+          }
+          if (focusPts.length > 0) {
+            focusCameraOnPoints(focusPts, true);
+          }
+
+          const fireAiCombatVfx = () => {
+            if (!aiTarget || result.needsManualRoll) return;
+            const woundsDealt =
+              (result.autoResolution?.woundsAfterRegen ?? 0) *
+              Math.max(1, result.attackPlan?.deadly || 1);
+            spawnCombatEffects(
+              aiUnit,
+              aiTarget,
+              result.action === 'charge',
+              woundsDealt,
+              aiTarget.morale === 'shaken',
+              result.attackPlan?.weapon,
+            );
+          };
+
+          if (movedDist > 0.35 && animModels.length > 0) {
+            activeMoveAnim = {
+              models: animModels,
+              waypoints: result.movedPath.length >= 2 ? result.movedPath : [],
+              createdAt: performance.now(),
+              durationMs: Math.min(720, Math.max(420, Math.round(movedDist * 55))),
+              onComplete: fireAiCombatVfx,
+            };
+            runEffectsAnimationLoop();
+          } else {
+            // Stationary Hold & Shoot: wait briefly for camera glide to settle, then fire!
+            if (aiTarget && !result.needsManualRoll) {
+              const woundsDealt =
+                (result.autoResolution?.woundsAfterRegen ?? 0) *
+                Math.max(1, result.attackPlan?.deadly || 1);
+              spawnCombatEffects(
+                aiUnit,
+                aiTarget,
+                result.action === 'charge',
+                woundsDealt,
+                aiTarget.morale === 'shaken',
+                result.attackPlan?.weapon,
+                220,
+              );
+            }
+          }
         }
       }
       return;
