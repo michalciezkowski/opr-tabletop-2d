@@ -15,6 +15,14 @@ export type MiniatureSpriteKey =
   | 'sister_warrior'
   | 'sister_support'
   | 'sister_assault'
+  | 'sister_novice'
+  | 'sister_fanatic'
+  | 'sister_protector'
+  | 'sister_sniper'
+  | 'sister_destroyer'
+  | 'sister_biker'
+  | 'sister_biker_fanatic'
+  | 'sister_exosuit'
   | 'orc_boss'
   | 'orc_boy'
   | 'orc_loota'
@@ -47,14 +55,20 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Blessed Sisters (Adeptas Sororitas)
   const isSister =
-    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor)\b/i.test(n) ||
+    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor|fanatic|novice|constance)\b/i.test(n) ||
     unitHasRule(unit, /\bDevout\b/i);
   if (isSister) {
     if (isTank) return 'tank';
+    if (/\bexo-?suit\b/i.test(n)) return 'sister_exosuit';
     if (isWalker) return 'walker';
-    if (isBiker) return 'biker';
+    if (isBiker) return /\bfanatic\b/i.test(n) ? 'sister_biker_fanatic' : 'sister_biker';
+    if (/\bdestroyer\b/i.test(n)) return 'sister_destroyer';
+    if (/\bprotector\b/i.test(n)) return 'sister_protector';
+    if (/\bsniper\b/i.test(n)) return 'sister_sniper';
+    if (/\bfanatic\b/i.test(n)) return 'sister_fanatic';
+    if (/\bnovice\b/i.test(n)) return 'sister_novice';
     if (isFlying) return 'sister_assault';
-    if (isHero || /\b(canoness|superior)\b/i.test(n)) return 'sister_canoness';
+    if (isHero || /\b(canoness|superior|high sister|constance)\b/i.test(n)) return 'sister_canoness';
     if (
       /\bsupport\b/i.test(n) ||
       unit.weapons.some((w) => /\b(flamer|heavy|melta)\b/i.test(w.name))
@@ -154,8 +168,10 @@ export function drawStandeeMiniature25d(
   const facing = model.facing ?? getDefaultFacing(unit);
   const flipLeft = Math.cos(facing) < -0.15;
   const isFlying = key === 'flying' || key === 'sister_assault';
-  const isVehicle = key === 'tank' || key === 'biker';
-  const isBig = key === 'walker' || key === 'orc_walker' || key === 'tank';
+  const isVehicle =
+    key === 'tank' || key === 'biker' || key === 'sister_biker' || key === 'sister_biker_fanatic';
+  const isBig =
+    key === 'walker' || key === 'orc_walker' || key === 'tank' || key === 'sister_exosuit';
 
   // Scale standee height cleanly relative to base radius
   const heightMult =
