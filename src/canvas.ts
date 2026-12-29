@@ -18,7 +18,7 @@ import {
   sampleDeploymentPoint,
 } from './terrain.ts';
 import { getAtlasImage } from './atlas.ts';
-import { getTableSurfacePattern } from './textures.ts';
+import { getMaterialPattern, getTableSurfacePattern } from './textures.ts';
 import { drawFacingChevron25d, drawStandeeMiniature25d } from './sprites.ts';
 import type { ModelToken, TabletopState, TabletopUnit, TerrainPiece, Vec2, ViewMode } from './types.ts';
 
@@ -318,50 +318,52 @@ function drawTerrain25d(
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
         ctx.closePath();
       };
-      // Outer parapet rim
-      tracePoly(corners);
-      ctx.fillStyle = 'rgba(68, 51, 35, 0.88)';
-      ctx.fill();
-      // Recessed dark trench floor
       const cx = (corners[0].x + corners[2].x) / 2;
       const cy = (corners[0].y + corners[2].y) / 2;
-      const inner = corners.map((p) => ({
-        x: cx + (p.x - cx) * 0.82,
-        y: cy + (p.y - cy) * 0.72 + 2,
-      }));
-      tracePoly(inner);
-      ctx.fillStyle = 'rgba(12, 9, 7, 0.88)';
-      ctx.fill();
-
-      // Wooden duckboard planks across the trench floor
-      ctx.save();
-      tracePoly(inner);
-      ctx.clip();
-      const longA = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
-      const longB = Math.hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y);
-      const isHoriz = longA >= longB;
-      const steps = Math.max(4, Math.floor(Math.max(longA, longB) / 10));
-      ctx.strokeStyle = 'rgba(146, 102, 58, 0.45)';
-      ctx.lineWidth = 1.6;
-      for (let i = 1; i < steps; i++) {
-        const t = i / steps;
-        const p1 = isHoriz
-          ? { x: inner[0].x + (inner[1].x - inner[0].x) * t, y: inner[0].y + (inner[1].y - inner[0].y) * t }
-          : { x: inner[1].x + (inner[2].x - inner[1].x) * t, y: inner[1].y + (inner[2].y - inner[1].y) * t };
-        const p2 = isHoriz
-          ? { x: inner[3].x + (inner[2].x - inner[3].x) * t, y: inner[3].y + (inner[2].y - inner[3].y) * t }
-          : { x: inner[0].x + (inner[3].x - inner[0].x) * t, y: inner[0].y + (inner[3].y - inner[0].y) * t };
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.stroke();
+      const trenchImg = getAtlasImage('strip_trench', onImageLoad);
+      if (trenchImg) {
+        const lenA = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+        const lenB = Math.hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y);
+        const isHoriz = lenA >= lenB;
+        const p0 = isHoriz ? corners[0] : corners[1];
+        const pLong = isHoriz ? corners[1] : corners[2];
+        const pShort = isHoriz ? corners[3] : corners[0];
+        const longLen = Math.max(1, isHoriz ? lenA : lenB);
+        const shortLen = Math.max(1, isHoriz ? lenB : lenA);
+        ctx.save();
+        tracePoly(corners);
+        ctx.clip();
+        ctx.transform(
+          (pLong.x - p0.x) / longLen,
+          (pLong.y - p0.y) / longLen,
+          (pShort.x - p0.x) / shortLen,
+          (pShort.y - p0.y) / shortLen,
+          p0.x,
+          p0.y,
+        );
+        const tileW = Math.max(24, shortLen * 1.15);
+        for (let x = 0; x < longLen + 1; x += tileW) {
+          ctx.drawImage(trenchImg, x, 0, tileW + 1, shortLen);
+        }
+        ctx.restore();
+      } else {
+        // Fallback procedural parapet + duckboards
+        tracePoly(corners);
+        ctx.fillStyle = 'rgba(68, 51, 35, 0.88)';
+        ctx.fill();
+        const inner = corners.map((p) => ({
+          x: cx + (p.x - cx) * 0.82,
+          y: cy + (p.y - cy) * 0.72 + 2,
+        }));
+        tracePoly(inner);
+        ctx.fillStyle = 'rgba(12, 9, 7, 0.88)';
+        ctx.fill();
       }
-      ctx.restore();
 
-      // Parapet / sandbag border
+      // Parapet tactical outline
       tracePoly(corners);
-      ctx.strokeStyle = isSelected ? '#38bdf8' : '#d97706';
-      ctx.lineWidth = isSelected ? 3 : 1.8;
+      ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(217, 119, 6, 0.72)';
+      ctx.lineWidth = isSelected ? 3 : 1.5;
       ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -375,13 +377,14 @@ function drawTerrain25d(
     return;
   }
 
-  // 3) Extruded Circular Blocking (Rock / Pillbox Bunker -> painted bunker sprite!)
+  // 3) Extruded Circular Blocking (Jungle Rock Monolith vs Pillbox Bunker)
   if (isCircle && hPx > 0) {
     const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
 
-    const bunkerImg = getAtlasImage('terrain_bunker', onImageLoad);
+    const circleKey = /skał|monolit|rock/i.test(terrain.name) ? 'terrain_rock' : 'terrain_bunker';
+    const bunkerImg = getAtlasImage(circleKey, onImageLoad);
     if (bunkerImg) {
       ctx.beginPath();
       ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
@@ -455,13 +458,18 @@ function drawTerrain25d(
 
     const isCoverLow = terrain.kind === 'cover';
     const isHull = /kadłub|hulk/i.test(terrain.name);
+    const isFortressWall = /mur|fortec|bastion/i.test(terrain.name);
     const isNarrowWall = /ściana|mur/i.test(terrain.name) || Math.min(terrain.w, terrain.h) < 3.0;
 
-    // Painted sprite for large standalone buildings / bastions / bunkers and low barricades
+    // Painted sprite for large standalone buildings / field bunkers and low barricades / consoles
     const spriteKey = isCoverLow
-      ? 'terrain_barricade'
+      ? /konsol|terminal|cogitator/i.test(terrain.name)
+        ? 'terrain_console'
+        : 'terrain_barricade'
       : !isHull && !isNarrowWall
-        ? 'terrain_building'
+        ? /bunkier|cytadela/i.test(terrain.name)
+          ? 'terrain_field_bunker'
+          : 'terrain_building'
         : null;
     const rectImg = spriteKey ? getAtlasImage(spriteKey, onImageLoad) : null;
     if (rectImg) {
@@ -508,6 +516,12 @@ function drawTerrain25d(
       ctx.restore();
     }
 
+    // Painted wall & roof textures for extruded Space Hulk Hull, Fortress Walls & Ruin Walls
+    const wallTexKey = isHull ? 'wall_hulk' : isFortressWall ? 'wall_fortress' : 'wall_ruin';
+    const roofTexKey = isHull ? 'roof_hulk' : 'roof_concrete';
+    const wallImg = !isCoverLow ? getAtlasImage(wallTexKey, onImageLoad) : null;
+    const roofPat = !isCoverLow ? getMaterialPattern(ctx, roofTexKey, onImageLoad, 0.42) : null;
+
     // Visible front-facing side walls (draw edges whose outward normal points downward in screen Y)
     for (let i = 0; i < 4; i++) {
       const a = base[i];
@@ -516,79 +530,80 @@ function drawTerrain25d(
       const rb = roof[(i + 1) % 4];
       if (a.x > b.x || Math.abs(a.x - b.x) < 1) {
         const isFront = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.lineTo(rb.x, rb.y);
-        ctx.lineTo(ra.x, ra.y);
-        ctx.closePath();
-        ctx.fillStyle = isCoverLow
-          ? isFront
-            ? '#92400e'
-            : '#78350f'
-          : isHull
-            ? isFront
-              ? '#1e293b'
-              : '#0f172a'
-            : isFront
-              ? '#334155'
-              : '#1e293b';
-        ctx.fill();
-        ctx.strokeStyle = isCoverLow ? '#f59e0b' : '#475569';
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        const traceSide = () => {
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.lineTo(rb.x, rb.y);
+          ctx.lineTo(ra.x, ra.y);
+          ctx.closePath();
+        };
 
-        // Architectural wall details: windows / embrasures / Space Hulk steel ribs
-        const edgeLen = Math.hypot(b.x - a.x, b.y - a.y);
-        if (!isCoverLow && edgeLen > 24 && hPx > 14) {
-          const slots = Math.min(6, Math.max(2, Math.floor(edgeLen / 22)));
-          for (let s = 1; s <= slots; s++) {
-            const t = s / (slots + 1);
-            const wx = a.x + (b.x - a.x) * t;
-            const wy = a.y + (b.y - a.y) * t - hPx * 0.52;
-            if (isHull) {
-              // Vertical structural bulkhead rib
-              ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.moveTo(wx, a.y + (b.y - a.y) * t - 2);
-              ctx.lineTo(wx, ra.y + (rb.y - ra.y) * t + 2);
-              ctx.stroke();
-            } else {
-              // Dark recessed window / firing slit
-              ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-              ctx.fillRect(wx - 3.5, wy - 3, 7, 6);
-              ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
-              ctx.lineWidth = 0.8;
-              ctx.strokeRect(wx - 3.5, wy - 3, 7, 6);
-            }
+        if (wallImg) {
+          const pStart = a.x <= b.x ? a : b;
+          const pEnd = a.x <= b.x ? b : a;
+          const dx = pEnd.x - pStart.x;
+          const dy = pEnd.y - pStart.y;
+          const edgeLen = Math.max(1, Math.hypot(dx, dy));
+          ctx.save();
+          traceSide();
+          ctx.clip();
+          ctx.transform(dx / edgeLen, dy / edgeLen, 0, 1, pStart.x, pStart.y - hPx);
+          const tileW = Math.max(22, hPx * 1.15);
+          for (let x = 0; x < edgeLen + 1; x += tileW) {
+            ctx.drawImage(wallImg, x, 0, tileW + 1, hPx);
           }
+          // Subtle directional shading on side walls vs front-facing walls
+          ctx.fillStyle = isFront ? 'rgba(2, 6, 23, 0.14)' : 'rgba(2, 6, 23, 0.36)';
+          ctx.fillRect(0, 0, edgeLen + 2, hPx + 2);
+          ctx.restore();
+          traceSide();
+          ctx.strokeStyle = isHull ? '#334155' : '#475569';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        } else {
+          traceSide();
+          ctx.fillStyle = isCoverLow
+            ? isFront
+              ? '#92400e'
+              : '#78350f'
+            : isHull
+              ? isFront
+                ? '#1e293b'
+                : '#0f172a'
+              : isFront
+                ? '#334155'
+                : '#1e293b';
+          ctx.fill();
+          ctx.strokeStyle = isCoverLow ? '#f59e0b' : '#475569';
+          ctx.lineWidth = 1;
+          ctx.stroke();
         }
       }
     }
 
-    // Roof polygon + recessed inner roof parapet for crisp architectural depth
+    // Roof polygon filled with painted material pattern + subtle bevel outline
     tracePoly(roof);
-    ctx.fillStyle = isCoverLow ? 'rgba(217, 119, 6, 0.82)' : isHull ? '#334155' : '#475569';
-    ctx.fill();
-    ctx.strokeStyle = isSelected ? '#38bdf8' : isCoverLow ? '#fbbf24' : '#cbd5e1';
-    ctx.lineWidth = isSelected ? 3 : 1.6;
+    if (roofPat) {
+      ctx.save();
+      ctx.clip();
+      ctx.translate(roof[0].x, roof[0].y);
+      ctx.fillStyle = roofPat;
+      ctx.fillRect(-600, -600, 1200, 1200);
+      ctx.fillStyle = isHull ? 'rgba(15, 23, 42, 0.18)' : 'rgba(15, 23, 42, 0.12)';
+      ctx.fillRect(-600, -600, 1200, 1200);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = isCoverLow ? 'rgba(217, 119, 6, 0.82)' : isHull ? '#334155' : '#475569';
+      ctx.fill();
+    }
+    tracePoly(roof);
+    ctx.strokeStyle = isSelected ? '#38bdf8' : isCoverLow ? '#fbbf24' : '#94a3b8';
+    ctx.lineWidth = isSelected ? 3 : 1.5;
     ctx.stroke();
 
     const rcx = (roof[0].x + roof[2].x) / 2;
     const rcy = (roof[0].y + roof[2].y) / 2;
-    if (!isCoverLow) {
-      const innerRoof = roof.map((p) => ({
-        x: rcx + (p.x - rcx) * 0.84,
-        y: rcy + (p.y - rcy) * 0.84,
-      }));
-      tracePoly(innerRoof);
-      ctx.fillStyle = isHull ? 'rgba(15, 23, 42, 0.42)' : 'rgba(15, 23, 42, 0.25)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(203, 213, 225, 0.22)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
 
     // Label centered on roof
     ctx.fillStyle = '#f8fafc';
@@ -623,11 +638,16 @@ function drawTerrain25d(
     ctx.stroke();
     ctx.setLineDash([]);
     if (terrain.kind === 'dangerous') {
-      const wreckImg = getAtlasImage('terrain_wreck', onImageLoad);
-      if (wreckImg) {
-        const drawW = rx * 1.95;
-        const drawH = drawW * (wreckImg.naturalHeight / Math.max(1, wreckImg.naturalWidth));
-        ctx.drawImage(wreckImg, c.x - drawW / 2, c.y + ry * 0.65 - drawH, drawW, drawH);
+      const dangerKey = /plazm|reaktor/i.test(terrain.name)
+        ? 'terrain_plasma'
+        : /bagn|bajor|toksycz|kwaśn/i.test(terrain.name)
+          ? 'terrain_swamp'
+          : 'terrain_wreck';
+      const dangerImg = getAtlasImage(dangerKey, onImageLoad);
+      if (dangerImg) {
+        const drawW = rx * 2.02;
+        const drawH = drawW * (dangerImg.naturalHeight / Math.max(1, dangerImg.naturalWidth));
+        ctx.drawImage(dangerImg, c.x - drawW / 2, c.y + ry * 0.68 - drawH, drawW, drawH);
       }
     }
     ctx.fillStyle = '#f8fafc';
@@ -643,43 +663,97 @@ function drawTerrain25d(
       for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i].x, corners[i].y);
       ctx.closePath();
     };
-    traceFlat();
-    ctx.fillStyle = meta.fill;
-    ctx.fill();
+    const cx = (corners[0].x + corners[2].x) / 2;
+    const cy = (corners[0].y + corners[2].y) / 2;
+    const minX = Math.min(...corners.map((p) => p.x));
+    const maxX = Math.max(...corners.map((p) => p.x));
+    const minY = Math.min(...corners.map((p) => p.y));
+    const maxY = Math.max(...corners.map((p) => p.y));
 
-    // Hazard diagonal caution stripes inside Dangerous rectangles (Minefields / Razorwire)
-    if (terrain.kind === 'dangerous') {
-      ctx.save();
+    const isRazorwire = /drut|kolczast|razorwire/i.test(terrain.name);
+    const isMinefield = /minow|minefield/i.test(terrain.name);
+    const isRubble = /gruz|rubble/i.test(terrain.name);
+    const isRuinFloor = /ruin|bastion/i.test(terrain.name);
+
+    const flatSpriteKey = isRazorwire
+      ? 'terrain_razorwire'
+      : isMinefield
+        ? 'terrain_minefield'
+        : isRubble
+          ? 'terrain_rubble'
+          : null;
+    const flatSprite = flatSpriteKey ? getAtlasImage(flatSpriteKey, onImageLoad) : null;
+
+    if (isRuinFloor) {
+      const concretePat = getMaterialPattern(ctx, 'roof_concrete', onImageLoad, 0.36);
       traceFlat();
-      ctx.clip();
-      const minX = Math.min(...corners.map((p) => p.x));
-      const maxX = Math.max(...corners.map((p) => p.x));
-      const minY = Math.min(...corners.map((p) => p.y));
-      const maxY = Math.max(...corners.map((p) => p.y));
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.28)';
-      ctx.lineWidth = 4;
-      for (let sx = minX - (maxY - minY); sx < maxX + (maxY - minY); sx += 14) {
-        ctx.beginPath();
-        ctx.moveTo(sx, minY);
-        ctx.lineTo(sx + (maxY - minY), maxY);
-        ctx.stroke();
+      if (concretePat) {
+        ctx.save();
+        ctx.clip();
+        ctx.globalAlpha *= 0.58;
+        ctx.translate(corners[0].x, corners[0].y);
+        ctx.fillStyle = concretePat;
+        ctx.fillRect(-500, -500, 1000, 1000);
+        ctx.restore();
+        traceFlat();
+        ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
+        ctx.fill();
+      } else {
+        ctx.fillStyle = meta.fill;
+        ctx.fill();
       }
-      ctx.restore();
+    } else if (flatSprite) {
+      traceFlat();
+      ctx.fillStyle = terrain.kind === 'dangerous' ? 'rgba(185, 28, 28, 0.16)' : 'rgba(22, 163, 74, 0.16)';
+      ctx.fill();
+      if (isRazorwire) {
+        // Place 2 side-by-side razorwire coils along the wide strip
+        const spanW = Math.max(40, maxX - minX);
+        const count = spanW > 95 ? 2 : 1;
+        const segW = (spanW / count) * 1.08;
+        const segH = segW * (flatSprite.naturalHeight / Math.max(1, flatSprite.naturalWidth));
+        for (let k = 0; k < count; k++) {
+          const sx = minX + ((k + 0.5) / count) * (maxX - minX);
+          ctx.drawImage(flatSprite, sx - segW / 2, cy - segH * 0.56, segW, segH);
+        }
+      } else {
+        const drawW = Math.max(44, (maxX - minX) * 1.08);
+        const drawH = drawW * (flatSprite.naturalHeight / Math.max(1, flatSprite.naturalWidth));
+        ctx.drawImage(flatSprite, cx - drawW / 2, maxY - drawH * 0.92, drawW, drawH);
+      }
+    } else {
+      traceFlat();
+      ctx.fillStyle = meta.fill;
+      ctx.fill();
+
+      // Hazard diagonal caution stripes inside Dangerous rectangles (fallback)
+      if (terrain.kind === 'dangerous') {
+        ctx.save();
+        traceFlat();
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.28)';
+        ctx.lineWidth = 4;
+        for (let sx = minX - (maxY - minY); sx < maxX + (maxY - minY); sx += 14) {
+          ctx.beginPath();
+          ctx.moveTo(sx, minY);
+          ctx.lineTo(sx + (maxY - minY), maxY);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     traceFlat();
     ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
-    ctx.lineWidth = isSelected ? 3 : 1.6;
+    ctx.lineWidth = isSelected ? 3 : 1.5;
     if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') ctx.setLineDash([5, 4]);
     ctx.stroke();
     ctx.setLineDash([]);
-    const cx = (corners[0].x + corners[2].x) / 2;
-    const cy = (corners[0].y + corners[2].y) / 2;
     ctx.fillStyle = '#f8fafc';
     ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, cx, cy);
+    ctx.fillText(label, cx, flatSprite ? maxY - 6 : cy);
   }
   ctx.restore();
 }
@@ -870,8 +944,10 @@ export function renderTabletopCanvas(
     ctx.strokeRect(tx, ty + th, tw, slabH);
   }
 
-  // Tabletop surface (procedural texture in 2.5D, clean dark slate in 2D)
-  ctx.fillStyle = vp.is25d ? getTableSurfacePattern(ctx, state.terrainTheme ?? 'balanced') : '#131c2b';
+  // Tabletop surface (painted battlemat texture in 2.5D, clean dark slate in 2D)
+  ctx.fillStyle = vp.is25d
+    ? getTableSurfacePattern(ctx, state.terrainTheme ?? 'balanced', triggerRedrawOnLoad)
+    : '#131c2b';
   ctx.fillRect(tx, ty, tw, th);
 
   // Deployment zones (respecting selected DeploymentLayout)
@@ -932,7 +1008,17 @@ export function renderTabletopCanvas(
     }
   }
 
-  // Objectives (with 3" capture aura)
+  // Objectives (with 3" capture aura + thematic painted 2.5D objective props)
+  const themeObjectiveOrder: Record<string, string[]> = {
+    space_hulk: ['obj_terminal', 'obj_plasma_core', 'obj_beacon', 'obj_medicae', 'obj_crate', 'obj_comms', 'obj_reliquary', 'obj_banner'],
+    verdun: ['obj_crate', 'obj_comms', 'obj_medicae', 'obj_banner', 'obj_beacon', 'obj_terminal', 'obj_plasma_core', 'obj_reliquary'],
+    jungle: ['obj_beacon', 'obj_reliquary', 'obj_crate', 'obj_comms', 'obj_medicae', 'obj_banner', 'obj_plasma_core', 'obj_terminal'],
+    military_base: ['obj_comms', 'obj_crate', 'obj_terminal', 'obj_plasma_core', 'obj_medicae', 'obj_banner', 'obj_beacon', 'obj_reliquary'],
+    city: ['obj_reliquary', 'obj_crate', 'obj_comms', 'obj_banner', 'obj_medicae', 'obj_terminal', 'obj_beacon', 'obj_plasma_core'],
+    balanced: ['obj_reliquary', 'obj_comms', 'obj_crate', 'obj_plasma_core', 'obj_beacon', 'obj_banner', 'obj_terminal', 'obj_medicae'],
+  };
+  const objKeys = themeObjectiveOrder[state.terrainTheme ?? 'balanced'] ?? themeObjectiveOrder.balanced;
+
   for (const obj of state.objectives) {
     const p = worldToScreen(obj, vp);
     const auraRx = 3 * vp.scale;
@@ -949,10 +1035,10 @@ export function renderTabletopCanvas(
     ctx.ellipse(p.x, p.y, auraRx, auraRy, 0, 0, Math.PI * 2);
     ctx.fillStyle =
       obj.owner === 'player'
-        ? 'rgba(59, 130, 246, 0.10)'
+        ? 'rgba(59, 130, 246, 0.12)'
         : obj.owner === 'ai'
-          ? 'rgba(239, 68, 68, 0.10)'
-          : 'rgba(245, 158, 11, 0.08)';
+          ? 'rgba(239, 68, 68, 0.12)'
+          : 'rgba(245, 158, 11, 0.09)';
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.25;
@@ -960,21 +1046,45 @@ export function renderTabletopCanvas(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const markerRx = Math.max(9, 0.65 * vp.scale);
+    const markerRx = Math.max(10, 0.72 * vp.scale);
     const markerRy = vp.is25d ? markerRx * 0.72 : markerRx;
     ctx.beginPath();
     ctx.ellipse(p.x, p.y, markerRx, markerRy, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 2.2;
     ctx.stroke();
 
-    ctx.fillStyle = color;
-    ctx.font = 'bold 11px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${obj.id}`, p.x, p.y);
+    const objSprite = vp.is25d
+      ? getAtlasImage(objKeys[(obj.id - 1) % objKeys.length], triggerRedrawOnLoad)
+      : null;
+    if (objSprite) {
+      const drawH = Math.max(26, markerRx * 2.55);
+      const drawW = drawH * (objSprite.naturalWidth / Math.max(1, objSprite.naturalHeight));
+      ctx.drawImage(objSprite, p.x - drawW / 2, p.y + markerRy * 0.55 - drawH, drawW, drawH);
+
+      // Compact ownership-colored number pill at the base rim
+      const badgeY = p.y + markerRy * 0.85;
+      ctx.beginPath();
+      ctx.arc(p.x, badgeY, 8.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 10.5px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${obj.id}`, p.x, badgeY + 0.5);
+    } else {
+      ctx.fillStyle = color;
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${obj.id}`, p.x, p.y);
+    }
     ctx.restore();
   }
 

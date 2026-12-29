@@ -1007,7 +1007,11 @@ function renderTabletopShell(): string {
         </button>
         <button class="btn btn-sm" data-action="reset-view">🔍 Reset widoku</button>
         <button class="btn btn-sm" data-action="undo" ${undoStack.length === 0 ? 'disabled' : ''}>↩️ Cofnij</button>
-        <button class="btn btn-sm" data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}">
+        <button
+          class="btn btn-sm"
+          data-action="${isTerrain ? 'start-battle-from-terrain' : 'go-terrain'}"
+          ${state.phase === 'play' ? 'disabled title="Edytor Stołu jest zablokowany po rozpoczęciu rozgrywki"' : ''}
+        >
           ${isTerrain ? '⚔️ Gra' : '🗺️ Teren'}
         </button>
         <button class="btn btn-sm" data-action="open-guide">❓ Jak grać</button>
@@ -1520,6 +1524,7 @@ function handleAction(action: string, el: HTMLElement): void {
       return;
     }
     case 'go-terrain': {
+      if (state.phase === 'play') return;
       syncSetupTextareas();
       if (state.units.length === 0) buildUnitsFromRosters();
       state.phase = 'terrain';
