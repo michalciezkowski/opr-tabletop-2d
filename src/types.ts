@@ -131,6 +131,7 @@ export interface TabletopUnit {
   attackKindUsed: 'ranged' | 'melee' | null;
   dangerousTestedThisActivation?: boolean;
   pendingMelee?: { targetId: string; woundsDealt: number };
+  consolidatePending?: boolean;
 }
 
 export interface LosRay {

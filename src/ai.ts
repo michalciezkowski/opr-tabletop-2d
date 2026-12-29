@@ -549,6 +549,113 @@ export function runAiActivation(
         )
       : Infinity;
 
+  // 0) FINAL ROUND (Round 4 / maxRounds) — Co-Op AI objective priority:
+  //    Hold any objective already controlled, or push hard (Advance+Shoot or Rush) onto an uncaptured objective!
+  const isFinalRound = state.round >= state.maxRounds;
+  if (isFinalRound) {
+    if (isHoldingObjective()) {
+      if (rangedWeapons.length > 0 && enemies.length > 0) {
+        const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold (utrzymanie znacznika R4)', [centroid], rng);
+        if (holdRes) {
+          unit.currentAction = 'hold';
+          return holdRes;
+        }
+      }
+      unit.currentAction = 'hold';
+      unit.activity = 'activated';
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        action: 'hold',
+        movedPath: [centroid],
+        targetId: null,
+        targetName: null,
+        weaponId: null,
+        attackPlan: null,
+        autoResolution: null,
+        needsManualRoll: false,
+        summary: `${unit.name} utrzymuje znacznik w finałowej rundzie (Hold).`,
+      };
+    }
+
+    if (openObjectives.length > 0 && goalPoint) {
+      const distToGoal = distPoints(centroid, goalPoint);
+      if (distToGoal <= rushMax + 2.8) {
+        // Can reach within 3" of an uncaptured objective this round!
+        if (distToGoal <= advanceMax + 2.8) {
+          const advPath = findPathAvoidingBlocking(
+            centroid,
+            goalPoint,
+            advanceMax,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          );
+          moveFormationAlongPath(unit, advPath, state);
+          if (rangedWeapons.length > 0 && enemies.length > 0) {
+            const advRes = fireAllRangedWeapons(
+              unit,
+              enemies,
+              state,
+              `Advance (R4 → ${goalLabel})`,
+              advPath,
+              rng,
+            );
+            if (advRes) {
+              unit.currentAction = 'advance';
+              return advRes;
+            }
+          }
+          unit.currentAction = 'advance';
+          unit.activity = 'activated';
+          return {
+            unitId: unit.id,
+            unitName: unit.name,
+            action: 'advance',
+            movedPath: advPath,
+            targetId: null,
+            targetName: null,
+            weaponId: null,
+            attackPlan: null,
+            autoResolution: null,
+            needsManualRoll: false,
+            summary: `${unit.name} wchodzi na ${goalLabel} w finałowej rundzie (Advance).`,
+          };
+        }
+
+        // Needs Rush to reach the objective in Round 4
+        const rushPath = findPathAvoidingBlocking(
+          centroid,
+          goalPoint,
+          rushMax,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        );
+        moveFormationAlongPath(unit, rushPath, state);
+        unit.currentAction = 'rush';
+        unit.activity = 'activated';
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'rush',
+          movedPath: rushPath,
+          targetId: null,
+          targetName: null,
+          weaponId: null,
+          attackPlan: null,
+          autoResolution: null,
+          needsManualRoll: false,
+          summary: `${unit.name} biegnie (Rush ${rushMax}") po ${goalLabel} w finałowej rundzie!`,
+        };
+      }
+    }
+  }
+
   if (meleeWeapons.length > 0 && nearest && realChargeDist <= rushMax + 0.25) {
     const chargeDmg = estimateChargeDamage(nearest.enemy);
     const rangedDmg = estimateCurrentRangedDamage();
@@ -648,8 +755,45 @@ export function runAiActivation(
         moraleText = ` | ${mRes.summary}`;
       }
 
-      // OPR rule: if both survive melee, charger pulls back 1"
-      pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
+      // OPR v3.6 rule:
+      // - If enemy was destroyed/routed in melee, winner Consolidates up to 3" toward next objective/enemy!
+      // - If both survive melee, charger pulls back 1".
+      let consolidateText = '';
+      if (nearest.enemy.activity === 'destroyed' && unit.activity !== 'destroyed') {
+        const curPos = getUnitCentroid(unit);
+        const remainingEnemies = state.units.filter(
+          (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+        );
+        const nextObj = openObjectives
+          .slice()
+          .sort((a, b) => distPoints(curPos, a) - distPoints(curPos, b))[0];
+        const nextEnemy = remainingEnemies
+          .map((e) => ({ e, c: getUnitCentroid(e) }))
+          .sort((a, b) => distPoints(curPos, a.c) - distPoints(curPos, b.c))[0];
+        const consTarget = nextObj
+          ? { pt: { x: nextObj.x, y: nextObj.y }, label: `znacznik #${nextObj.id}` }
+          : nextEnemy
+            ? { pt: nextEnemy.c, label: nextEnemy.e.name }
+            : null;
+        if (consTarget) {
+          const consPath = findPathAvoidingBlocking(
+            curPos,
+            consTarget.pt,
+            3,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          );
+          if (consPath.length >= 2) {
+            moveFormationAlongPath(unit, consPath, state);
+            consolidateText = ` | 🏃 Konsolidacja (3") → ${consTarget.label}`;
+          }
+        }
+      } else {
+        pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
+      }
 
       return {
         unitId: unit.id,
@@ -662,7 +806,7 @@ export function runAiActivation(
         attackPlan: lastPlan,
         autoResolution: lastRes,
         needsManualRoll: false,
-        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}`,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
       };
     }

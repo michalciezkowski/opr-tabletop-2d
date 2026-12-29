@@ -11,6 +11,7 @@ import {
   buildAttackPlan,
   canUnitUseWeapon,
   getEffectiveWeaponCount,
+  getSortedUnitWeapons,
   getUnitFearBonus,
   healUnitOneWound,
   isAssaultWeapon,
@@ -92,6 +93,7 @@ let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
 let pendingFocusUnitId: string | null = null;
 let gameOverModalOpen = false;
+let pendingDisembark: { passengerId: string; transportId: string } | null = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -271,7 +273,7 @@ function buildUnitsFromRosters(): void {
   state.selectedUnitId = playerUnits[0]?.id ?? null;
   state.selectedModelId = null;
   state.targetUnitId = null;
-  state.selectedWeaponId = playerUnits[0]?.weapons[0]?.id ?? null;
+  state.selectedWeaponId = playerUnits[0] ? getSortedUnitWeapons(playerUnits[0])[0]?.id ?? null : null;
   state.log = [];
   overlay.aiPath = [];
   addLog(
@@ -539,13 +541,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const target = state.units.find(
     (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
   );
-  const sortedWeapons = [...unit.weapons].sort((a, b) => {
-    if (b.range !== a.range) return b.range - a.range;
-    const totalA = getEffectiveWeaponCount(unit, a) * a.attacks;
-    const totalB = getEffectiveWeaponCount(unit, b) * b.attacks;
-    if (totalB !== totalA) return totalB - totalA;
-    return b.attacks - a.attacks;
-  });
+  const sortedWeapons = getSortedUnitWeapons(unit);
   const selectedWeapon =
     sortedWeapons.find((w) => w.id === state.selectedWeaponId) ?? sortedWeapons[0] ?? null;
 
@@ -617,13 +613,23 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
     : playerLockedByAiTurn
       ? `<div class="small" style="color:#fca5a5;margin-top:6px;">🔴 <strong>Teraz tura AI</strong> — kliknij <strong>🤖 Wykonaj Ruch AI</strong>, zanim aktywujesz kolejną swoją jednostkę.</div>`
-      : isEmbarked
+      : unit.consolidatePending
+        ? `<div class="small" style="color:#86efac;margin-top:6px;">🏃 <strong>Konsolidacja (maks. 3")</strong> — pokonałeś wroga w walce wręcz! Przeciągnij oddział o maks. 3" w wybranym kierunku, a potem kliknij <strong>✓ Zakończ Konsolidację</strong>.</div>`
+        : isEmbarked
         ? `<div class="small" style="color:#93c5fd;margin-top:6px;">🚐 Jednostka znajduje się wewnątrz <strong>${escapeHtml(carrierUnit?.name ?? 'Transportu')}</strong> (nie może strzelać ze środka). Kliknij <strong>🚪 Wysiądź (6")</strong>, aby rozstawić ją w promieniu 6" i działać w tej aktywacji.</div>`
         : isShaken
           ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
           : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
-  if (target && selectedWeapon && !isActivated && !isShaken && !playerLockedByAiTurn && !isEmbarked) {
+  if (
+    target &&
+    selectedWeapon &&
+    !isActivated &&
+    !isShaken &&
+    !playerLockedByAiTurn &&
+    !isEmbarked &&
+    !unit.consolidatePending
+  ) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains, state.units);
     const los = evaluateUnitLOS(
@@ -771,13 +777,15 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
             : ''
         }
         ${
-          isActivated
-            ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
-            : isShaken && !unit.hasMoved && !unit.hasAttacked
-              ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
-              : unit.pendingMelee
-                ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale + 1")</button>`
-                : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
+          unit.consolidatePending
+            ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ Konsolidację (3")</button>`
+            : isActivated
+              ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
+              : isShaken && !unit.hasMoved && !unit.hasAttacked
+                ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
+                : unit.pendingMelee
+                  ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale)</button>`
+                  : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -996,9 +1004,13 @@ function renderTabletopShell(): string {
     </header>
     <div class="workspace">
       <div class="canvas-pane">
-        <canvas id="tabletop-canvas" class="${state.measureMode ? 'is-measuring' : ''}"></canvas>
+        <canvas id="tabletop-canvas" class="${state.measureMode || pendingDisembark ? 'is-measuring' : ''}"></canvas>
         <div class="canvas-hud">
-          <span>LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom</span>
+          <span>${
+            pendingDisembark
+              ? '🚪 TRYB WYSIADANIA: Kliknij punkt na mapie w promieniu 6" od transportu, aby wysadzić oddział • Esc = Anuluj'
+              : 'LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom'
+          }</span>
         </div>
       </div>
       <aside class="sidebar">
@@ -1101,6 +1113,37 @@ function attachCanvasEvents(): void {
       return;
     }
 
+    // Interactive Disembark destination picker (crosshair cursor)
+    if (pendingDisembark && e.button === 0) {
+      const p = state.units.find((u) => u.id === pendingDisembark?.passengerId);
+      const tr = state.units.find((u) => u.id === pendingDisembark?.transportId);
+      pendingDisembark = null;
+      overlay.disembarkOrigin = null;
+      if (p && tr) {
+        pushUndo();
+        p.activity = 'active';
+        disembarkUnitFromTransport(
+          p,
+          tr,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          state.units,
+          false,
+          world,
+        );
+        state.selectedUnitId = p.id;
+        state.selectedWeaponId = getSortedUnitWeapons(p)[0]?.id ?? null;
+        addLog(
+          p.side,
+          `🚪 ${p.name} wysiada z ${tr.name} we wskazanym miejscu (zasięg 6") — możesz teraz doregulować pozycję i zaatakować.`,
+        );
+        saveState();
+      }
+      renderApp();
+      return;
+    }
+
     if (state.measureMode) {
       dragKind = 'measure';
       overlay.measureStart = world;
@@ -1146,7 +1189,9 @@ function attachCanvasEvents(): void {
 
       if (state.selectedUnitId !== hitModel.unit.id) {
         state.selectedUnitId = hitModel.unit.id;
-        state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
+        const sortedW = getSortedUnitWeapons(hitModel.unit);
+        const unusedW = sortedW.find((w) => !(hitModel.unit.usedWeaponIds ?? []).includes(w.id));
+        state.selectedWeaponId = unusedW?.id ?? sortedW[0]?.id ?? null;
         // Never keep a friendly unit as target
         const curTarget = state.units.find((u) => u.id === state.targetUnitId);
         if (curTarget && curTarget.side === hitModel.unit.side) {
@@ -1165,11 +1210,11 @@ function attachCanvasEvents(): void {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated, Shaken, already attacked, or waiting for AI turn cannot be dragged in play phase
+      // Hard lock: activated, Shaken, already attacked (except during 3" Consolidate!), or waiting for AI turn
       if (
         state.phase === 'play' &&
         (hitModel.unit.activity === 'activated' ||
-          hitModel.unit.hasAttacked ||
+          (hitModel.unit.hasAttacked && !hitModel.unit.consolidatePending) ||
           hitModel.unit.morale === 'shaken' ||
           (hitModel.unit.side === 'player' && isPlayerTurnLocked()))
       ) {
@@ -1494,11 +1539,9 @@ function handleAction(action: string, el: HTMLElement): void {
       const p = state.units.find((u) => u.id === el.dataset.unitId);
       const tr = p?.embarkedInId ? state.units.find((u) => u.id === p.embarkedInId) : null;
       if (!p || !tr || p.activity === 'activated' || (p.side === 'player' && isPlayerTurnLocked())) return;
-      pushUndo();
-      p.activity = 'active';
-      disembarkUnitFromTransport(p, tr, state.terrains, state.tableWidth, state.tableHeight, state.units, false);
-      addLog(p.side, `🚪 ${p.name} wysiada z ${tr.name} (zasięg 6") — możesz teraz ustawić pozycję i zaatakować.`);
-      saveState();
+      pendingDisembark = { passengerId: p.id, transportId: tr.id };
+      overlay.disembarkOrigin = getUnitCentroid(tr);
+      centerCameraOnUnit(tr);
       renderApp();
       return;
     }
@@ -1690,8 +1733,9 @@ function handleAction(action: string, el: HTMLElement): void {
       const committed = getCommittedActiveUnit();
       if (committed && committed.id !== u.id) return;
       state.selectedUnitId = u.id;
-      const unusedWeapon = u.weapons.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
-      state.selectedWeaponId = unusedWeapon?.id ?? u.weapons[0]?.id ?? null;
+      const sortedW = getSortedUnitWeapons(u);
+      const unusedWeapon = sortedW.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
+      state.selectedWeaponId = unusedWeapon?.id ?? sortedW[0]?.id ?? null;
       const curTarget = state.units.find((x) => x.id === state.targetUnitId);
       if (curTarget && curTarget.side === u.side) {
         state.targetUnitId = null;
@@ -1808,7 +1852,19 @@ function handleAction(action: string, el: HTMLElement): void {
       if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
 
-      // Resolve deferred melee counter-attack, combined melee Morale Test, and 1" pullback now!
+      // Finish pending 3" Consolidate move if already won melee
+      if (u.consolidatePending) {
+        u.consolidatePending = false;
+        u.activity = 'activated';
+        state.turnSide = u.side === 'player' ? 'ai' : 'player';
+        recordFirstFinishedSide(state);
+        addLog(u.side, `${u.name} kończy Konsolidację (3") i kończy aktywację.`);
+        saveState();
+        renderApp();
+        return;
+      }
+
+      // Resolve deferred melee counter-attack, combined melee Morale Test, and Consolidate (3") / 1" pullback!
       if (u.pendingMelee) {
         const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
         const totalAttackerWounds = u.pendingMelee.woundsDealt;
@@ -1833,6 +1889,20 @@ function handleAction(action: string, el: HTMLElement): void {
             const mRes = resolveMoraleTest(u, 'melee');
             addLog(u.side, mRes.summary);
           }
+        }
+        // OPR v3.6: if defender was destroyed/routed and attacker survived -> 3" Consolidate move!
+        if ((!defender || defender.activity === 'destroyed') && u.activity !== 'destroyed') {
+          u.consolidatePending = true;
+          snapshotUnitStartPositions(u);
+          addLog(
+            u.side,
+            `🏃 ${u.name} pokonał wroga w walce wręcz! Możesz wykonać Konsolidację (do 3") w wybranym kierunku, a potem kliknij „✓ Zakończ Konsolidację”.`,
+          );
+          saveState();
+          renderApp();
+          return;
+        }
+        if (defender && defender.activity !== 'destroyed' && u.activity !== 'destroyed') {
           pullBackAfterMelee(u, defender, state.terrains, state.tableWidth, state.tableHeight, state.units);
         }
       }
@@ -2123,7 +2193,7 @@ function handleAction(action: string, el: HTMLElement): void {
       );
       if (firstPlayer) {
         state.selectedUnitId = firstPlayer.id;
-        state.selectedWeaponId = firstPlayer.weapons[0]?.id ?? null;
+        state.selectedWeaponId = getSortedUnitWeapons(firstPlayer)[0]?.id ?? null;
         zoom = 1.65;
         pendingFocusUnitId = firstPlayer.id;
       }
@@ -2320,10 +2390,12 @@ function bootstrap(): void {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && (guideOpen || tourStep !== null || gameOverModalOpen)) {
+    if (e.key === 'Escape' && (guideOpen || tourStep !== null || gameOverModalOpen || pendingDisembark)) {
       guideOpen = false;
       tourStep = null;
       gameOverModalOpen = false;
+      pendingDisembark = null;
+      overlay.disembarkOrigin = null;
       renderApp();
     }
   });

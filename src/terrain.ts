@@ -75,7 +75,7 @@ export const DEPLOYMENT_LAYOUTS: Array<{ id: DeploymentLayout; label: string }> 
   { id: 'top_bottom', label: '↕️ Góra / Dół (klasyczne 12")' },
   { id: 'left_right', label: '↔️ Lewa / Prawa (krótkie krawędzie)' },
   { id: 'diagonal', label: '⤢ Skośne (po przekątnej)' },
-  { id: 'corners', label: '◰ Narożniki (przeciwległe ćwiartki)' },
+  { id: 'corners', label: '◰ Narożniki (po 2 narożniki, ≥24")' },
 ];
 
 export function formatTerrainTraits(terrain: TerrainPiece): string {
@@ -626,6 +626,18 @@ export function generateBalancedTerrain(
   return generateThemedTerrain(scale, 'balanced', rng);
 }
 
+export function getDiagonalMaxS(tableW: number, tableH: number): number {
+  // Guarantees at least 24" perpendicular distance between opposing diagonal deployment zones
+  return Math.max(0.42, 1 - 12 * Math.hypot(1 / tableW, 1 / tableH));
+}
+
+export function getCornerBoxSize(tableW: number, tableH: number): { w: number; h: number } {
+  // Two top corners (AI) vs two bottom corners (Player) with >= 24" vertical gap
+  const h = Math.min(12, Math.max(8, (tableH - 24) / 2));
+  const w = Math.min(20, Math.round(tableW * 0.34));
+  return { w, h };
+}
+
 /**
  * Picks a randomized valid deployment center inside the side's deployment zone
  * according to the selected DeploymentLayout.
@@ -649,39 +661,31 @@ export function sampleDeploymentPoint(
   }
 
   if (layout === 'corners') {
-    // AI in top-left quadrant, Player in bottom-right quadrant
-    const halfW = tableW * 0.42;
-    const halfH = tableH * 0.4;
-    if (side === 'ai') {
-      return {
-        x: Math.max(4, Math.min(halfW - 2, 4 + frac * (halfW - 6) + jitter())),
-        y: randRange(4, Math.min(14, halfH - 2), rng),
-      };
-    }
-    return {
-      x: Math.max(tableW - halfW + 2, Math.min(tableW - 4, tableW - halfW + 2 + frac * (halfW - 6) + jitter())),
-      y: randRange(Math.max(tableH - 14, tableH - halfH + 2), tableH - 4, rng),
-    };
+    // AI uses the two TOP corners (left + right), Player uses the two BOTTOM corners (left + right), >=24" apart
+    const box = getCornerBoxSize(tableW, tableH);
+    const useRightCorner = index % 2 === 1;
+    const x = useRightCorner
+      ? randRange(tableW - box.w + 2.5, tableW - 2.5, rng)
+      : randRange(2.5, box.w - 2.5, rng);
+    const y =
+      side === 'ai'
+        ? randRange(2.5, box.h - 2, rng)
+        : randRange(tableH - box.h + 2, tableH - 2.5, rng);
+    return { x, y };
   }
 
   if (layout === 'diagonal') {
-    // AI in top-left triangle (x/W + y/H < 0.72), Player in bottom-right triangle (x/W + y/H > 1.28)
-    const t = Math.max(0.1, Math.min(0.9, frac + (rng() - 0.5) * 0.14));
-    if (side === 'ai') {
-      const depth = randRange(0.12, 0.3, rng);
-      return {
-        x: Math.max(4, Math.min(tableW - 4, t * tableW * 0.62 + depth * 6)),
-        y: Math.max(4, Math.min(tableH - 4, (1 - t) * tableH * 0.55 + depth * 4)),
-      };
-    }
-    const depth = randRange(0.12, 0.3, rng);
-    return {
-      x: Math.max(4, Math.min(tableW - 4, tableW - (t * tableW * 0.62 + depth * 6))),
-      y: Math.max(4, Math.min(tableH - 4, tableH - ((1 - t) * tableH * 0.55 + depth * 4))),
-    };
+    // AI in top-left triangle (x/W + y/H <= sMax), Player in bottom-right (x/W + y/H >= 2 - sMax), >=24" apart
+    const sMax = getDiagonalMaxS(tableW, tableH);
+    const t = Math.max(0.12, Math.min(0.88, frac + (rng() - 0.5) * 0.14));
+    const fill = randRange(0.35, 0.8, rng) * sMax;
+    const ax = Math.max(3, Math.min(tableW - 3, t * fill * tableW));
+    const ay = Math.max(3, Math.min(tableH - 3, (1 - t) * fill * tableH));
+    if (side === 'ai') return { x: ax, y: ay };
+    return { x: tableW - ax, y: tableH - ay };
   }
 
-  // Default: 'top_bottom' (classic 12" long edges)
+  // Default: 'top_bottom' (classic 12" long edges, 24" gap on 48" table)
   const y = side === 'ai' ? randRange(3.5, 9.5, rng) : randRange(tableH - 9.5, tableH - 3.5, rng);
   const x = Math.max(4, Math.min(tableW - 4, 4 + frac * (tableW - 8) + jitter()));
   return { x, y };
@@ -713,30 +717,32 @@ export function clampToDeploymentZone(
   }
 
   if (layout === 'corners') {
-    const qw = Math.min(tableW - radius * 2, tableW * 0.42 + extraReachInches);
-    const qh = Math.min(tableH - radius * 2, tableH * 0.42 + extraReachInches);
-    if (side === 'ai') {
-      x = Math.min(qw - radius, x);
-      y = Math.min(qh - radius, y);
-    } else {
-      x = Math.max(tableW - qw + radius, x);
-      y = Math.max(tableH - qh + radius, y);
+    const box = getCornerBoxSize(tableW, tableH);
+    const qw = Math.min(tableW / 2, box.w + extraReachInches);
+    const qh = Math.min(tableH - radius * 2, box.h + extraReachInches);
+    // Clamp vertically to AI top corners or Player bottom corners
+    if (side === 'ai') y = Math.min(qh - radius, y);
+    else y = Math.max(tableH - qh + radius, y);
+    // Snap horizontally into whichever of the two adjacent corners (left or right) is closer
+    if (x > qw - radius && x < tableW - qw + radius) {
+      x = x < tableW / 2 ? qw - radius : tableW - qw + radius;
     }
     return { x, y };
   }
 
   if (layout === 'diagonal') {
-    const extraFrac = extraReachInches / Math.min(tableW, tableH);
+    const sMax = getDiagonalMaxS(tableW, tableH);
+    const extraFrac = extraReachInches * Math.hypot(1 / tableW, 1 / tableH);
     const s = x / tableW + y / tableH;
     if (side === 'ai') {
-      const maxS = Math.min(1.8, 0.72 + extraFrac);
+      const maxS = Math.min(1.8, sMax + extraFrac);
       if (s > maxS) {
         const excess = (s - maxS) / 2;
         x = Math.max(radius, x - excess * tableW);
         y = Math.max(radius, y - excess * tableH);
       }
     } else {
-      const minS = Math.max(0.2, 1.28 - extraFrac);
+      const minS = Math.max(0.2, 2 - sMax - extraFrac);
       if (s < minS) {
         const deficit = (minS - s) / 2;
         x = Math.min(tableW - radius, x + deficit * tableW);

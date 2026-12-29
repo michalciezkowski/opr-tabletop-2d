@@ -1175,7 +1175,7 @@ const DEPLOYMENT_LAYOUTS                                                 = [
   { id: 'top_bottom', label: '↕️ Góra / Dół (klasyczne 12")' },
   { id: 'left_right', label: '↔️ Lewa / Prawa (krótkie krawędzie)' },
   { id: 'diagonal', label: '⤢ Skośne (po przekątnej)' },
-  { id: 'corners', label: '◰ Narożniki (przeciwległe ćwiartki)' },
+  { id: 'corners', label: '◰ Narożniki (po 2 narożniki, ≥24")' },
 ];
 
 function formatTerrainTraits(terrain              )         {
@@ -1726,6 +1726,18 @@ function generateBalancedTerrain(
   return generateThemedTerrain(scale, 'balanced', rng);
 }
 
+function getDiagonalMaxS(tableW        , tableH        )         {
+  // Guarantees at least 24" perpendicular distance between opposing diagonal deployment zones
+  return Math.max(0.42, 1 - 12 * Math.hypot(1 / tableW, 1 / tableH));
+}
+
+function getCornerBoxSize(tableW        , tableH        )                           {
+  // Two top corners (AI) vs two bottom corners (Player) with >= 24" vertical gap
+  const h = Math.min(12, Math.max(8, (tableH - 24) / 2));
+  const w = Math.min(20, Math.round(tableW * 0.34));
+  return { w, h };
+}
+
 /**
  * Picks a randomized valid deployment center inside the side's deployment zone
  * according to the selected DeploymentLayout.
@@ -1749,39 +1761,31 @@ function sampleDeploymentPoint(
   }
 
   if (layout === 'corners') {
-    // AI in top-left quadrant, Player in bottom-right quadrant
-    const halfW = tableW * 0.42;
-    const halfH = tableH * 0.4;
-    if (side === 'ai') {
-      return {
-        x: Math.max(4, Math.min(halfW - 2, 4 + frac * (halfW - 6) + jitter())),
-        y: randRange(4, Math.min(14, halfH - 2), rng),
-      };
-    }
-    return {
-      x: Math.max(tableW - halfW + 2, Math.min(tableW - 4, tableW - halfW + 2 + frac * (halfW - 6) + jitter())),
-      y: randRange(Math.max(tableH - 14, tableH - halfH + 2), tableH - 4, rng),
-    };
+    // AI uses the two TOP corners (left + right), Player uses the two BOTTOM corners (left + right), >=24" apart
+    const box = getCornerBoxSize(tableW, tableH);
+    const useRightCorner = index % 2 === 1;
+    const x = useRightCorner
+      ? randRange(tableW - box.w + 2.5, tableW - 2.5, rng)
+      : randRange(2.5, box.w - 2.5, rng);
+    const y =
+      side === 'ai'
+        ? randRange(2.5, box.h - 2, rng)
+        : randRange(tableH - box.h + 2, tableH - 2.5, rng);
+    return { x, y };
   }
 
   if (layout === 'diagonal') {
-    // AI in top-left triangle (x/W + y/H < 0.72), Player in bottom-right triangle (x/W + y/H > 1.28)
-    const t = Math.max(0.1, Math.min(0.9, frac + (rng() - 0.5) * 0.14));
-    if (side === 'ai') {
-      const depth = randRange(0.12, 0.3, rng);
-      return {
-        x: Math.max(4, Math.min(tableW - 4, t * tableW * 0.62 + depth * 6)),
-        y: Math.max(4, Math.min(tableH - 4, (1 - t) * tableH * 0.55 + depth * 4)),
-      };
-    }
-    const depth = randRange(0.12, 0.3, rng);
-    return {
-      x: Math.max(4, Math.min(tableW - 4, tableW - (t * tableW * 0.62 + depth * 6))),
-      y: Math.max(4, Math.min(tableH - 4, tableH - ((1 - t) * tableH * 0.55 + depth * 4))),
-    };
+    // AI in top-left triangle (x/W + y/H <= sMax), Player in bottom-right (x/W + y/H >= 2 - sMax), >=24" apart
+    const sMax = getDiagonalMaxS(tableW, tableH);
+    const t = Math.max(0.12, Math.min(0.88, frac + (rng() - 0.5) * 0.14));
+    const fill = randRange(0.35, 0.8, rng) * sMax;
+    const ax = Math.max(3, Math.min(tableW - 3, t * fill * tableW));
+    const ay = Math.max(3, Math.min(tableH - 3, (1 - t) * fill * tableH));
+    if (side === 'ai') return { x: ax, y: ay };
+    return { x: tableW - ax, y: tableH - ay };
   }
 
-  // Default: 'top_bottom' (classic 12" long edges)
+  // Default: 'top_bottom' (classic 12" long edges, 24" gap on 48" table)
   const y = side === 'ai' ? randRange(3.5, 9.5, rng) : randRange(tableH - 9.5, tableH - 3.5, rng);
   const x = Math.max(4, Math.min(tableW - 4, 4 + frac * (tableW - 8) + jitter()));
   return { x, y };
@@ -1813,30 +1817,32 @@ function clampToDeploymentZone(
   }
 
   if (layout === 'corners') {
-    const qw = Math.min(tableW - radius * 2, tableW * 0.42 + extraReachInches);
-    const qh = Math.min(tableH - radius * 2, tableH * 0.42 + extraReachInches);
-    if (side === 'ai') {
-      x = Math.min(qw - radius, x);
-      y = Math.min(qh - radius, y);
-    } else {
-      x = Math.max(tableW - qw + radius, x);
-      y = Math.max(tableH - qh + radius, y);
+    const box = getCornerBoxSize(tableW, tableH);
+    const qw = Math.min(tableW / 2, box.w + extraReachInches);
+    const qh = Math.min(tableH - radius * 2, box.h + extraReachInches);
+    // Clamp vertically to AI top corners or Player bottom corners
+    if (side === 'ai') y = Math.min(qh - radius, y);
+    else y = Math.max(tableH - qh + radius, y);
+    // Snap horizontally into whichever of the two adjacent corners (left or right) is closer
+    if (x > qw - radius && x < tableW - qw + radius) {
+      x = x < tableW / 2 ? qw - radius : tableW - qw + radius;
     }
     return { x, y };
   }
 
   if (layout === 'diagonal') {
-    const extraFrac = extraReachInches / Math.min(tableW, tableH);
+    const sMax = getDiagonalMaxS(tableW, tableH);
+    const extraFrac = extraReachInches * Math.hypot(1 / tableW, 1 / tableH);
     const s = x / tableW + y / tableH;
     if (side === 'ai') {
-      const maxS = Math.min(1.8, 0.72 + extraFrac);
+      const maxS = Math.min(1.8, sMax + extraFrac);
       if (s > maxS) {
         const excess = (s - maxS) / 2;
         x = Math.max(radius, x - excess * tableW);
         y = Math.max(radius, y - excess * tableH);
       }
     } else {
-      const minS = Math.max(0.2, 1.28 - extraFrac);
+      const minS = Math.max(0.2, 2 - sMax - extraFrac);
       if (s < minS) {
         const deficit = (minS - s) / 2;
         x = Math.min(tableW - radius, x + deficit * tableW);
@@ -2364,6 +2370,9 @@ function getEffectiveMaxMove(
   action                               ,
   terrains                ,
 )         {
+  if (unit.consolidatePending) {
+    return 3;
+  }
   if (unit.disembarkLimit !== undefined) {
     return unit.disembarkLimit;
   }
@@ -2464,6 +2473,7 @@ function advanceToNextRound(state               )         {
     u.attackKindUsed = null;
     u.dangerousTestedThisActivation = false;
     u.pendingMelee = undefined;
+    u.consolidatePending = false;
     u.disembarkLimit = undefined;
     snapshotUnitStartPositions(u);
   }
@@ -2616,6 +2626,7 @@ function disembarkUnitFromTransport(
   tableH        ,
   allUnits                ,
   isEmergency = false,
+  preferredSpot       ,
 )       {
   const tCenter = getUnitCentroid(transport);
   const tRadius = transport.models.find((m) => m.alive)?.radius ?? transport.models[0]?.radius ?? 1.2;
@@ -2625,25 +2636,40 @@ function disembarkUnitFromTransport(
     return;
   }
 
-  // Pick a clear disembark direction (toward enemy half by default, falling back around 360 deg)
-  const preferredAngle = passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
   const pRadius = alive[0].radius;
-  const dropDist = Math.min(5.2, tRadius + Math.max(1.5, Math.sqrt(alive.length) * pRadius));
-  let bestSpot       = {
-    x: tCenter.x + Math.cos(preferredAngle) * dropDist,
-    y: tCenter.y + Math.sin(preferredAngle) * dropDist,
-  };
+  let bestSpot      ;
 
-  for (let i = 0; i < 12; i++) {
-    const ang = preferredAngle + (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6);
-    const cand = {
-      x: Math.max(pRadius + 0.5, Math.min(tableW - pRadius - 0.5, tCenter.x + Math.cos(ang) * dropDist)),
-      y: Math.max(pRadius + 0.5, Math.min(tableH - pRadius - 0.5, tCenter.y + Math.sin(ang) * dropDist)),
+  if (preferredSpot) {
+    // Clamp clicked destination within 6" of the Transport center
+    const dx = preferredSpot.x - tCenter.x;
+    const dy = preferredSpot.y - tCenter.y;
+    const dist = Math.hypot(dx, dy);
+    const clampedDist = Math.min(5.8, Math.max(tRadius + pRadius + 0.15, dist));
+    const ang = dist > 1e-4 ? Math.atan2(dy, dx) : passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+    bestSpot = {
+      x: Math.max(pRadius + 0.4, Math.min(tableW - pRadius - 0.4, tCenter.x + Math.cos(ang) * clampedDist)),
+      y: Math.max(pRadius + 0.4, Math.min(tableH - pRadius - 0.4, tCenter.y + Math.sin(ang) * clampedDist)),
     };
-    const resolved = resolveBlockingCollision(cand, pRadius, terrains, tableW, tableH, false);
-    if (Math.hypot(resolved.x - cand.x, resolved.y - cand.y) < 0.15) {
-      bestSpot = cand;
-      break;
+  } else {
+    // Pick a clear disembark direction (toward enemy half by default, falling back around 360 deg)
+    const preferredAngle = passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+    const dropDist = Math.min(5.2, tRadius + Math.max(1.5, Math.sqrt(alive.length) * pRadius));
+    bestSpot = {
+      x: tCenter.x + Math.cos(preferredAngle) * dropDist,
+      y: tCenter.y + Math.sin(preferredAngle) * dropDist,
+    };
+
+    for (let i = 0; i < 12; i++) {
+      const ang = preferredAngle + (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6);
+      const cand = {
+        x: Math.max(pRadius + 0.5, Math.min(tableW - pRadius - 0.5, tCenter.x + Math.cos(ang) * dropDist)),
+        y: Math.max(pRadius + 0.5, Math.min(tableH - pRadius - 0.5, tCenter.y + Math.sin(ang) * dropDist)),
+      };
+      const resolved = resolveBlockingCollision(cand, pRadius, terrains, tableW, tableH, false);
+      if (Math.hypot(resolved.x - cand.x, resolved.y - cand.y) < 0.15) {
+        bestSpot = cand;
+        break;
+      }
     }
   }
 
@@ -2704,6 +2730,16 @@ function rollD6(count        , rng               = Math.random)           {
 
 function clampTarget(n        )         {
   return Math.max(2, Math.min(6, n));
+}
+
+function getSortedUnitWeapons(unit              )                 {
+  return [...unit.weapons].sort((a, b) => {
+    if (b.range !== a.range) return b.range - a.range;
+    const totalA = getEffectiveWeaponCount(unit, a) * a.attacks;
+    const totalB = getEffectiveWeaponCount(unit, b) * b.attacks;
+    if (totalB !== totalA) return totalB - totalA;
+    return b.attacks - a.attacks;
+  });
 }
 
 /**
@@ -3907,6 +3943,113 @@ function runAiActivation(
         )
       : Infinity;
 
+  // 0) FINAL ROUND (Round 4 / maxRounds) — Co-Op AI objective priority:
+  //    Hold any objective already controlled, or push hard (Advance+Shoot or Rush) onto an uncaptured objective!
+  const isFinalRound = state.round >= state.maxRounds;
+  if (isFinalRound) {
+    if (isHoldingObjective()) {
+      if (rangedWeapons.length > 0 && enemies.length > 0) {
+        const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold (utrzymanie znacznika R4)', [centroid], rng);
+        if (holdRes) {
+          unit.currentAction = 'hold';
+          return holdRes;
+        }
+      }
+      unit.currentAction = 'hold';
+      unit.activity = 'activated';
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        action: 'hold',
+        movedPath: [centroid],
+        targetId: null,
+        targetName: null,
+        weaponId: null,
+        attackPlan: null,
+        autoResolution: null,
+        needsManualRoll: false,
+        summary: `${unit.name} utrzymuje znacznik w finałowej rundzie (Hold).`,
+      };
+    }
+
+    if (openObjectives.length > 0 && goalPoint) {
+      const distToGoal = distPoints(centroid, goalPoint);
+      if (distToGoal <= rushMax + 2.8) {
+        // Can reach within 3" of an uncaptured objective this round!
+        if (distToGoal <= advanceMax + 2.8) {
+          const advPath = findPathAvoidingBlocking(
+            centroid,
+            goalPoint,
+            advanceMax,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          );
+          moveFormationAlongPath(unit, advPath, state);
+          if (rangedWeapons.length > 0 && enemies.length > 0) {
+            const advRes = fireAllRangedWeapons(
+              unit,
+              enemies,
+              state,
+              `Advance (R4 → ${goalLabel})`,
+              advPath,
+              rng,
+            );
+            if (advRes) {
+              unit.currentAction = 'advance';
+              return advRes;
+            }
+          }
+          unit.currentAction = 'advance';
+          unit.activity = 'activated';
+          return {
+            unitId: unit.id,
+            unitName: unit.name,
+            action: 'advance',
+            movedPath: advPath,
+            targetId: null,
+            targetName: null,
+            weaponId: null,
+            attackPlan: null,
+            autoResolution: null,
+            needsManualRoll: false,
+            summary: `${unit.name} wchodzi na ${goalLabel} w finałowej rundzie (Advance).`,
+          };
+        }
+
+        // Needs Rush to reach the objective in Round 4
+        const rushPath = findPathAvoidingBlocking(
+          centroid,
+          goalPoint,
+          rushMax,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        );
+        moveFormationAlongPath(unit, rushPath, state);
+        unit.currentAction = 'rush';
+        unit.activity = 'activated';
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'rush',
+          movedPath: rushPath,
+          targetId: null,
+          targetName: null,
+          weaponId: null,
+          attackPlan: null,
+          autoResolution: null,
+          needsManualRoll: false,
+          summary: `${unit.name} biegnie (Rush ${rushMax}") po ${goalLabel} w finałowej rundzie!`,
+        };
+      }
+    }
+  }
+
   if (meleeWeapons.length > 0 && nearest && realChargeDist <= rushMax + 0.25) {
     const chargeDmg = estimateChargeDamage(nearest.enemy);
     const rangedDmg = estimateCurrentRangedDamage();
@@ -4006,8 +4149,45 @@ function runAiActivation(
         moraleText = ` | ${mRes.summary}`;
       }
 
-      // OPR rule: if both survive melee, charger pulls back 1"
-      pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
+      // OPR v3.6 rule:
+      // - If enemy was destroyed/routed in melee, winner Consolidates up to 3" toward next objective/enemy!
+      // - If both survive melee, charger pulls back 1".
+      let consolidateText = '';
+      if (nearest.enemy.activity === 'destroyed' && unit.activity !== 'destroyed') {
+        const curPos = getUnitCentroid(unit);
+        const remainingEnemies = state.units.filter(
+          (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+        );
+        const nextObj = openObjectives
+          .slice()
+          .sort((a, b) => distPoints(curPos, a) - distPoints(curPos, b))[0];
+        const nextEnemy = remainingEnemies
+          .map((e) => ({ e, c: getUnitCentroid(e) }))
+          .sort((a, b) => distPoints(curPos, a.c) - distPoints(curPos, b.c))[0];
+        const consTarget = nextObj
+          ? { pt: { x: nextObj.x, y: nextObj.y }, label: `znacznik #${nextObj.id}` }
+          : nextEnemy
+            ? { pt: nextEnemy.c, label: nextEnemy.e.name }
+            : null;
+        if (consTarget) {
+          const consPath = findPathAvoidingBlocking(
+            curPos,
+            consTarget.pt,
+            3,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          );
+          if (consPath.length >= 2) {
+            moveFormationAlongPath(unit, consPath, state);
+            consolidateText = ` | 🏃 Konsolidacja (3") → ${consTarget.label}`;
+          }
+        }
+      } else {
+        pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
+      }
 
       return {
         unitId: unit.id,
@@ -4020,7 +4200,7 @@ function runAiActivation(
         attackPlan: lastPlan,
         autoResolution: lastRes,
         needsManualRoll: false,
-        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}`,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
       };
     }
@@ -4329,26 +4509,31 @@ function drawDeploymentZones(
     ctx.fillStyle = plFill;
     ctx.fillRect(tx + tw - dw, ty, dw, th);
   } else if (layout === 'corners') {
-    const qw = tw * 0.42;
-    const qh = th * 0.42;
+    const box = getCornerBoxSize(state.tableWidth, state.tableHeight);
+    const qw = box.w * vp.scale;
+    const qh = box.h * vp.scale;
+    // AI: two adjacent TOP corners; Player: two adjacent BOTTOM corners (>= 24" gap)
     ctx.fillStyle = aiFill;
     ctx.fillRect(tx, ty, qw, qh);
+    ctx.fillRect(tx + tw - qw, ty, qw, qh);
     ctx.fillStyle = plFill;
+    ctx.fillRect(tx, ty + th - qh, qw, qh);
     ctx.fillRect(tx + tw - qw, ty + th - qh, qw, qh);
   } else if (layout === 'diagonal') {
+    const sMax = getDiagonalMaxS(state.tableWidth, state.tableHeight);
     ctx.fillStyle = aiFill;
     ctx.beginPath();
     ctx.moveTo(tx, ty);
-    ctx.lineTo(tx + tw * 0.72, ty);
-    ctx.lineTo(tx, ty + th * 0.72);
+    ctx.lineTo(tx + tw * sMax, ty);
+    ctx.lineTo(tx, ty + th * sMax);
     ctx.closePath();
     ctx.fill();
 
     ctx.fillStyle = plFill;
     ctx.beginPath();
     ctx.moveTo(tx + tw, ty + th);
-    ctx.lineTo(tx + tw * 0.28, ty + th);
-    ctx.lineTo(tx + tw, ty + th * 0.28);
+    ctx.lineTo(tx + tw * (1 - sMax), ty + th);
+    ctx.lineTo(tx + tw, ty + th * (1 - sMax));
     ctx.closePath();
     ctx.fill();
   } else {
@@ -4610,6 +4795,26 @@ function renderTabletopCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(badge, mx, my);
+    ctx.restore();
+  }
+
+  // Draw Disembark 6" target zone ring when player is picking where to unload passengers
+  if (overlay.disembarkOrigin) {
+    const dp = worldToScreen(overlay.disembarkOrigin, vp);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(dp.x, dp.y, 6 * vp.scale, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🚪 Kliknij punkt wyładunku (maks. 6")', dp.x, dp.y - 6 * vp.scale - 8);
     ctx.restore();
   }
 
@@ -5542,6 +5747,7 @@ let guideTab = GUIDE_TABS[0].id;
 let tourStep                = null;
 let pendingFocusUnitId                = null;
 let gameOverModalOpen = false;
+let pendingDisembark                                                      = null;
 let zoom = 1;
 let panX = 0;
 let panY = 0;
@@ -5721,7 +5927,7 @@ function buildUnitsFromRosters()       {
   state.selectedUnitId = playerUnits[0]?.id ?? null;
   state.selectedModelId = null;
   state.targetUnitId = null;
-  state.selectedWeaponId = playerUnits[0]?.weapons[0]?.id ?? null;
+  state.selectedWeaponId = playerUnits[0] ? getSortedUnitWeapons(playerUnits[0])[0]?.id ?? null : null;
   state.log = [];
   overlay.aiPath = [];
   addLog(
@@ -5989,13 +6195,7 @@ function renderSelectedUnitCard(unit              )         {
   const target = state.units.find(
     (u) => u.id === state.targetUnitId && u.side !== unit.side && u.activity !== 'destroyed',
   );
-  const sortedWeapons = [...unit.weapons].sort((a, b) => {
-    if (b.range !== a.range) return b.range - a.range;
-    const totalA = getEffectiveWeaponCount(unit, a) * a.attacks;
-    const totalB = getEffectiveWeaponCount(unit, b) * b.attacks;
-    if (totalB !== totalA) return totalB - totalA;
-    return b.attacks - a.attacks;
-  });
+  const sortedWeapons = getSortedUnitWeapons(unit);
   const selectedWeapon =
     sortedWeapons.find((w) => w.id === state.selectedWeaponId) ?? sortedWeapons[0] ?? null;
 
@@ -6067,13 +6267,23 @@ function renderSelectedUnitCard(unit              )         {
     ? `<div class="muted" style="margin-top:6px;">✓ Jednostka zakończyła już aktywację w tej rundzie. Kliknij <strong>🔓 Odblokuj</strong>, jeśli chcesz wprowadzić korektę.</div>`
     : playerLockedByAiTurn
       ? `<div class="small" style="color:#fca5a5;margin-top:6px;">🔴 <strong>Teraz tura AI</strong> — kliknij <strong>🤖 Wykonaj Ruch AI</strong>, zanim aktywujesz kolejną swoją jednostkę.</div>`
-      : isEmbarked
+      : unit.consolidatePending
+        ? `<div class="small" style="color:#86efac;margin-top:6px;">🏃 <strong>Konsolidacja (maks. 3")</strong> — pokonałeś wroga w walce wręcz! Przeciągnij oddział o maks. 3" w wybranym kierunku, a potem kliknij <strong>✓ Zakończ Konsolidację</strong>.</div>`
+        : isEmbarked
         ? `<div class="small" style="color:#93c5fd;margin-top:6px;">🚐 Jednostka znajduje się wewnątrz <strong>${escapeHtml(carrierUnit?.name ?? 'Transportu')}</strong> (nie może strzelać ze środka). Kliknij <strong>🚪 Wysiądź (6")</strong>, aby rozstawić ją w promieniu 6" i działać w tej aktywacji.</div>`
         : isShaken
           ? `<div class="small" style="color:#fde68a;margin-top:6px;">⚠️ Jednostka jest <strong>SHAKEN</strong> — nie może się ruszać ani atakować. Kliknij <strong>🛡️ Odpocznij (zdejmij Shaken)</strong>, aby zużyć aktywację na odzyskanie morale.</div>`
           : `<div class="muted" style="margin-top:6px;">Kliknij <strong>wrogą</strong> jednostkę na mapie (lub 🎯 na liście), aby sprawdzić LOS i wykonać atak.</div>`;
 
-  if (target && selectedWeapon && !isActivated && !isShaken && !playerLockedByAiTurn && !isEmbarked) {
+  if (
+    target &&
+    selectedWeapon &&
+    !isActivated &&
+    !isShaken &&
+    !playerLockedByAiTurn &&
+    !isEmbarked &&
+    !unit.consolidatePending
+  ) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
     const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains, state.units);
     const los = evaluateUnitLOS(
@@ -6221,13 +6431,15 @@ function renderSelectedUnitCard(unit              )         {
             : ''
         }
         ${
-          isActivated
-            ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
-            : isShaken && !unit.hasMoved && !unit.hasAttacked
-              ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
-              : unit.pendingMelee
-                ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale + 1")</button>`
-                : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
+          unit.consolidatePending
+            ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}">✓ Zakończ Konsolidację (3")</button>`
+            : isActivated
+              ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
+              : isShaken && !unit.hasMoved && !unit.hasAttacked
+                ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
+                : unit.pendingMelee
+                  ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale)</button>`
+                  : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -6446,9 +6658,13 @@ function renderTabletopShell()         {
     </header>
     <div class="workspace">
       <div class="canvas-pane">
-        <canvas id="tabletop-canvas" class="${state.measureMode ? 'is-measuring' : ''}"></canvas>
+        <canvas id="tabletop-canvas" class="${state.measureMode || pendingDisembark ? 'is-measuring' : ''}"></canvas>
         <div class="canvas-hud">
-          <span>LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom</span>
+          <span>${
+            pendingDisembark
+              ? '🚪 TRYB WYSIADANIA: Kliknij punkt na mapie w promieniu 6" od transportu, aby wysadzić oddział • Esc = Anuluj'
+              : 'LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom'
+          }</span>
         </div>
       </div>
       <aside class="sidebar">
@@ -6551,6 +6767,37 @@ function attachCanvasEvents()       {
       return;
     }
 
+    // Interactive Disembark destination picker (crosshair cursor)
+    if (pendingDisembark && e.button === 0) {
+      const p = state.units.find((u) => u.id === pendingDisembark?.passengerId);
+      const tr = state.units.find((u) => u.id === pendingDisembark?.transportId);
+      pendingDisembark = null;
+      overlay.disembarkOrigin = null;
+      if (p && tr) {
+        pushUndo();
+        p.activity = 'active';
+        disembarkUnitFromTransport(
+          p,
+          tr,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          state.units,
+          false,
+          world,
+        );
+        state.selectedUnitId = p.id;
+        state.selectedWeaponId = getSortedUnitWeapons(p)[0]?.id ?? null;
+        addLog(
+          p.side,
+          `🚪 ${p.name} wysiada z ${tr.name} we wskazanym miejscu (zasięg 6") — możesz teraz doregulować pozycję i zaatakować.`,
+        );
+        saveState();
+      }
+      renderApp();
+      return;
+    }
+
     if (state.measureMode) {
       dragKind = 'measure';
       overlay.measureStart = world;
@@ -6596,7 +6843,9 @@ function attachCanvasEvents()       {
 
       if (state.selectedUnitId !== hitModel.unit.id) {
         state.selectedUnitId = hitModel.unit.id;
-        state.selectedWeaponId = hitModel.unit.weapons[0]?.id ?? null;
+        const sortedW = getSortedUnitWeapons(hitModel.unit);
+        const unusedW = sortedW.find((w) => !(hitModel.unit.usedWeaponIds ?? []).includes(w.id));
+        state.selectedWeaponId = unusedW?.id ?? sortedW[0]?.id ?? null;
         // Never keep a friendly unit as target
         const curTarget = state.units.find((u) => u.id === state.targetUnitId);
         if (curTarget && curTarget.side === hitModel.unit.side) {
@@ -6615,11 +6864,11 @@ function attachCanvasEvents()       {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated, Shaken, already attacked, or waiting for AI turn cannot be dragged in play phase
+      // Hard lock: activated, Shaken, already attacked (except during 3" Consolidate!), or waiting for AI turn
       if (
         state.phase === 'play' &&
         (hitModel.unit.activity === 'activated' ||
-          hitModel.unit.hasAttacked ||
+          (hitModel.unit.hasAttacked && !hitModel.unit.consolidatePending) ||
           hitModel.unit.morale === 'shaken' ||
           (hitModel.unit.side === 'player' && isPlayerTurnLocked()))
       ) {
@@ -6944,11 +7193,9 @@ function handleAction(action        , el             )       {
       const p = state.units.find((u) => u.id === el.dataset.unitId);
       const tr = p?.embarkedInId ? state.units.find((u) => u.id === p.embarkedInId) : null;
       if (!p || !tr || p.activity === 'activated' || (p.side === 'player' && isPlayerTurnLocked())) return;
-      pushUndo();
-      p.activity = 'active';
-      disembarkUnitFromTransport(p, tr, state.terrains, state.tableWidth, state.tableHeight, state.units, false);
-      addLog(p.side, `🚪 ${p.name} wysiada z ${tr.name} (zasięg 6") — możesz teraz ustawić pozycję i zaatakować.`);
-      saveState();
+      pendingDisembark = { passengerId: p.id, transportId: tr.id };
+      overlay.disembarkOrigin = getUnitCentroid(tr);
+      centerCameraOnUnit(tr);
       renderApp();
       return;
     }
@@ -7140,8 +7387,9 @@ function handleAction(action        , el             )       {
       const committed = getCommittedActiveUnit();
       if (committed && committed.id !== u.id) return;
       state.selectedUnitId = u.id;
-      const unusedWeapon = u.weapons.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
-      state.selectedWeaponId = unusedWeapon?.id ?? u.weapons[0]?.id ?? null;
+      const sortedW = getSortedUnitWeapons(u);
+      const unusedWeapon = sortedW.find((w) => !(u.usedWeaponIds ?? []).includes(w.id));
+      state.selectedWeaponId = unusedWeapon?.id ?? sortedW[0]?.id ?? null;
       const curTarget = state.units.find((x) => x.id === state.targetUnitId);
       if (curTarget && curTarget.side === u.side) {
         state.targetUnitId = null;
@@ -7258,7 +7506,19 @@ function handleAction(action        , el             )       {
       if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
 
-      // Resolve deferred melee counter-attack, combined melee Morale Test, and 1" pullback now!
+      // Finish pending 3" Consolidate move if already won melee
+      if (u.consolidatePending) {
+        u.consolidatePending = false;
+        u.activity = 'activated';
+        state.turnSide = u.side === 'player' ? 'ai' : 'player';
+        recordFirstFinishedSide(state);
+        addLog(u.side, `${u.name} kończy Konsolidację (3") i kończy aktywację.`);
+        saveState();
+        renderApp();
+        return;
+      }
+
+      // Resolve deferred melee counter-attack, combined melee Morale Test, and Consolidate (3") / 1" pullback!
       if (u.pendingMelee) {
         const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
         const totalAttackerWounds = u.pendingMelee.woundsDealt;
@@ -7283,6 +7543,20 @@ function handleAction(action        , el             )       {
             const mRes = resolveMoraleTest(u, 'melee');
             addLog(u.side, mRes.summary);
           }
+        }
+        // OPR v3.6: if defender was destroyed/routed and attacker survived -> 3" Consolidate move!
+        if ((!defender || defender.activity === 'destroyed') && u.activity !== 'destroyed') {
+          u.consolidatePending = true;
+          snapshotUnitStartPositions(u);
+          addLog(
+            u.side,
+            `🏃 ${u.name} pokonał wroga w walce wręcz! Możesz wykonać Konsolidację (do 3") w wybranym kierunku, a potem kliknij „✓ Zakończ Konsolidację”.`,
+          );
+          saveState();
+          renderApp();
+          return;
+        }
+        if (defender && defender.activity !== 'destroyed' && u.activity !== 'destroyed') {
           pullBackAfterMelee(u, defender, state.terrains, state.tableWidth, state.tableHeight, state.units);
         }
       }
@@ -7573,7 +7847,7 @@ function handleAction(action        , el             )       {
       );
       if (firstPlayer) {
         state.selectedUnitId = firstPlayer.id;
-        state.selectedWeaponId = firstPlayer.weapons[0]?.id ?? null;
+        state.selectedWeaponId = getSortedUnitWeapons(firstPlayer)[0]?.id ?? null;
         zoom = 1.65;
         pendingFocusUnitId = firstPlayer.id;
       }
@@ -7770,10 +8044,12 @@ function bootstrap()       {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && (guideOpen || tourStep !== null || gameOverModalOpen)) {
+    if (e.key === 'Escape' && (guideOpen || tourStep !== null || gameOverModalOpen || pendingDisembark)) {
       guideOpen = false;
       tourStep = null;
       gameOverModalOpen = false;
+      pendingDisembark = null;
+      overlay.disembarkOrigin = null;
       renderApp();
     }
   });

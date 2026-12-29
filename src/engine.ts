@@ -462,6 +462,9 @@ export function getEffectiveMaxMove(
   action: 'advance' | 'rush' | 'charge',
   terrains: TerrainPiece[],
 ): number {
+  if (unit.consolidatePending) {
+    return 3;
+  }
   if (unit.disembarkLimit !== undefined) {
     return unit.disembarkLimit;
   }
@@ -562,6 +565,7 @@ export function advanceToNextRound(state: TabletopState): string {
     u.attackKindUsed = null;
     u.dangerousTestedThisActivation = false;
     u.pendingMelee = undefined;
+    u.consolidatePending = false;
     u.disembarkLimit = undefined;
     snapshotUnitStartPositions(u);
   }
@@ -714,6 +718,7 @@ export function disembarkUnitFromTransport(
   tableH: number,
   allUnits: TabletopUnit[],
   isEmergency = false,
+  preferredSpot?: Vec2,
 ): void {
   const tCenter = getUnitCentroid(transport);
   const tRadius = transport.models.find((m) => m.alive)?.radius ?? transport.models[0]?.radius ?? 1.2;
@@ -723,25 +728,40 @@ export function disembarkUnitFromTransport(
     return;
   }
 
-  // Pick a clear disembark direction (toward enemy half by default, falling back around 360 deg)
-  const preferredAngle = passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
   const pRadius = alive[0].radius;
-  const dropDist = Math.min(5.2, tRadius + Math.max(1.5, Math.sqrt(alive.length) * pRadius));
-  let bestSpot: Vec2 = {
-    x: tCenter.x + Math.cos(preferredAngle) * dropDist,
-    y: tCenter.y + Math.sin(preferredAngle) * dropDist,
-  };
+  let bestSpot: Vec2;
 
-  for (let i = 0; i < 12; i++) {
-    const ang = preferredAngle + (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6);
-    const cand = {
-      x: Math.max(pRadius + 0.5, Math.min(tableW - pRadius - 0.5, tCenter.x + Math.cos(ang) * dropDist)),
-      y: Math.max(pRadius + 0.5, Math.min(tableH - pRadius - 0.5, tCenter.y + Math.sin(ang) * dropDist)),
+  if (preferredSpot) {
+    // Clamp clicked destination within 6" of the Transport center
+    const dx = preferredSpot.x - tCenter.x;
+    const dy = preferredSpot.y - tCenter.y;
+    const dist = Math.hypot(dx, dy);
+    const clampedDist = Math.min(5.8, Math.max(tRadius + pRadius + 0.15, dist));
+    const ang = dist > 1e-4 ? Math.atan2(dy, dx) : passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+    bestSpot = {
+      x: Math.max(pRadius + 0.4, Math.min(tableW - pRadius - 0.4, tCenter.x + Math.cos(ang) * clampedDist)),
+      y: Math.max(pRadius + 0.4, Math.min(tableH - pRadius - 0.4, tCenter.y + Math.sin(ang) * clampedDist)),
     };
-    const resolved = resolveBlockingCollision(cand, pRadius, terrains, tableW, tableH, false);
-    if (Math.hypot(resolved.x - cand.x, resolved.y - cand.y) < 0.15) {
-      bestSpot = cand;
-      break;
+  } else {
+    // Pick a clear disembark direction (toward enemy half by default, falling back around 360 deg)
+    const preferredAngle = passenger.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
+    const dropDist = Math.min(5.2, tRadius + Math.max(1.5, Math.sqrt(alive.length) * pRadius));
+    bestSpot = {
+      x: tCenter.x + Math.cos(preferredAngle) * dropDist,
+      y: tCenter.y + Math.sin(preferredAngle) * dropDist,
+    };
+
+    for (let i = 0; i < 12; i++) {
+      const ang = preferredAngle + (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6);
+      const cand = {
+        x: Math.max(pRadius + 0.5, Math.min(tableW - pRadius - 0.5, tCenter.x + Math.cos(ang) * dropDist)),
+        y: Math.max(pRadius + 0.5, Math.min(tableH - pRadius - 0.5, tCenter.y + Math.sin(ang) * dropDist)),
+      };
+      const resolved = resolveBlockingCollision(cand, pRadius, terrains, tableW, tableH, false);
+      if (Math.hypot(resolved.x - cand.x, resolved.y - cand.y) < 0.15) {
+        bestSpot = cand;
+        break;
+      }
     }
   }
 

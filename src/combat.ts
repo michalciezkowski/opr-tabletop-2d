@@ -27,6 +27,16 @@ function clampTarget(n: number): number {
   return Math.max(2, Math.min(6, n));
 }
 
+export function getSortedUnitWeapons(unit: TabletopUnit): ParsedWeapon[] {
+  return [...unit.weapons].sort((a, b) => {
+    if (b.range !== a.range) return b.range - a.range;
+    const totalA = getEffectiveWeaponCount(unit, a) * a.attacks;
+    const totalB = getEffectiveWeaponCount(unit, b) * b.attacks;
+    if (totalB !== totalA) return totalB - totalA;
+    return b.attacks - a.attacks;
+  });
+}
+
 /**
  * Builds an OPR v3.6.1 attack plan between attacker & target for a chosen weapon.
  */

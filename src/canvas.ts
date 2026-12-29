@@ -11,7 +11,12 @@ import {
   getUnitCentroid,
   getUnitMaxMovedDistance,
 } from './engine.ts';
-import { TERRAIN_META, sampleDeploymentPoint } from './terrain.ts';
+import {
+  TERRAIN_META,
+  getCornerBoxSize,
+  getDiagonalMaxS,
+  sampleDeploymentPoint,
+} from './terrain.ts';
 import type { TabletopState, TerrainPiece, Vec2 } from './types.ts';
 
 export interface ViewportTransform {
@@ -25,6 +30,7 @@ export interface CanvasOverlayState {
   measureEnd: Vec2 | null;
   aiPath: Vec2[];
   hoverWorld: Vec2 | null;
+  disembarkOrigin?: Vec2 | null;
 }
 
 export function computeViewport(
@@ -170,26 +176,31 @@ function drawDeploymentZones(
     ctx.fillStyle = plFill;
     ctx.fillRect(tx + tw - dw, ty, dw, th);
   } else if (layout === 'corners') {
-    const qw = tw * 0.42;
-    const qh = th * 0.42;
+    const box = getCornerBoxSize(state.tableWidth, state.tableHeight);
+    const qw = box.w * vp.scale;
+    const qh = box.h * vp.scale;
+    // AI: two adjacent TOP corners; Player: two adjacent BOTTOM corners (>= 24" gap)
     ctx.fillStyle = aiFill;
     ctx.fillRect(tx, ty, qw, qh);
+    ctx.fillRect(tx + tw - qw, ty, qw, qh);
     ctx.fillStyle = plFill;
+    ctx.fillRect(tx, ty + th - qh, qw, qh);
     ctx.fillRect(tx + tw - qw, ty + th - qh, qw, qh);
   } else if (layout === 'diagonal') {
+    const sMax = getDiagonalMaxS(state.tableWidth, state.tableHeight);
     ctx.fillStyle = aiFill;
     ctx.beginPath();
     ctx.moveTo(tx, ty);
-    ctx.lineTo(tx + tw * 0.72, ty);
-    ctx.lineTo(tx, ty + th * 0.72);
+    ctx.lineTo(tx + tw * sMax, ty);
+    ctx.lineTo(tx, ty + th * sMax);
     ctx.closePath();
     ctx.fill();
 
     ctx.fillStyle = plFill;
     ctx.beginPath();
     ctx.moveTo(tx + tw, ty + th);
-    ctx.lineTo(tx + tw * 0.28, ty + th);
-    ctx.lineTo(tx + tw, ty + th * 0.28);
+    ctx.lineTo(tx + tw * (1 - sMax), ty + th);
+    ctx.lineTo(tx + tw, ty + th * (1 - sMax));
     ctx.closePath();
     ctx.fill();
   } else {
@@ -451,6 +462,26 @@ export function renderTabletopCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(badge, mx, my);
+    ctx.restore();
+  }
+
+  // Draw Disembark 6" target zone ring when player is picking where to unload passengers
+  if (overlay.disembarkOrigin) {
+    const dp = worldToScreen(overlay.disembarkOrigin, vp);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(dp.x, dp.y, 6 * vp.scale, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🚪 Kliknij punkt wyładunku (maks. 6")', dp.x, dp.y - 6 * vp.scale - 8);
     ctx.restore();
   }
 

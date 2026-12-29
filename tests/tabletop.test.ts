@@ -42,6 +42,7 @@ import {
   deployUnitsInZones,
   generateBalancedTerrain,
   generateThemedTerrain,
+  sampleDeploymentPoint,
 } from '../src/terrain.ts';
 import type { TabletopState, TerrainPiece } from '../src/types.ts';
 
@@ -830,6 +831,29 @@ describe('combat engine & AI', () => {
     // Calling advanceToNextRound again does NOT score extra VP
     advanceToNextRound(endState);
     assert.equal(endState.playerVp, 4);
+
+    // Round 4 AI priority: pushes onto uncaptured objective in Round 4
+    const r4Ai = parseRosterToUnits(`Orc Boy [1] Q5+ D5+ | 40pts |\nPistol (12", A1), Axe (A1)`, 'ai', 'skirmish', 48, 48)[0];
+    const r4Player = parseRosterToUnits(`Sister [1] Q4+ D4+ | 40pts |\nRifle (24", A1)`, 'player', 'skirmish', 48, 48)[0];
+    r4Ai.models[0].x = 20; r4Ai.models[0].y = 14;
+    r4Player.models[0].x = 40; r4Player.models[0].y = 40;
+    const r4State: TabletopState = {
+      ...endState,
+      round: 4,
+      maxRounds: 4,
+      gameOver: false,
+      turnSide: 'ai',
+      objectives: [{ id: 1, x: 20, y: 24, owner: 'neutral' }],
+      units: [r4Ai, r4Player],
+    };
+    const r4Res = runAiActivation(r4State, () => 0.5);
+    assert.ok(r4Res?.summary.includes('znacznik #1'), `R4 AI powinno isc po znacznik #1, otrzymano: ${r4Res?.summary}`);
+
+    // Deployment zones >= 24" gap on 48x48 for corners (two top vs two bottom) & diagonal
+    const aiCornerPts = [0, 1, 2, 3].map((i) => sampleDeploymentPoint('ai', 'corners', 48, 48, i, 4, () => 0.99));
+    const plCornerPts = [0, 1, 2, 3].map((i) => sampleDeploymentPoint('player', 'corners', 48, 48, i, 4, () => 0.01));
+    assert.ok(aiCornerPts.every((p) => p.y <= 12), 'AI narozniki musza miescic sie w gornych 12"');
+    assert.ok(plCornerPts.every((p) => p.y >= 36), 'Gracz narozniki musza miescic sie w dolnych 12" (przerwa >= 24")');
   });
 
   it('Transport(X) OPR v3.6: pojemnosc (Tough 3 = 3 miejsca, Hero = 1), wsiadanie, synchronizacja ruchu, wysiadanie w 6" i auto-zaladunek AI', () => {
