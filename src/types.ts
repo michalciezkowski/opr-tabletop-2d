@@ -169,14 +169,21 @@ export interface AttackPlan {
   blast: number;
   deadly: number;
   rending: boolean;
+  fracture?: boolean;
   poison: boolean;
   shred: boolean;
+  rerollDefense4to6?: boolean;
+  rerollDefense6?: boolean;
   extraHitOnSix: boolean; // Furious / Relentless / Surge
+  extraAttackRollOn?: number; // Clan Warrior / Predator (6) or Enhanced (5)
   impact: number;
+  heavyImpact?: boolean;
   reliable: boolean;
   unstoppable: boolean;
   limited: boolean;
   targetRegeneration: boolean;
+  targetProtected?: boolean;
+  targetParry?: number;
   notes: string[];
 }
 

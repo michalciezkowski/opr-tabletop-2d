@@ -1,4 +1,4 @@
-import { distBaseToBase, evaluateUnitLOS } from './geometry.ts';
+import { circleIntersectsTerrain, distBaseToBase, evaluateUnitLOS } from './geometry.ts';
 import { getEffectiveMaxMove, getUnitMaxMovedDistance } from './engine.ts';
 import { unitHasRule } from './parser.ts';
 import type { AttackPlan, ParsedWeapon, TabletopUnit, TerrainPiece } from './types.ts';
@@ -37,6 +37,16 @@ export function getSortedUnitWeapons(unit: TabletopUnit): ParsedWeapon[] {
   });
 }
 
+function isUnitNearTerrain(unit: TabletopUnit, terrains: TerrainPiece[], maxDist = 1.05): boolean {
+  if (terrains.length === 0) return false;
+  const alive = unit.models.filter((m) => m.alive);
+  if (alive.length === 0) return false;
+  const nearCount = alive.filter((m) =>
+    terrains.some((t) => circleIntersectsTerrain({ x: m.x, y: m.y }, m.radius + maxDist, t)),
+  ).length;
+  return nearCount > alive.length / 2;
+}
+
 /**
  * Builds an OPR v3.6.1 attack plan between attacker & target for a chosen weapon.
  */
@@ -53,9 +63,13 @@ export function buildAttackPlan(
   const aliveTargets = target.models.filter((m) => m.alive);
   const notes: string[] = [];
 
+  const targetUnmoved = !target.hasMoved && target.activity !== 'activated';
+  const attackerUnmoved = !attacker.hasMoved;
+
   let eligibleShooters = 0;
   let coverBonus = false;
   let minDistance = Infinity;
+  let effectiveRange = weapon.range;
 
   if (isMelee) {
     // OPR v3.6: all models within 3" of an enemy model can strike in melee
@@ -72,19 +86,33 @@ export function buildAttackPlan(
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {
+    if (unitHasRule(attacker, /\bIncreased Shooting Range(\s+Aura)?\b/i)) {
+      effectiveRange += 6;
+      notes.push('Increased Shooting Range (+6")');
+    }
+    const targetShroudedRange =
+      unitHasRule(target, /\bEnhanced (Darkborn|Shrouded)\b/i) ||
+      (targetUnmoved && unitHasRule(target, /\b(Darkborn|Shrouded|Ranged Shrouding)\b/i));
+    if (targetShroudedRange) {
+      effectiveRange = Math.max(6, effectiveRange - 4);
+      notes.push('Darkborn/Shrouding (-4" zasięgu)');
+    }
+
     const indirect = weapon.rules.some((r) => /\bIndirect\b/i.test(r));
-    const los = evaluateUnitLOS(attacker, target, terrains, weapon.range, allUnits);
+    const los = evaluateUnitLOS(attacker, target, terrains, effectiveRange, allUnits);
     minDistance = los.minDistance;
     if (indirect) {
       eligibleShooters = aliveAttackers.filter((m) =>
-        aliveTargets.some((t) => distBaseToBase(m, t) <= weapon.range + 0.05),
+        aliveTargets.some((t) => distBaseToBase(m, t) <= effectiveRange + 0.05),
       ).length;
       notes.push('Indirect (ignoruje blokadę LOS)');
     } else {
       eligibleShooters = los.shootersWithLos;
     }
     const ignoresCover =
-      weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r)) || weapon.blast > 0;
+      weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r)) ||
+      unitHasRule(attacker, /\bIgnores Cover(\s+Aura)?\b/i) ||
+      weapon.blast > 0;
     coverBonus = los.coverApplies && !ignoresCover;
     if (los.coverApplies && weapon.blast > 0) {
       notes.push(`Blast(${weapon.blast}) ignoruje Cover`);
@@ -140,16 +168,26 @@ export function buildAttackPlan(
       : hasEnhancedExtraHitArmy
         ? 'Enhanced Ferocious'
         : 'Ferocious';
-  const hasEnhancedShredArmy = unitHasRule(attacker, /\bEnhanced (Warbound|Infected)\b/i);
+  const hasEnhancedShredArmy = unitHasRule(attacker, /\bEnhanced (Warbound|Infected|Violent)\b/i);
   const hasShredArmy =
     hasEnhancedShredArmy ||
-    (isClosestEnemy && unitHasRule(attacker, /\b(Warbound|Infected)\b/i));
+    (isClosestEnemy && unitHasRule(attacker, /\b(Warbound|Infected|Violent)\b/i));
 
   const reliable = weapon.rules.some((r) => /\bReliable\b/i.test(r));
   const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
-  const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
-  const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
-  const shred = weapon.rules.some((r) => /\bShred\b/i.test(r)) || hasShredArmy;
+  const ignoresRegenExplicit = weapon.rules.some((r) => /\bIgnores Regeneration\b/i.test(r));
+  const rending =
+    weapon.rules.some((r) => /\bRending\b/i.test(r)) ||
+    (isMelee && unitHasRule(attacker, /\bRending in Melee(\s+Aura)?\b/i));
+  const fracture = weapon.rules.some((r) => /\bFracture\b/i.test(r)) || unitHasRule(attacker, /\bFracture\b/i);
+  const poison =
+    weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r)) ||
+    (isMelee && unitHasRule(attacker, /\bBane in Melee(\s+Aura)?\b/i)) ||
+    (!isMelee && unitHasRule(attacker, /\bBane when Shooting(\s+Aura)?\b/i));
+  const shred =
+    weapon.rules.some((r) => /\bShred\b/i.test(r)) ||
+    (isMelee && unitHasRule(attacker, /\bShred in Melee(\s+Aura)?\b/i)) ||
+    hasShredArmy;
   const limited = weapon.rules.some((r) => /\bLimited\b/i.test(r));
   const isAssault = isAssaultWeapon(weapon);
   const isCharging =
@@ -159,22 +197,87 @@ export function buildAttackPlan(
   const thrust =
     isMelee &&
     isCharging &&
-    (weapon.rules.some((r) => /\bThrust\b/i.test(r)) || unitHasRule(attacker, /\bThrust\b/i));
+    (weapon.rules.some((r) => /\bThrust\b/i.test(r)) || unitHasRule(attacker, /\bThrust(\s+in Melee Aura)?\b/i));
   const piercingCharge = isCharging && unitHasRule(attacker, /\bPiercing Charge\b/i);
+  const piercingFighter = isMelee && unitHasRule(attacker, /\bPiercing Fighter(\s+Aura)?\b/i);
+  const piercingShooter = !isMelee && unitHasRule(attacker, /\bPiercing Shooter(\s+Aura)?\b/i);
   const piercingMarksman =
-    !isMelee && minDistance > 9 && unitHasRule(attacker, /\bPiercing Marksman\b/i);
+    !isMelee && minDistance > 9 && unitHasRule(attacker, /\bPiercing Marksman(\s+Aura)?\b/i);
+  const targetIsShakenOrFatigued = target.morale === 'shaken' || target.fatigued;
+  const purge =
+    targetIsShakenOrFatigued &&
+    (weapon.rules.some((r) => /\bPurge\b/i.test(r)) || unitHasRule(attacker, /\bPurge\b/i));
+  const targetOverHalf = !isUnitAtOrBelowHalf(target);
+  const destructive =
+    targetOverHalf &&
+    (weapon.rules.some((r) => /\bDestructive\b/i.test(r)) || unitHasRule(attacker, /\bDestructive\b/i));
+  const targetMostlyTough3 = target.tough >= 3;
+  const slayer =
+    targetMostlyTough3 &&
+    ((isCharging && unitHasRule(attacker, /\b(Melee Slayer|Slayer)\b/i)) ||
+      (!isMelee && attackerUnmoved && unitHasRule(attacker, /\bSlayer\b/i)));
+  const hasPierce = weapon.rules.some((r) => /\bPierce\b/i.test(r)) || unitHasRule(attacker, /\bPierce\b/i);
+  const pierceLongRange = hasPierce && !isMelee && effectiveRange > 0 && minDistance > effectiveRange / 2;
+
+  const reap =
+    targetIsShakenOrFatigued &&
+    (weapon.rules.some((r) => /\bReap\b/i.test(r)) || unitHasRule(attacker, /\bReap\b/i));
+  const fragment =
+    target.defense >= 4 &&
+    (weapon.rules.some((r) => /\bFragment\b/i.test(r)) || unitHasRule(attacker, /\bFragment\b/i));
+  const rerollDefense4to6 = reap || fragment;
+
+  const smash =
+    !isMelee &&
+    effectiveRange > 0 &&
+    minDistance > effectiveRange / 2 &&
+    (weapon.rules.some((r) => /\bSmash\b/i.test(r)) || unitHasRule(attacker, /\bSmash\b/i));
+  const decimate =
+    targetOverHalf &&
+    (weapon.rules.some((r) => /\bDecimate\b/i.test(r)) || unitHasRule(attacker, /\bDecimate\b/i));
+  const rerollDefense6 = smash || decimate;
+
+  const extraAttackRollOn = unitHasRule(attacker, /\bEnhanced (Clan Warrior|Predator)(\s+Aura)?\b/i)
+    ? 5
+    : unitHasRule(attacker, /\b(Clan Warrior|Predator)(\s+Aura)?\b/i)
+      ? 6
+      : undefined;
 
   const extraHitOnSix =
     weapon.rules.some((r) => /\bSurge\b/i.test(r)) ||
     hasExtraHitArmy ||
-    (isMelee && isCharging && unitHasRule(attacker, /\bFurious\b/i)) ||
+    (isMelee && isCharging && unitHasRule(attacker, /\bFurious(\s+Aura)?\b/i)) ||
     (!isMelee && minDistance > 9 && unitHasRule(attacker, /\bRelentless\b/i));
 
   let impact = 0;
+  let heavyImpact = false;
   if (isMelee && isCharging) {
     for (const r of attacker.rules) {
-      const m = r.match(/\bImpact\((\d+)\)/i);
-      if (m) impact = Math.max(impact, parseInt(m[1], 10));
+      const hm = r.match(/\bHeavy Impact\((\d+)\)/i);
+      if (hm) {
+        impact = Math.max(impact, parseInt(hm[1], 10));
+        heavyImpact = true;
+      } else {
+        const m = r.match(/\bImpact\((\d+)\)/i);
+        if (m) impact = Math.max(impact, parseInt(m[1], 10));
+      }
+    }
+    if (impact > 0 && !target.fatigued) {
+      let brace = 0;
+      for (const r of target.rules) {
+        const bm = r.match(/\bBrace\((\d+)\)/i);
+        if (bm) brace = Math.max(brace, parseInt(bm[1], 10));
+      }
+      for (const w of target.weapons) {
+        for (const r of w.rules) {
+          const bm = r.match(/\bBrace\((\d+)\)/i);
+          if (bm) brace = Math.max(brace, parseInt(bm[1], 10));
+        }
+      }
+      if (brace > 0) {
+        impact = Math.max(0, impact - brace);
+        notes.push(`Brace(${brace}) redukuje Impact`);
+      }
     }
   }
 
@@ -185,25 +288,49 @@ export function buildAttackPlan(
     hitTarget = 6;
     notes.push('Fatigued (w walce wręcz tylko 6+)');
   } else {
-    if (!isMelee && unitHasRule(target, /\bStealth\b/i) && minDistance > 9 && !unstoppable) {
+    if (!isMelee && unitHasRule(target, /\b(Stealth(\s+Aura)?|Artillery)\b/i) && minDistance > 9 && !unstoppable) {
       hitTarget += 1;
-      notes.push('Stealth (-1 do trafienia >9")');
+      notes.push('Stealth/Artillery (-1 do trafienia >9")');
+    }
+    if (!isMelee && targetUnmoved && unitHasRule(target, /\bEntrenched\b/i) && minDistance > 12 && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Entrenched (-1 do trafienia >12")');
     }
     if (unitHasRule(target, /\bEvasive\b/i) && !unstoppable) {
       hitTarget += 1;
       notes.push('Evasive (-1 do trafienia)');
     }
-    if (!isMelee && unitHasRule(attacker, /\bGood Shot\b/i)) {
+    if (isMelee && unitHasRule(target, /\bMelee Evasion\b/i) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Melee Evasion (-1 do trafienia wręcz)');
+    }
+    if (!isMelee && unitHasRule(attacker, /\b(Good Shot|Precision Shooter(\s+Aura)?)\b/i)) {
       hitTarget -= 1;
-      notes.push('Good Shot (+1 do trafienia)');
+      notes.push('+1 do trafienia w strzelaniu');
     }
     if (!isMelee && unitHasRule(attacker, /\bBad Shot\b/i) && !unstoppable) {
       hitTarget += 1;
       notes.push('Bad Shot (-1 do trafienia)');
     }
-    if (isMelee && unitHasRule(attacker, /\b(Good Fighter|Precision Fighter)\b/i)) {
+    if (weapon.rules.some((r) => /\bPrecise\b/i.test(r)) || unitHasRule(attacker, /\bPrecise\b/i)) {
+      hitTarget -= 1;
+      notes.push('Precise (+1 do trafienia)');
+    }
+    if ((weapon.rules.some((r) => /\bImprecise\b/i.test(r)) || unitHasRule(attacker, /\bImprecise\b/i)) && !unstoppable) {
+      hitTarget += 1;
+      notes.push('Imprecise (-1 do trafienia)');
+    }
+    if (isMelee && unitHasRule(attacker, /\b(Good Fighter|Precision Fighter(\s+Aura)?)\b/i)) {
       hitTarget -= 1;
       notes.push('+1 do trafienia w walce wręcz');
+    }
+    if (isCharging && unitHasRule(attacker, /\bPrecision Charge(\s+Aura)?\b/i)) {
+      hitTarget -= 1;
+      notes.push('Precision Charge (+1 przy szarży)');
+    }
+    if (unitHasRule(attacker, /\bGrounded Precision(\s+Aura)?\b/i) && isUnitNearTerrain(attacker, terrains)) {
+      hitTarget -= 1;
+      notes.push('Grounded Precision (+1 przy terenie)');
     }
     if (thrust) {
       hitTarget -= 1;
@@ -212,28 +339,71 @@ export function buildAttackPlan(
   }
   hitTarget = clampTarget(hitTarget);
 
-  // Defense target = base Defense + AP - CoverBonus (plus Fortified / Shielded)
-  const targetFortified = unitHasRule(target, /\bFortified\b/i);
-  const targetShielded = unitHasRule(target, /\bShielded\b/i);
-  const bonusAp = (thrust ? 1 : 0) + (piercingCharge ? 1 : 0) + (piercingMarksman ? 1 : 0);
+  // Defense target = base Defense + AP - positive Defense modifiers (unless Pierce ignores them!)
+  const targetFortified = unitHasRule(target, /\bFortified(\s+Aura)?\b/i);
+  const targetShielded = !hasPierce && unitHasRule(target, /\bShielded(\s+Aura)?\b/i);
+  const targetGuarded = !hasPierce && targetUnmoved && unitHasRule(target, /\bGuarded\b/i);
+  const targetGroundedDef =
+    !hasPierce && unitHasRule(target, /\bGrounded Defense(\s+Aura)?\b/i) && isUnitNearTerrain(target, terrains);
+  const effectiveCover = coverBonus && !hasPierce;
+  const bonusAp =
+    (thrust ? 1 : 0) +
+    (piercingCharge ? 1 : 0) +
+    (piercingFighter ? 1 : 0) +
+    (piercingShooter ? 1 : 0) +
+    (piercingMarksman ? 1 : 0) +
+    (purge ? 2 : 0) +
+    (slayer ? 2 : 0) +
+    (destructive ? 1 : 0) +
+    (pierceLongRange ? 1 : 0);
   const effectiveAp = Math.max(0, weapon.ap + bonusAp - (targetFortified ? 1 : 0));
-  const coverMod = coverBonus ? -1 : 0;
+  const coverMod = effectiveCover ? -1 : 0;
   const shieldMod = targetShielded ? -1 : 0;
-  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod + shieldMod);
+  const guardedMod = targetGuarded ? -1 : 0;
+  const groundedMod = targetGroundedDef ? -1 : 0;
+  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod + shieldMod + guardedMod + groundedMod);
 
-  // OPR v3.6: Unstoppable, Rending, and Bane all ignore Regeneration
+  // OPR v3.6: Unstoppable, Rending, Bane, and Ignores Regeneration all ignore Regeneration
+  const ignoresRegen = unstoppable || rending || poison || ignoresRegenExplicit;
   const targetRegeneration =
-    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable && !rending && !poison;
+    unitHasRule(target, /\bRegeneration(\s+Aura)?\b/i) && !ignoresRegen;
+  const targetProtected =
+    !targetRegeneration && unitHasRule(target, /\b(Protected|Spell Resistance(\s+Aura)?)\b/i);
+
+  let targetParry = 0;
+  if (isMelee) {
+    for (const w of target.weapons) {
+      for (const r of w.rules) {
+        const pm = r.match(/\bParry\((\d+)\)/i);
+        if (pm) targetParry = Math.max(targetParry, parseInt(pm[1], 10));
+      }
+    }
+  }
+
   if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
+  if (targetProtected) notes.push('Protected/Spell Res (6+ po obronie)');
+  if (targetParry > 0) notes.push(`Parry(${targetParry}) (6+ ignoruje trafienia wręcz)`);
   if (piercingCharge) notes.push('Piercing Charge (+1 AP w szarży)');
+  if (piercingFighter) notes.push('Piercing Fighter (+1 AP wręcz)');
+  if (piercingShooter) notes.push('Piercing Shooter (+1 AP strzał)');
   if (piercingMarksman) notes.push('Piercing Marksman (+1 AP >9")');
+  if (purge) notes.push('Purge (+2 AP vs Shaken/Fatigued)');
+  if (slayer) notes.push('Slayer (+2 AP vs Tough(3+))');
+  if (destructive) notes.push('Destructive (+1 AP vs >50% stanu)');
+  if (hasPierce) notes.push(pierceLongRange ? 'Pierce (ignoruje bonusy Def, +1 AP >½ zas.)' : 'Pierce (ignoruje bonusy Def)');
   if (targetFortified && weapon.ap + bonusAp > 0) notes.push('Fortified (-1 AP)');
   if (targetShielded) notes.push('Shielded (+1 Defense)');
+  if (targetGuarded) notes.push('Guarded (+1 Defense)');
+  if (targetGroundedDef) notes.push('Grounded Defense (+1 Def przy terenie)');
   if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
   if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
   if (rending) notes.push('Rending (6 = AP 4, ignoruje Regen)');
+  if (fracture) notes.push('Fracture (6 = +2 AP)');
   if (poison) notes.push('Bane (przerzut 6 w obronie, ignoruje Regen)');
-  if (shred) notes.push(hasShredArmy ? 'Warbound/Infected (1 w obronie = +1 rana)' : 'Shred (1 w obronie = +1 rana)');
+  if (rerollDefense4to6) notes.push(reap ? 'Reap (przerzut obron 4–6)' : 'Fragment (przerzut obron 4–6)');
+  if (rerollDefense6) notes.push(smash ? 'Smash (przerzut obron 6 >½ zas.)' : 'Decimate (przerzut obron 6)');
+  if (shred) notes.push(hasShredArmy ? 'Warbound/Infected/Violent (1 w obronie = +1 rana)' : 'Shred (1 w obronie = +1 rana)');
+  if (extraAttackRollOn) notes.push(`Clan Warrior/Predator (${extraAttackRollOn}+ = +1 rzut ataku)`);
   if (extraHitOnSix) {
     notes.push(
       hasExtraHitArmy
@@ -241,7 +411,7 @@ export function buildAttackPlan(
         : '6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)',
     );
   }
-  if (impact > 0) notes.push(`Impact(${impact})`);
+  if (impact > 0) notes.push(heavyImpact ? `Heavy Impact(${impact}, AP 1)` : `Impact(${impact})`);
   if (limited) notes.push('Limited (1× na grę)');
 
   return {
@@ -255,18 +425,25 @@ export function buildAttackPlan(
     hitTarget,
     defenseTarget,
     ap: effectiveAp,
-    coverBonus,
+    coverBonus: effectiveCover,
     blast: weapon.blast,
     deadly: weapon.deadly,
     rending,
+    fracture,
     poison,
     shred,
+    rerollDefense4to6,
+    rerollDefense6,
     extraHitOnSix,
+    extraAttackRollOn,
     impact,
+    heavyImpact,
     reliable,
     unstoppable,
     limited,
     targetRegeneration,
+    targetProtected,
+    targetParry,
     notes,
   };
 }
@@ -404,18 +581,38 @@ export function resolveMoraleTest(
   if (unit.activity === 'destroyed') {
     return { passed: true, routed: false, roll: 6, summary: '' };
   }
+  const hasMoraleBonus =
+    unitHasRule(unit, /\bBravery Aura\b/i) ||
+    unitHasRule(unit, /\bEnhanced (Hold the Line|Valiant|Hive Bond)(\s+Aura)?\b/i) ||
+    (!unit.hasMoved && unitHasRule(unit, /\b(Hold the Line|Valiant|Hive Bond)\b/i));
+  const moraleTarget = clampTarget(unit.quality - (hasMoraleBonus ? 1 : 0));
   const roll = rollD6(1, rng)[0];
-  let passed = roll >= unit.quality;
-  let fearlessNote = '';
+  let passed = roll >= moraleTarget;
+  let fearlessNote = hasMoraleBonus ? ' (+1 Morale)' : '';
 
-  if (!passed && unitHasRule(unit, /\bFearless\b/i)) {
+  if (!passed && unitHasRule(unit, /\bFearless(\s+Aura)?\b/i)) {
     const reroll = rollD6(1, rng)[0];
     if (reroll >= 4) {
       passed = true;
-      fearlessNote = ` (Fearless: ${reroll} → ZDANY)`;
+      fearlessNote += ` (Fearless: ${reroll} → ZDANY)`;
     } else {
-      fearlessNote = ` (Fearless: ${reroll} → oblany)`;
+      fearlessNote += ` (Fearless: ${reroll} → oblany)`;
     }
+  }
+
+  if (!passed && unitHasRule(unit, /\bNo Retreat(\s+Aura)?\b/i)) {
+    const woundsToDestroy = unit.models
+      .filter((m) => m.alive)
+      .reduce((sum, m) => sum + Math.max(1, m.maxWounds - m.wounds), 0);
+    const nrRolls = rollD6(woundsToDestroy, rng);
+    const nrWounds = nrRolls.filter((r) => r <= 3).length;
+    if (nrWounds > 0) applyWoundsToUnit(unit, nrWounds, 1);
+    return {
+      passed: true,
+      routed: false,
+      roll,
+      summary: `🎲 Test Morale (${unit.name}, Q${moraleTarget}+): rzut [${roll}]${fearlessNote} → No Retreat! Test zdany, ale jednostka bierze ${nrWounds} ran(y) [${nrRolls.join(', ')}].`,
+    };
   }
 
   if (passed) {
@@ -423,7 +620,7 @@ export function resolveMoraleTest(
       passed: true,
       routed: false,
       roll,
-      summary: `🎲 Test Morale (${unit.name}, Q${unit.quality}+): rzut [${roll}]${fearlessNote} → ZDANY.`,
+      summary: `🎲 Test Morale (${unit.name}, Q${moraleTarget}+): rzut [${roll}]${fearlessNote} → ZDANY.`,
     };
   }
 
@@ -480,16 +677,20 @@ export function canUnitUseWeapon(
     return { ok: false, reason: 'Brak żywych modeli z tą bronią' };
   }
   const assault = isAssaultWeapon(weapon);
+  const quickShot = unitHasRule(unit, /\bQuick Shot(\s+Aura)?\b/i);
   if (weapon.range > 0 && !assault) {
-    if (unit.currentAction === 'rush') {
+    if (unit.currentAction === 'rush' && !quickShot) {
       return { ok: false, reason: 'Po akcji Rush nie można strzelać' };
     }
     if (unit.currentAction === 'charge') {
       return { ok: false, reason: 'Podczas szarży (Charge) można strzelać tylko bronią z cechą Assault' };
     }
     const moved = getUnitMaxMovedDistance(unit, terrains);
+    if (unitHasRule(unit, /\bCumbersome\b/i) && moved > 0.15) {
+      return { ok: false, reason: 'Cumbersome — nie może strzelać po wykonaniu ruchu' };
+    }
     const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
-    if (moved > maxAdvance + 0.15) {
+    if (moved > maxAdvance + 0.15 && !quickShot) {
       return {
         ok: false,
         reason: `Ruch ${moved.toFixed(1)}" przekracza Advance (${maxAdvance}") — to Rush, nie można strzelać`,
@@ -538,11 +739,14 @@ export function resolveAutoAttack(
   const hitRolls = rollD6(plan.totalAttacks, rng);
   let normalHits = 0;
   let rendingHits = 0;
+  let fractureHits = 0;
   let bonusHitsFromSix = 0;
 
+  let extraAttackCount = 0;
   for (const r of hitRolls) {
     if (r >= plan.hitTarget) {
       if (plan.rending && r === 6) rendingHits++;
+      else if (plan.fracture && r === 6) fractureHits++;
       else normalHits++;
       // Ferocious / Furious / Relentless / Surge: unmodified 6 generates +1 extra normal hit
       if (plan.extraHitOnSix && r === 6) {
@@ -550,50 +754,88 @@ export function resolveAutoAttack(
         bonusHitsFromSix++;
       }
     }
+    if (plan.extraAttackRollOn && r >= plan.extraAttackRollOn) {
+      extraAttackCount++;
+    }
+  }
+  if (extraAttackCount > 0) {
+    const bonusRolls = rollD6(extraAttackCount, rng);
+    hitRolls.push(...bonusRolls);
+    for (const br of bonusRolls) {
+      if (br >= plan.hitTarget) {
+        if (plan.rending && br === 6) rendingHits++;
+        else if (plan.fracture && br === 6) fractureHits++;
+        else normalHits++;
+        bonusHitsFromSix++;
+      }
+    }
   }
 
-  // Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
+  // Impact(X) / Heavy Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
   let impactHits = 0;
+  let heavyImpactHits = 0;
   if (plan.impact > 0) {
     const impactRolls = rollD6(plan.impact, rng);
-    impactHits = impactRolls.filter((r) => r >= 2).length;
-    normalHits += impactHits;
+    const hits = impactRolls.filter((r) => r >= 2).length;
+    if (plan.heavyImpact) {
+      heavyImpactHits = hits;
+    } else {
+      impactHits = hits;
+      normalHits += impactHits;
+    }
   }
 
   const aliveTargetCount = Math.max(1, target.models.filter((m) => m.alive).length);
   const blastMult = plan.blast > 0 ? Math.min(plan.blast, aliveTargetCount) : 1;
   normalHits *= blastMult;
   rendingHits *= blastMult;
-  const totalHits = normalHits + rendingHits;
+  fractureHits *= blastMult;
+
+  // Parry(X): in melee, defender rolls up to X dice per living model — each 6+ cancels 1 normal hit
+  if (plan.targetParry && plan.targetParry > 0 && normalHits + rendingHits + fractureHits > 0) {
+    const parryDice = Math.min(normalHits + rendingHits + fractureHits, plan.targetParry * aliveTargetCount);
+    const parried = rollD6(parryDice, rng).filter((r) => r >= 6).length;
+    const cancelNormal = Math.min(normalHits, parried);
+    normalHits -= cancelNormal;
+  }
+
+  const totalHits = normalHits + rendingHits + fractureHits + heavyImpactHits;
 
   const saveRollsNormal = rollD6(normalHits, rng);
   const saveRollsRending = rollD6(rendingHits, rng);
+  const saveRollsFracture = rollD6(fractureHits, rng);
+  const saveRollsHeavyImpact = rollD6(heavyImpactHits, rng);
   const rendingDefTarget = clampTarget(target.defense + 4 + (plan.coverBonus ? -1 : 0));
+  const fractureDefTarget = clampTarget(plan.defenseTarget + 2);
+  const heavyImpactDefTarget = clampTarget(target.defense + 1);
+
+  const evalSave = (raw: number, defTarget: number): number => {
+    let roll = raw;
+    if (plan.rerollDefense4to6 && roll >= 4 && roll >= defTarget) {
+      roll = rollD6(1, rng)[0];
+    } else if ((plan.poison || plan.rerollDefense6) && roll === 6) {
+      roll = rollD6(1, rng)[0];
+    }
+    let w = roll < defTarget ? 1 : 0;
+    if (plan.shred && roll === 1) w += 1;
+    return w;
+  };
 
   let failedSaves = 0;
-  for (const r of saveRollsNormal) {
-    let roll = r;
-    if (plan.poison && roll === 6) {
-      roll = rollD6(1, rng)[0];
-    }
-    if (roll < plan.defenseTarget) failedSaves++;
-    // Shred: unmodified 1 to block deals +1 extra wound
-    if (plan.shred && roll === 1) failedSaves++;
-  }
-  for (const r of saveRollsRending) {
-    let roll = r;
-    if (plan.poison && roll === 6) {
-      roll = rollD6(1, rng)[0];
-    }
-    if (roll < rendingDefTarget) failedSaves++;
-    if (plan.shred && roll === 1) failedSaves++;
-  }
+  for (const r of saveRollsNormal) failedSaves += evalSave(r, plan.defenseTarget);
+  for (const r of saveRollsRending) failedSaves += evalSave(r, rendingDefTarget);
+  for (const r of saveRollsFracture) failedSaves += evalSave(r, fractureDefTarget);
+  for (const r of saveRollsHeavyImpact) failedSaves += evalSave(r, heavyImpactDefTarget);
 
   let regenRolls: number[] | undefined;
   let finalWounds = failedSaves;
   if (plan.targetRegeneration && failedSaves > 0) {
     regenRolls = rollD6(failedSaves, rng);
     const saved = regenRolls.filter((r) => r >= 5).length;
+    finalWounds = Math.max(0, failedSaves - saved);
+  } else if (plan.targetProtected && failedSaves > 0) {
+    regenRolls = rollD6(failedSaves, rng);
+    const saved = regenRolls.filter((r) => r >= 6).length;
     finalWounds = Math.max(0, failedSaves - saved);
   }
 

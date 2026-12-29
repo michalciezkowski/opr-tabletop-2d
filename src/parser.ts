@@ -352,16 +352,18 @@ export function parseRosterToUnits(
 }
 
 export function getUnitMaxMove(unit: TabletopUnit, action: 'advance' | 'rush' | 'charge'): number {
-  const isFast = unit.rules.some((r) => /\bFast\b/i.test(r));
-  const isSlow = unit.rules.some((r) => /\bSlow\b/i.test(r));
-  if (action === 'advance') {
-    if (isFast) return 8;
-    if (isSlow) return 4;
-    return 6;
-  }
-  if (isFast) return 16;
-  if (isSlow) return 8;
-  return 12;
+  if (unitHasRule(unit, /\bImmobile\b/i)) return 0;
+  if (action !== 'advance' && unitHasRule(unit, /\bCumbersome\b/i)) return 0;
+
+  let dist = action === 'advance' ? 6 : 12;
+  if (unitHasRule(unit, /\bFast(\s+Aura)?\b/i)) dist += action === 'advance' ? 2 : 4;
+  if (unitHasRule(unit, /\bSlow\b/i)) dist -= action === 'advance' ? 2 : 4;
+  if (unitHasRule(unit, /\bAgile\b/i)) dist += action === 'advance' ? 1 : 2;
+  if (unitHasRule(unit, /\bQuick\b(?!\s+(Shot|Throw))/i)) dist += 2;
+  if (action === 'advance' && unitHasRule(unit, /\bRapid Advance(\s+Aura)?\b/i)) dist += 4;
+  if (action === 'rush' && unitHasRule(unit, /\bRapid Rush(\s+Aura)?\b/i)) dist += 6;
+  if (action === 'charge' && unitHasRule(unit, /\bRapid Charge(\s+Aura)?\b/i)) dist += 4;
+  return Math.max(0, dist);
 }
 
 export function unitHasRule(unit: TabletopUnit, pattern: RegExp): boolean {
