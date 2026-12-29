@@ -83,6 +83,14 @@ export const GUIDE_TABS: GuideTab[] = [
         </ul>
       </div>
       <div class="guide-section">
+        <h4>🟡 Strefy VP (Znaczniki Celów)</h4>
+        <ul>
+          <li><strong>Co to jest:</strong> numerowane punkty na mapie z przerywanym okręgiem o promieniu <code>3"</code>. Kolor pokazuje właściciela: <strong>żółty</strong> = neutralny, <strong>niebieski</strong> = Gracz, <strong>czerwony</strong> = AI.</li>
+          <li><strong>Jak przejąć i zdobywać VP:</strong> na koniec każdej rundy (1–4) jednostka stojąca w <code>3"</code> od znacznika (bez wrogów w <code>3"</code>) przejmuje go. Za każdy kontrolowany znacznik na koniec rundy dostajesz <strong>+1 VP (Victory Point)</strong> — licznik widać w górnym pasku.</li>
+          <li><strong>Utrzymanie i spór:</strong> przejęty znacznik zostaje Twój nawet po odejściu, ale jeśli w <code>3"</code> wejdzie wróg (obie strony naraz), znacznik wraca do stanu neutralnego.</li>
+        </ul>
+      </div>
+      <div class="guide-section">
         <h4>Jak działa LOS i częściowa zasłona</h4>
         <ul>
           <li><strong>Pojedynczy model:</strong> jeśli strzelec widzi mniej niż <code>50%</code> podstawki celu zza rogu ściany — cel otrzymuje <strong>Cover (+1 Def)</strong>.</li>

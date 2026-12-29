@@ -410,7 +410,7 @@ function renderTerrainSidebar(): string {
     }
 
     <div class="card">
-      <h3>Legenda cech terenów OPR v3.6</h3>
+      <h3>Legenda cech terenów OPR v3.6 i Stref VP</h3>
       <div class="legend-grid">
         <div>🧱 <strong>Blocking:</strong> Impassable + blokuje LOS</div>
         <div>🛡️ <strong>Cover:</strong> +1 Def w/za osłoną</div>
@@ -419,6 +419,10 @@ function renderTerrainSidebar(): string {
         <div>🌲 <strong>Difficult:</strong> ruch maks. 6"</div>
         <div>🏚️ <strong>Unstable:</strong> Dangerous przy ruchu &gt;6"</div>
         <div>☢️ <strong>Dangerous:</strong> auto-test na 1</div>
+        <div>🟡 <strong>Znacznik (Strefa VP, 3"):</strong> przejmowany na koniec rundy</div>
+      </div>
+      <div class="muted" style="margin-top:8px;font-size:11.5px;line-height:1.45;">
+        <strong>🟡 Strefy VP (Znaczniki Celów):</strong> przerywany okrąg o promieniu <code>3"</code> wokół numeru to strefa kontroli znacznika. Na koniec każdej z 4 rund strona, której oddział stoi w <code>3"</code> (bez wrogów w <code>3"</code>), przejmuje znacznik (niebieski = Gracz, czerwony = AI) i dostaje <strong>+1 VP (Victory Point)</strong> za każdy kontrolowany znacznik. Przejęty znacznik pozostaje Twój nawet po odejściu, dopóki wróg nie wejdzie w <code>3"</code> (wtedy staje się sporny/neutralny).
       </div>
     </div>
 
