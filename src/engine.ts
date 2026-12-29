@@ -511,6 +511,7 @@ export function advanceToNextRound(state: TabletopState): string {
     u.usedWeaponIds = [];
     u.attackKindUsed = null;
     u.dangerousTestedThisActivation = false;
+    u.pendingMelee = undefined;
     snapshotUnitStartPositions(u);
   }
 

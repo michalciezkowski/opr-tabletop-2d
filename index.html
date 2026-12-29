@@ -2233,6 +2233,7 @@ function advanceToNextRound(state               )         {
     u.usedWeaponIds = [];
     u.attackKindUsed = null;
     u.dangerousTestedThisActivation = false;
+    u.pendingMelee = undefined;
     snapshotUnitStartPositions(u);
   }
 
@@ -5306,7 +5307,9 @@ function renderSelectedUnitCard(unit              )         {
             ? `<button class="btn btn-sm" data-action="unlock-unit-activation" data-unit-id="${escapeHtml(unit.id)}">🔓 Odblokuj (korekcja)</button>`
             : isShaken
               ? `<button class="btn btn-sm btn-primary" data-action="rally-shaken" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>🛡️ Odpocznij (zdejmij Shaken)</button>`
-              : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
+              : unit.pendingMelee
+                ? `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>⚔️ Zakończ walkę (Kontra + Morale + 1")</button>`
+                : `<button class="btn btn-sm btn-success" data-action="finish-unit-activation" data-unit-id="${escapeHtml(unit.id)}" ${playerLockedByAiTurn ? 'disabled' : ''}>✓ Zakończ aktywację</button>`
         }
       </div>
       ${
@@ -6229,6 +6232,35 @@ function handleAction(action        , el             )       {
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
       if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
+
+      // Resolve deferred melee counter-attack, combined melee Morale Test, and 1" pullback now!
+      if (u.pendingMelee) {
+        const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
+        const totalAttackerWounds = u.pendingMelee.woundsDealt;
+        u.pendingMelee = undefined;
+        if (defender && defender.activity !== 'destroyed') {
+          const counter = resolveMeleeCounterAttack(defender, u, state.terrains);
+          const defenderWounds = counter?.woundsDealt ?? 0;
+          if (counter) {
+            addLog(
+              defender.side,
+              `⚔️ Kontratak ${defender.name} → ${u.name}: ${counter.summaries.join(' | ')}`,
+              counter.details.join(' ; '),
+            );
+          }
+          const attackerScore = totalAttackerWounds + getUnitFearBonus(u);
+          const defenderScore = defenderWounds + getUnitFearBonus(defender);
+          if (attackerScore > defenderScore && defender.activity !== 'destroyed') {
+            const mRes = resolveMoraleTest(defender, 'melee');
+            addLog(defender.side, mRes.summary);
+          } else if (defenderScore > attackerScore && u.activity !== 'destroyed') {
+            const mRes = resolveMoraleTest(u, 'melee');
+            addLog(u.side, mRes.summary);
+          }
+          pullBackAfterMelee(u, defender, state.terrains, state.tableWidth, state.tableHeight, state.units);
+        }
+      }
+
       u.activity = 'activated';
       if (u.side === 'player') state.turnSide = 'ai';
       recordFirstFinishedSide(state);
@@ -6245,6 +6277,7 @@ function handleAction(action        , el             )       {
       u.hasAttacked = false;
       u.usedWeaponIds = [];
       u.attackKindUsed = null;
+      u.pendingMelee = undefined;
       addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);
       saveState();
       renderApp();
@@ -6294,36 +6327,19 @@ function handleAction(action        , el             )       {
         `${attacker.name} → ${target.name}: ${res.summary}`,
         rollsText,
       );
-      // Automatic Morale Test after shooting when target took casualties and is <= 50% strength
-      if (!isMelee && res.moraleTestNeeded && target.activity !== 'destroyed') {
+      const woundsDealtNow = res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
+      const isPartOfMelee = isMelee || (isAssault && Boolean(attacker.pendingMelee?.targetId === target.id));
+      if (isPartOfMelee) {
+        const prevWounds =
+          attacker.pendingMelee?.targetId === target.id ? attacker.pendingMelee.woundsDealt : 0;
+        attacker.pendingMelee = {
+          targetId: target.id,
+          woundsDealt: prevWounds + woundsDealtNow,
+        };
+      } else if (res.moraleTestNeeded && target.activity !== 'destroyed') {
+        // Automatic Morale Test after shooting when target took casualties and is <= 50% strength
         const mRes = resolveMoraleTest(target, 'shooting');
         addLog(target.side, mRes.summary);
-      }
-      // If melee and no more unused melee weapons left on attacker -> defender strikes back + melee Morale Test!
-      const moreMeleeLeft = attacker.weapons.some(
-        (w) => w.range === 0 && canUnitUseWeapon(attacker, w, state.terrains).ok,
-      );
-      if (isMelee && !moreMeleeLeft) {
-        const attackerWoundsDealt = res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
-        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
-        const defenderWoundsDealt = counter?.woundsDealt ?? 0;
-        if (counter) {
-          addLog(
-            target.side,
-            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
-            counter.details.join(' ; '),
-          );
-        }
-        const attackerScore = attackerWoundsDealt + getUnitFearBonus(attacker);
-        const defenderScore = defenderWoundsDealt + getUnitFearBonus(target);
-        if (attackerScore > defenderScore && target.activity !== 'destroyed') {
-          const mRes = resolveMoraleTest(target, 'melee');
-          addLog(target.side, mRes.summary);
-        } else if (defenderScore > attackerScore && attacker.activity !== 'destroyed') {
-          const mRes = resolveMoraleTest(attacker, 'melee');
-          addLog(attacker.side, mRes.summary);
-        }
-        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
       saveState();
       renderApp();
@@ -6374,25 +6390,12 @@ function handleAction(action        , el             )       {
       if (!isRanged) {
         attacker.currentAction = 'charge';
         attacker.fatigued = true;
-        const counter = resolveMeleeCounterAttack(target, attacker, state.terrains);
-        const defenderWounds = counter?.woundsDealt ?? 0;
-        if (counter) {
-          addLog(
-            target.side,
-            `⚔️ Kontratak ${target.name} → ${attacker.name}: ${counter.summaries.join(' | ')}`,
-            counter.details.join(' ; '),
-          );
-        }
-        const attackerScore = totalAttackerWounds + getUnitFearBonus(attacker);
-        const defenderScore = defenderWounds + getUnitFearBonus(target);
-        if (attackerScore > defenderScore && target.activity !== 'destroyed') {
-          const mRes = resolveMoraleTest(target, 'melee');
-          addLog(target.side, mRes.summary);
-        } else if (defenderScore > attackerScore && attacker.activity !== 'destroyed') {
-          const mRes = resolveMoraleTest(attacker, 'melee');
-          addLog(attacker.side, mRes.summary);
-        }
-        pullBackAfterMelee(attacker, target, state.terrains, state.tableWidth, state.tableHeight, state.units);
+        const prevWounds =
+          attacker.pendingMelee?.targetId === target.id ? attacker.pendingMelee.woundsDealt : 0;
+        attacker.pendingMelee = {
+          targetId: target.id,
+          woundsDealt: prevWounds + totalAttackerWounds,
+        };
       }
       saveState();
       renderApp();
