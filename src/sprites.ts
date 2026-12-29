@@ -23,6 +23,14 @@ export type MiniatureSpriteKey =
   | 'sister_biker'
   | 'sister_biker_fanatic'
   | 'sister_exosuit'
+  | 'sister_apc'
+  | 'sister_altar'
+  | 'sister_infernal'
+  | 'sister_assault_walker'
+  | 'sister_support_walker'
+  | 'sister_organ_tank'
+  | 'sister_battle_tank'
+  | 'sister_titan'
   | 'orc_boss'
   | 'orc_boy'
   | 'orc_loota'
@@ -55,12 +63,18 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Blessed Sisters (Adeptas Sororitas)
   const isSister =
-    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor|fanatic|novice|constance)\b/i.test(n) ||
+    /\b(sister|sisters|canoness|sororitas|celestian|seraphim|zephyrim|retributor|fanatic|novice|constance|organ tank|procession altar|blessed titan|infernal attack)\b/i.test(n) ||
     unitHasRule(unit, /\bDevout\b/i);
   if (isSister) {
-    if (isTank) return 'tank';
+    if (/\btitan\b/i.test(n)) return 'sister_titan';
+    if (/\borgan\b/i.test(n)) return 'sister_organ_tank';
+    if (/\baltar\b/i.test(n)) return 'sister_altar';
+    if (/\binfernal\b/i.test(n)) return 'sister_infernal';
+    if (/\bapc\b/i.test(n) || unit.transportCapacity !== null) return 'sister_apc';
+    if (isTank || /\bbattle tank\b/i.test(n)) return 'sister_battle_tank';
     if (/\bexo-?suit\b/i.test(n)) return 'sister_exosuit';
-    if (isWalker) return 'walker';
+    if (/\bsupport walker\b/i.test(n)) return 'sister_support_walker';
+    if (/\bassault walker\b/i.test(n) || isWalker) return 'sister_assault_walker';
     if (isBiker) return /\bfanatic\b/i.test(n) ? 'sister_biker_fanatic' : 'sister_biker';
     if (/\bdestroyer\b/i.test(n)) return 'sister_destroyer';
     if (/\bprotector\b/i.test(n)) return 'sister_protector';
@@ -169,13 +183,39 @@ export function drawStandeeMiniature25d(
   const flipLeft = Math.cos(facing) < -0.15;
   const isFlying = key === 'flying' || key === 'sister_assault';
   const isVehicle =
-    key === 'tank' || key === 'biker' || key === 'sister_biker' || key === 'sister_biker_fanatic';
+    key === 'tank' ||
+    key === 'biker' ||
+    key === 'sister_biker' ||
+    key === 'sister_biker_fanatic' ||
+    key === 'sister_apc' ||
+    key === 'sister_altar' ||
+    key === 'sister_infernal' ||
+    key === 'sister_organ_tank' ||
+    key === 'sister_battle_tank';
   const isBig =
-    key === 'walker' || key === 'orc_walker' || key === 'tank' || key === 'sister_exosuit';
+    key === 'walker' ||
+    key === 'orc_walker' ||
+    key === 'tank' ||
+    key === 'sister_exosuit' ||
+    key === 'sister_assault_walker' ||
+    key === 'sister_support_walker' ||
+    key === 'sister_apc' ||
+    key === 'sister_altar' ||
+    key === 'sister_infernal' ||
+    key === 'sister_organ_tank' ||
+    key === 'sister_battle_tank';
+  const isTitan = key === 'sister_titan';
 
   // Scale standee height cleanly relative to base radius
-  const heightMult =
-    isBig ? 2.55 : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' ? 2.75 : isVehicle ? 2.25 : 2.45;
+  const heightMult = isTitan
+    ? 3.05
+    : isBig
+      ? 2.55
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss'
+        ? 2.75
+        : isVehicle
+          ? 2.25
+          : 2.45;
   const drawH = Math.max(22, rx * heightMult);
   const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
   const drawW = drawH * aspect;
