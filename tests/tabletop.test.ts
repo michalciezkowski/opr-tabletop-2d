@@ -729,6 +729,8 @@ Elites [3] Q3+ D3+ | 150pts | Tough(3)
     // Moving APC syncs embarked passengers
     apc.models[0].x = 20;
     apc.models[0].y = 10;
+    apc.models[0].startX = 20;
+    apc.models[0].startY = 10;
     moveUnitOrModel(apc, null, 0, 8, [], 72, 48, 16, units);
     assert.ok(Math.abs(joinedSquad.models[0].y - 18) < 0.2);
 
