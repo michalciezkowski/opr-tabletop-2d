@@ -18,7 +18,7 @@ import {
   sampleDeploymentPoint,
 } from './terrain.ts';
 import { getTableSurfacePattern } from './textures.ts';
-import { drawMiniature25d } from './sprites.ts';
+import { drawFacingChevron25d } from './sprites.ts';
 import type { ModelToken, TabletopState, TabletopUnit, TerrainPiece, Vec2, ViewMode } from './types.ts';
 
 export interface ViewportTransform {
@@ -308,12 +308,38 @@ function drawTerrain25d(
       const cy = (corners[0].y + corners[2].y) / 2;
       const inner = corners.map((p) => ({
         x: cx + (p.x - cx) * 0.82,
-        y: cy + (p.y - cy) * 0.74 + 2,
+        y: cy + (p.y - cy) * 0.72 + 2,
       }));
       tracePoly(inner);
-      ctx.fillStyle = 'rgba(12, 9, 7, 0.85)';
+      ctx.fillStyle = 'rgba(12, 9, 7, 0.88)';
       ctx.fill();
-      // Wooden duckboard border
+
+      // Wooden duckboard planks across the trench floor
+      ctx.save();
+      tracePoly(inner);
+      ctx.clip();
+      const longA = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+      const longB = Math.hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y);
+      const isHoriz = longA >= longB;
+      const steps = Math.max(4, Math.floor(Math.max(longA, longB) / 10));
+      ctx.strokeStyle = 'rgba(146, 102, 58, 0.45)';
+      ctx.lineWidth = 1.6;
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        const p1 = isHoriz
+          ? { x: inner[0].x + (inner[1].x - inner[0].x) * t, y: inner[0].y + (inner[1].y - inner[0].y) * t }
+          : { x: inner[1].x + (inner[2].x - inner[1].x) * t, y: inner[1].y + (inner[2].y - inner[1].y) * t };
+        const p2 = isHoriz
+          ? { x: inner[3].x + (inner[2].x - inner[3].x) * t, y: inner[3].y + (inner[2].y - inner[3].y) * t }
+          : { x: inner[0].x + (inner[3].x - inner[0].x) * t, y: inner[0].y + (inner[3].y - inner[0].y) * t };
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Parapet / sandbag border
       tracePoly(corners);
       ctx.strokeStyle = isSelected ? '#38bdf8' : '#d97706';
       ctx.lineWidth = isSelected ? 3 : 1.8;
@@ -407,14 +433,13 @@ function drawTerrain25d(
     }
 
     const isCoverLow = terrain.kind === 'cover';
+    const isHull = /kadłub|hulk/i.test(terrain.name);
     // Visible front-facing side walls (draw edges whose outward normal points downward in screen Y)
     for (let i = 0; i < 4; i++) {
       const a = base[i];
       const b = base[(i + 1) % 4];
       const ra = roof[i];
       const rb = roof[(i + 1) % 4];
-      // Clockwise base polygon in screen space -> outward normal of edge a->b has ny = -(b.x - a.x)
-      // Draw walls facing toward viewer (a.x > b.x => bottom-facing edge)
       if (a.x > b.x || Math.abs(a.x - b.x) < 1) {
         const isFront = Math.abs(a.x - b.x) >= Math.abs(a.y - b.y);
         ctx.beginPath();
@@ -427,27 +452,71 @@ function drawTerrain25d(
           ? isFront
             ? '#92400e'
             : '#78350f'
-          : isFront
-            ? '#334155'
-            : '#1e293b';
+          : isHull
+            ? isFront
+              ? '#1e293b'
+              : '#0f172a'
+            : isFront
+              ? '#334155'
+              : '#1e293b';
         ctx.fill();
         ctx.strokeStyle = isCoverLow ? '#f59e0b' : '#475569';
         ctx.lineWidth = 1;
         ctx.stroke();
+
+        // Architectural wall details: windows / embrasures / Space Hulk steel ribs
+        const edgeLen = Math.hypot(b.x - a.x, b.y - a.y);
+        if (!isCoverLow && edgeLen > 24 && hPx > 14) {
+          const slots = Math.min(6, Math.max(2, Math.floor(edgeLen / 22)));
+          for (let s = 1; s <= slots; s++) {
+            const t = s / (slots + 1);
+            const wx = a.x + (b.x - a.x) * t;
+            const wy = a.y + (b.y - a.y) * t - hPx * 0.52;
+            if (isHull) {
+              // Vertical structural bulkhead rib
+              ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.moveTo(wx, a.y + (b.y - a.y) * t - 2);
+              ctx.lineTo(wx, ra.y + (rb.y - ra.y) * t + 2);
+              ctx.stroke();
+            } else {
+              // Dark recessed window / firing slit
+              ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+              ctx.fillRect(wx - 3.5, wy - 3, 7, 6);
+              ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+              ctx.lineWidth = 0.8;
+              ctx.strokeRect(wx - 3.5, wy - 3, 7, 6);
+            }
+          }
+        }
       }
     }
 
-    // Roof polygon
+    // Roof polygon + recessed inner roof parapet for crisp architectural depth
     tracePoly(roof);
-    ctx.fillStyle = isCoverLow ? 'rgba(217, 119, 6, 0.78)' : '#475569';
+    ctx.fillStyle = isCoverLow ? 'rgba(217, 119, 6, 0.82)' : isHull ? '#334155' : '#475569';
     ctx.fill();
     ctx.strokeStyle = isSelected ? '#38bdf8' : isCoverLow ? '#fbbf24' : '#cbd5e1';
     ctx.lineWidth = isSelected ? 3 : 1.6;
     ctx.stroke();
 
-    // Label centered on roof
     const rcx = (roof[0].x + roof[2].x) / 2;
     const rcy = (roof[0].y + roof[2].y) / 2;
+    if (!isCoverLow) {
+      const innerRoof = roof.map((p) => ({
+        x: rcx + (p.x - rcx) * 0.84,
+        y: rcy + (p.y - rcy) * 0.84,
+      }));
+      tracePoly(innerRoof);
+      ctx.fillStyle = isHull ? 'rgba(15, 23, 42, 0.42)' : 'rgba(15, 23, 42, 0.25)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Label centered on roof
     ctx.fillStyle = '#f8fafc';
     ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
@@ -464,7 +533,15 @@ function drawTerrain25d(
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
     ctx.beginPath();
     ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fillStyle = meta.fill;
+    if (terrain.kind === 'dangerous') {
+      const g = ctx.createRadialGradient(c.x, c.y, rx * 0.1, c.x, c.y, rx);
+      g.addColorStop(0, 'rgba(239, 68, 68, 0.52)');
+      g.addColorStop(0.7, 'rgba(185, 28, 28, 0.34)');
+      g.addColorStop(1, 'rgba(127, 29, 29, 0.14)');
+      ctx.fillStyle = g;
+    } else {
+      ctx.fillStyle = meta.fill;
+    }
     ctx.fill();
     ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
     ctx.lineWidth = isSelected ? 3 : 1.6;
@@ -478,12 +555,37 @@ function drawTerrain25d(
     ctx.fillText(label, c.x, c.y);
   } else {
     const corners = getTerrainScreenCorners(terrain, vp);
-    ctx.beginPath();
-    ctx.moveTo(corners[0].x, corners[0].y);
-    for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i].x, corners[i].y);
-    ctx.closePath();
+    const traceFlat = () => {
+      ctx.beginPath();
+      ctx.moveTo(corners[0].x, corners[0].y);
+      for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i].x, corners[i].y);
+      ctx.closePath();
+    };
+    traceFlat();
     ctx.fillStyle = meta.fill;
     ctx.fill();
+
+    // Hazard diagonal caution stripes inside Dangerous rectangles (Minefields / Razorwire)
+    if (terrain.kind === 'dangerous') {
+      ctx.save();
+      traceFlat();
+      ctx.clip();
+      const minX = Math.min(...corners.map((p) => p.x));
+      const maxX = Math.max(...corners.map((p) => p.x));
+      const minY = Math.min(...corners.map((p) => p.y));
+      const maxY = Math.max(...corners.map((p) => p.y));
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.28)';
+      ctx.lineWidth = 4;
+      for (let sx = minX - (maxY - minY); sx < maxX + (maxY - minY); sx += 14) {
+        ctx.beginPath();
+        ctx.moveTo(sx, minY);
+        ctx.lineTo(sx + (maxY - minY), maxY);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    traceFlat();
     ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
     ctx.lineWidth = isSelected ? 3 : 1.6;
     if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') ctx.setLineDash([5, 4]);
@@ -1051,25 +1153,15 @@ export function renderTabletopCanvas(
     ctx.lineWidth = unit.morale === 'shaken' ? 2.2 : 1.3;
     ctx.stroke();
 
-    // Label / 2.5D Miniature silhouette
+    // Clean base label + subtle directional facing chevron in 2.5D
     if (vp.is25d) {
-      drawMiniature25d(ctx, unit, m, mp.x, topY, rx, ry);
-      // Compact model number badge on the front edge of the base (unobstructed!)
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
-      const badgeW = Math.max(13, m.label.length * 6.5 + 5);
-      ctx.fillRect(mp.x - badgeW / 2, topY + ry * 0.28, badgeW, 11);
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 8.5px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(m.label, mp.x, topY + ry * 0.28 + 5.5);
-    } else {
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(m.label, mp.x, topY);
+      drawFacingChevron25d(ctx, unit, m, mp.x, topY, rx, ry);
     }
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(m.label, mp.x, topY);
 
     // Tough HP bar + high-contrast HP pill if maxWounds > 1
     if (m.maxWounds > 1) {
