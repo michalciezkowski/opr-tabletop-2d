@@ -812,6 +812,22 @@ Elites [3] Q3+ D3+ | 150pts | Tough(3)
       joinedSquad.models.every((m) => Math.hypot(m.x - apc.models[0].x, m.y - apc.models[0].y) <= 6.5),
     );
 
+    // Emergency evacuation from a DESTROYED transport wreck must place passengers within 6" of wreck (NOT at 0,0!)
+    joinedSquad.disembarkLimit = undefined;
+    apc.models[0].x = 42;
+    apc.models[0].y = 26;
+    embarkUnitInTransport(joinedSquad, apc);
+    apc.models[0].alive = false;
+    apc.activity = 'destroyed';
+    disembarkUnitFromTransport(joinedSquad, apc, [], 72, 48, units, true);
+    assert.equal(joinedSquad.embarkedInId, null);
+    assert.ok(
+      joinedSquad.models.every((m) => Math.hypot(m.x - 42, m.y - 26) <= 6.5),
+      'Pasazerowie z wraku musza pojawic sie w 6" od zniszczonego transportu, a nie w (0,0)',
+    );
+    apc.models[0].alive = true;
+    apc.activity = 'ready';
+
     // Auto-load AI transports works cleanly
     joinedSquad.disembarkLimit = undefined;
     autoLoadAiTransports(units);

@@ -17,9 +17,10 @@ import type {
 
 export function getUnitCentroid(unit: TabletopUnit): Vec2 {
   const alive = unit.models.filter((m) => m.alive);
-  if (alive.length === 0) return { x: 0, y: 0 };
-  const sum = alive.reduce((acc, m) => ({ x: acc.x + m.x, y: acc.y + m.y }), { x: 0, y: 0 });
-  return { x: sum.x / alive.length, y: sum.y / alive.length };
+  const pool = alive.length > 0 ? alive : unit.models;
+  if (pool.length === 0) return { x: 0, y: 0 };
+  const sum = pool.reduce((acc, m) => ({ x: acc.x + m.x, y: acc.y + m.y }), { x: 0, y: 0 });
+  return { x: sum.x / pool.length, y: sum.y / pool.length };
 }
 
 export function snapshotUnitStartPositions(unit: TabletopUnit): void {
@@ -749,6 +750,9 @@ export function disembarkUnitFromTransport(
     passenger.hasMoved = true;
   }
   regroupUnitFormation(passenger, terrains, tableW, tableH, 6, 1.0, allUnits);
+  if (isEmergency) {
+    snapshotUnitStartPositions(passenger);
+  }
 }
 
 /**
