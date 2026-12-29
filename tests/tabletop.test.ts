@@ -447,10 +447,12 @@ describe('combat engine & AI', () => {
       `Bases must not overlap (dist=${centerDist})`,
     );
 
-    // During Charge, normal ranged Pistol is blocked, but Assault Gun is allowed
+    // During Charge, normal ranged Pistol is blocked, but Assault Gun is allowed — and firing Assault first does NOT block Sword!
     u1.currentAction = 'charge';
     assert.equal(canUnitUseWeapon(u1, u1.weapons[1], []).ok, false); // Pistol
     assert.equal(canUnitUseWeapon(u1, u1.weapons[2], []).ok, true); // Assault Gun
+    u1.usedWeaponIds.push(u1.weapons[2].id); // fired Assault Gun (does NOT set attackKindUsed='ranged')
+    assert.equal(canUnitUseWeapon(u1, u1.weapons[0], []).ok, true); // Sword still allowed!
 
     // Counter-attack strikes back and marks defender as Fatigued -> next melee hits only on 6+
     const counter = resolveMeleeCounterAttack(u2, u1, [], () => 0.9);

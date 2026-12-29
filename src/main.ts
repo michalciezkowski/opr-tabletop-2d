@@ -1589,21 +1589,25 @@ function handleAction(action: string, el: HTMLElement): void {
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
       const res = resolveAutoAttack(plan, target);
       const isMelee = weapon.range === 0;
+      const isAssault = isAssaultWeapon(weapon);
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
       if (plan.limited) {
         attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
       }
-      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      // Assault counts as both ranged and melee — do not lock out melee weapons after firing Assault!
+      if (!isAssault) {
+        attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      }
       if (isMelee) {
         attacker.currentAction = 'charge';
         attacker.fatigued = true;
       }
-      // Auto-select next unused weapon of same kind (or Assault during melee)
+      // Auto-select next unused weapon (if Assault was used, allow melee or ranged)
       const nextWeapon = attacker.weapons.find(
         (w) =>
           canUnitUseWeapon(attacker, w, state.terrains).ok &&
-          ((w.range > 0) === !isMelee || (isMelee && isAssaultWeapon(w))),
+          (isAssault || (w.range > 0) === !isMelee || (isMelee && isAssaultWeapon(w))),
       );
       if (nextWeapon) state.selectedWeaponId = nextWeapon.id;
       const rollsText = [
@@ -1659,9 +1663,11 @@ function handleAction(action: string, el: HTMLElement): void {
       const selectedWeapon =
         attacker?.weapons.find((w) => w.id === state.selectedWeaponId) ?? attacker?.weapons[0];
       if (!attacker || !target || !selectedWeapon || attacker.side === target.side) return;
-      const isRanged = selectedWeapon.range > 0;
+      const isRanged = selectedWeapon.range > 0 && !isAssaultWeapon(selectedWeapon);
       const weaponsToFire = attacker.weapons.filter(
-        (w) => canUnitUseWeapon(attacker, w, state.terrains).ok && (w.range > 0) === isRanged,
+        (w) =>
+          canUnitUseWeapon(attacker, w, state.terrains).ok &&
+          (isAssaultWeapon(w) || (w.range > 0) === isRanged),
       );
       if (weaponsToFire.length === 0) return;
       pushUndo();
@@ -1737,12 +1743,15 @@ function handleAction(action: string, el: HTMLElement): void {
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
       const isMelee = weapon.range === 0;
+      const isAssault = isAssaultWeapon(weapon);
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
       if (plan.limited) {
         attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
       }
-      attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      if (!isAssault) {
+        attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
+      }
       if (isMelee) {
         attacker.currentAction = 'charge';
         attacker.fatigued = true;
