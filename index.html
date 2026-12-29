@@ -3584,6 +3584,7 @@ function scoreTargetForWeapon(
   weapon              ,
   los               ,
   objectives                   ,
+  attackerRole                       ,
 )         {
   const aliveCount = target.models.filter((m) => m.alive).length;
   if (aliveCount === 0) return -Infinity;
@@ -3602,6 +3603,15 @@ function scoreTargetForWeapon(
     else if (target.defense === 4) score += 8;
   }
 
+  // Role-based target preference:
+  // - Heavy units hunt tough/armored enemy centerpieces
+  // - Flankers prefer softer/backline targets & objective holders
+  if (attackerRole === 'heavy' && (target.tough >= 3 || target.defense <= 3)) {
+    score += 18;
+  } else if (attackerRole === 'flanker' && target.defense >= 4) {
+    score += 10;
+  }
+
   // Blast weapons prioritize multi-model squads
   if (weapon.blast > 0) {
     score += Math.min(aliveCount, weapon.blast) * 14 + aliveCount * 2;
@@ -3614,7 +3624,7 @@ function scoreTargetForWeapon(
       objectives.some((o) => distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.5),
   );
   if (nearObjective) {
-    score += 20;
+    score += attackerRole === 'flanker' ? 26 : 20;
   }
 
   return score;
@@ -3638,7 +3648,9 @@ function pickBestRangedTarget(
         enemy,
         los,
         inRange,
-        score: inRange ? scoreTargetForWeapon(enemy, weapon, los, state.objectives) : -Infinity,
+        score: inRange
+          ? scoreTargetForWeapon(enemy, weapon, los, state.objectives, attacker.role)
+          : -Infinity,
       };
     })
     .filter((c) => c.inRange)
@@ -3972,6 +3984,59 @@ function runAiActivation(
     return inCov > alive.length / 2;
   };
 
+  // Helper: find a reachable safe Cover/Trench spot within maxDist that advances toward `towardPoint`
+  const findNearbyCoverPoint = (
+    origin      ,
+    towardPoint             ,
+    maxDist        ,
+  )                                     => {
+    const safeCoverTerrains = state.terrains.filter(
+      (t) =>
+        (terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside')) &&
+        !terrainHasTrait(t, 'impassable') &&
+        !terrainHasTrait(t, 'dangerous'),
+    );
+    if (safeCoverTerrains.length === 0) return null;
+
+    const baseGoalDist = towardPoint ? distPoints(origin, towardPoint) : Infinity;
+    let best                                                    = null;
+
+    for (const ter of safeCoverTerrains) {
+      // Sample terrain center + point slightly pulled toward origin (helpful for long trenches)
+      const dx = origin.x - ter.x;
+      const dy = origin.y - ter.y;
+      const d = Math.hypot(dx, dy);
+      const pull = d > 1 ? Math.min(Math.max(ter.w, ter.h) * 0.25, d * 0.4) : 0;
+      const rawCandidates         = [
+        { x: ter.x, y: ter.y },
+        ...(pull > 0.5 ? [{ x: ter.x + (dx / d) * pull, y: ter.y + (dy / d) * pull }] : []),
+      ];
+      for (const raw of rawCandidates) {
+        if (!circleIntersectsTerrain(raw, leadRadius * 0.5, ter)) continue;
+        const freePt = findFreeFormationCenter(raw, unit, state);
+        if (!circleIntersectsTerrain(freePt, leadRadius * 0.65, ter)) continue;
+        const moveDist = computePathDistance(
+          origin,
+          freePt,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        );
+        if (moveDist < 0.8 || moveDist > maxDist + 0.15) continue;
+        const distToGoal = towardPoint ? distPoints(freePt, towardPoint) : 0;
+        // Prefer cover that moves us closer to (or doesn't retreat far from) our strategic goal
+        if (towardPoint && distToGoal > baseGoalDist + 3.0) continue;
+        const score = 100 - distToGoal * 1.4 - moveDist * 0.4;
+        if (!best || score > best.score) {
+          best = { pt: freePt, label: `osłona: ${ter.name}`, score };
+        }
+      }
+    }
+    return best ? { pt: best.pt, label: best.label } : null;
+  };
+
   // Helper: check if unit is already holding an AI-owned objective (within 3")
   const isHoldingObjective = ()          =>
     state.objectives.some(
@@ -3982,9 +4047,16 @@ function runAiActivation(
         ),
     );
 
-  // Choose strategic destination:
+  // Helper: check if unit is close to any objective (<= 6.5")
+  const isNearAnyObjective = ()          =>
+    state.objectives.some((o) => distPoints(centroid, o) <= 6.5);
+
+  // Choose strategic destination based on tactical role:
   // 1) Prefer uncaptured objectives WITHOUT another AI unit already on them (anti-traffic-jam)
-  // 2) Within those, prefer objectives in the unit's OWN lane/zone (Left / Center / Right) first!
+  // 2) Role lane preference:
+  //    - flanker -> side lanes (Left / Right flanks: lane 0 or 2)
+  //    - heavy   -> center lane (lane 1) to anchor the main push
+  //    - fire_support / objective -> own lane first
   // 3) Sort by real A* path distance around Blocking walls (not straight-line ruler distance!)
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
   const otherAiUnits = state.units.filter(
@@ -4010,8 +4082,17 @@ function runAiActivation(
   const unoccupiedOpenObjectives = openObjectives.filter((o) => !isObjOccupiedByOtherAi(o));
   const basePool =
     unoccupiedOpenObjectives.length > 0 ? unoccupiedOpenObjectives : openObjectives;
-  const sameLaneObjectives = basePool.filter((o) => getLane(o) === myLane);
-  const candidateObjectives = sameLaneObjectives.length > 0 ? sameLaneObjectives : basePool;
+
+  let rolePreferredObjectives                    = [];
+  if (unit.role === 'flanker') {
+    rolePreferredObjectives = basePool.filter((o) => getLane(o) === 0 || getLane(o) === 2);
+  } else if (unit.role === 'heavy') {
+    rolePreferredObjectives = basePool.filter((o) => getLane(o) === 1);
+  } else {
+    rolePreferredObjectives = basePool.filter((o) => getLane(o) === myLane);
+  }
+  const candidateObjectives =
+    rolePreferredObjectives.length > 0 ? rolePreferredObjectives : basePool;
 
   let goalPoint              = null;
   let goalLabel = '';
@@ -4332,12 +4413,14 @@ function runAiActivation(
     }
   }
 
-  // 2) HOLD & SHOOT only when unit is already in Cover (or holding an objective) AND Fire Support
-  //    AND advancing wouldn't bring additional shorter-range weapons into range.
-  //    If NOT in Cover and there is an uncaptured objective, prefer Advance toward the objective + shoot!
+  // 2) HOLD & SHOOT (Fire Support only):
+  //    Hold only when already in Cover AND near/holding an objective (or no open objectives remain)
+  //    AND advancing wouldn't unlock shorter-range weapons.
+  //    Otherwise in Rounds 1-3, Fire Support still advances up to 6" (seeking Cover!) to keep pressure & firing!
   const shouldHoldPosition =
     unit.role === 'fire_support' &&
-    (isUnitInCover() || isHoldingObjective() || openObjectives.length === 0);
+    isUnitInCover() &&
+    (isHoldingObjective() || isNearAnyObjective() || openObjectives.length === 0);
 
   if (
     rangedWeapons.length > 0 &&
@@ -4345,26 +4428,39 @@ function runAiActivation(
     enemies.length > 0 &&
     !needsAdvanceToMaximizeShooting()
   ) {
-    const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold', [centroid], rng);
+    const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold (osłona)', [centroid], rng);
     if (holdRes) {
       unit.currentAction = 'hold';
       return holdRes;
     }
   }
 
-  // 3) Advance toward enemy (if that unlocks shorter-range weapons!) or toward strategic goal
+  // 3) Role-aware Advance (up to 6"/advanceMax):
+  //    - fire_support & flanker actively step into nearby Cover/Trench along the way (in R1-R3)
+  //    - units with mixed weapon ranges advance toward enemy to bring shorter-range weapons into range
+  const wantsCoverMove =
+    !isFinalRound &&
+    !isUnitInCover() &&
+    (unit.role === 'fire_support' || unit.role === 'flanker');
+  const coverSpot = wantsCoverMove
+    ? findNearbyCoverPoint(centroid, goalPoint ?? (nearest ? getUnitCentroid(nearest.enemy) : null), Math.min(6, advanceMax))
+    : null;
+
+  const advanceCap = unit.role === 'fire_support' && !isFinalRound ? Math.min(6, advanceMax) : advanceMax;
   const advanceGoal =
     needsAdvanceToMaximizeShooting() && nearest
       ? { pt: getUnitCentroid(nearest.enemy), label: `${nearest.enemy.name} (zasięg broni)` }
-      : goalPoint
-        ? { pt: goalPoint, label: goalLabel }
-        : null;
+      : coverSpot
+        ? { pt: coverSpot.pt, label: coverSpot.label }
+        : goalPoint
+          ? { pt: goalPoint, label: goalLabel }
+          : null;
 
   if (advanceGoal) {
     const advPath = findPathAvoidingBlocking(
       centroid,
       advanceGoal.pt,
-      advanceMax,
+      advanceCap,
       leadRadius,
       state.terrains,
       state.tableWidth,
@@ -4386,6 +4482,26 @@ function runAiActivation(
         unit.currentAction = 'advance';
         return advRes;
       }
+    }
+
+    // Fire Support in Rounds 1-3 that stepped into Cover keeps its 6" tactical move rather than rushing out of cover,
+    // unless it didn't find Cover and has no target at all.
+    if (unit.role === 'fire_support' && !isFinalRound && coverSpot) {
+      unit.currentAction = 'advance';
+      unit.activity = 'activated';
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        action: 'advance',
+        movedPath: advPath,
+        targetId: null,
+        targetName: null,
+        weaponId: null,
+        attackPlan: null,
+        autoResolution: null,
+        needsManualRoll: false,
+        summary: `${unit.name} zajmuje pozycję w osłonie (${coverSpot.label}, Advance).`,
+      };
     }
 
     // No target in range after Advance -> upgrade to Rush

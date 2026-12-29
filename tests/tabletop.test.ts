@@ -928,4 +928,125 @@ Elites [3] Q3+ D3+ | 150pts | Tough(3)
     limUnit.usedLimitedWeaponIds.push(missile.id);
     assert.equal(canUnitUseWeapon(limUnit, missile, []).ok, false);
   });
+
+  it('role AI: fire_support wchodzi w osłonę (≤6") i strzela, flanker wybiera flankę, heavy środek', () => {
+    const fsAi = parseRosterToUnits(
+      `Support Gunner [1] Q4+ D4+ | 70pts |\nHeavy Rifle (30", A3, AP(1))`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const flankerAi = parseRosterToUnits(
+      `Fast Scout [1] Q4+ D4+ | 60pts | Fast, Scout\nCarbine (18", A2)`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const heavyAi = parseRosterToUnits(
+      `Heavy Walker [1] Q4+ D2+ | 220pts | Tough(12)\nCannon (24", A4, AP(2))`,
+      'ai',
+      'skirmish',
+      48,
+      48,
+    )[0];
+    const targetPlayer = parseRosterToUnits(
+      `Target Squad [3] Q4+ D4+ | 90pts |\n3x Rifle (24", A1)`,
+      'player',
+      'skirmish',
+      48,
+      48,
+    )[0];
+
+    assert.equal(fsAi.role, 'fire_support');
+    assert.equal(flankerAi.role, 'flanker');
+    assert.equal(heavyAi.role, 'heavy');
+
+    // Place Fire Support 4" away from a Cover ruin and 20" from enemy
+    fsAi.models[0].x = 24;
+    fsAi.models[0].y = 10;
+    targetPlayer.models.forEach((m, i) => {
+      m.x = 23 + i;
+      m.y = 32;
+    });
+    const coverRuin: TerrainPiece = {
+      id: 'cov-1',
+      name: 'Ruiny Osłony',
+      kind: 'cover',
+      shape: 'rect',
+      traits: ['cover'],
+      x: 24,
+      y: 14,
+      w: 5,
+      h: 4,
+      angle: 0,
+    };
+    const fsState: TabletopState = {
+      phase: 'play',
+      scale: 'skirmish',
+      tableWidth: 48,
+      tableHeight: 48,
+      round: 1,
+      maxRounds: 4,
+      turnSide: 'ai',
+      rollMode: 'auto',
+      dragMode: 'unit',
+      playerRosterRaw: '',
+      aiRosterRaw: '',
+      terrains: [coverRuin],
+      objectives: [{ id: 1, x: 24, y: 26, owner: 'neutral' }],
+      units: [fsAi, targetPlayer],
+      selectedUnitId: null,
+      selectedModelId: null,
+      targetUnitId: null,
+      selectedWeaponId: null,
+      selectedTerrainId: null,
+      showRanges: false,
+      showLos: false,
+      measureMode: false,
+      log: [],
+    };
+    const fsRes = runAiActivation(fsState, () => 0.9);
+    assert.ok(fsRes);
+    assert.equal(fsRes.action, 'advance');
+    assert.match(fsRes.summary, /osłona: Ruiny Osłony/);
+    assert.ok(fsAi.models[0].y >= 12 && fsAi.models[0].y <= 16.5);
+
+    // Flanker prefers side objective (#1 at x=8) over center (#2 at x=24) when enemy is out of range
+    targetPlayer.models.forEach((m, i) => {
+      m.x = 23 + i;
+      m.y = 44;
+    });
+    flankerAi.models[0].x = 20;
+    flankerAi.models[0].y = 8;
+    const flState: TabletopState = {
+      ...fsState,
+      terrains: [],
+      objectives: [
+        { id: 1, x: 8, y: 24, owner: 'neutral' },
+        { id: 2, x: 24, y: 24, owner: 'neutral' },
+      ],
+      units: [flankerAi, targetPlayer],
+    };
+    const flRes = runAiActivation(flState, () => 0.5);
+    assert.ok(flRes);
+    assert.match(flRes.summary, /znacznik #1/);
+
+    // Heavy prefers center objective (#2 at x=24) over side (#1 at x=8)
+    heavyAi.models[0].x = 14;
+    heavyAi.models[0].y = 8;
+    const hvState: TabletopState = {
+      ...fsState,
+      terrains: [],
+      objectives: [
+        { id: 1, x: 8, y: 24, owner: 'neutral' },
+        { id: 2, x: 24, y: 24, owner: 'neutral' },
+      ],
+      units: [heavyAi, targetPlayer],
+    };
+    const hvRes = runAiActivation(hvState, () => 0.5);
+    assert.ok(hvRes);
+    assert.match(hvRes.summary, /znacznik #2/);
+  });
 });
