@@ -30,6 +30,7 @@ import {
   computePathDistance,
   distBaseToBase,
   evaluateModelLOS,
+  evaluateUnitLOS,
   findPathAvoidingBlocking,
 } from '../src/geometry.ts';
 import { detectScaleFromRoster, parseRosterToUnits, parseWeaponsLine } from '../src/parser.ts';
@@ -656,6 +657,39 @@ describe('combat engine & AI', () => {
     const daOpen = { id: 'da', x: 20.5, y: 5, radius: 0.78 };
     assert.equal(evaluateModelLOS(vePeeking, daOpen, [cornerWall]).status, 'clear', 'VE widzi calego DA -> CLEAR');
     assert.equal(evaluateModelLOS(daOpen, vePeeking, [cornerWall]).status, 'cover', 'DA widzi <50% VE za rogiem -> COVER');
+
+    // Multi-model squad majority behind Sight Blocker (5 of 7 models hidden behind wall, 2 peeking) -> Cover (+1 Def)!
+    const onis = parseRosterToUnits(`ONIs [3] Q3+ D3+ | 200pts | Tough(3)\n3x Dual Gun-Fists (24", A3)`, 'ai', 'full', 72, 48)[0];
+    const sisters = parseRosterToUnits(`Assault Sisters [7] Q4+ D4+ | 180pts |\n7x Pistol (12", A1)`, 'player', 'full', 72, 48)[0];
+    onis.models[0].x = 24; onis.models[0].y = 10;
+    onis.models[1].x = 25.5; onis.models[1].y = 10;
+    onis.models[2].x = 27; onis.models[2].y = 10;
+    const bastionWall: TerrainPiece = {
+      id: 'bw',
+      name: 'Ściana Ruin',
+      kind: 'blocking',
+      shape: 'rect',
+      traits: ['impassable', 'sight_blocking'],
+      x: 20,
+      y: 26,
+      w: 8, // right edge at x = 24
+      h: 2,
+      angle: 0,
+    };
+    // 5 models behind bastionWall (x = 18..22.5), 2 models peeking right of wall (x = 25.5)
+    sisters.models[0].x = 18; sisters.models[0].y = 32;
+    sisters.models[1].x = 19.5; sisters.models[1].y = 32;
+    sisters.models[2].x = 21; sisters.models[2].y = 32;
+    sisters.models[3].x = 19; sisters.models[3].y = 33.5;
+    sisters.models[4].x = 21; sisters.models[4].y = 33.5;
+    sisters.models[5].x = 25.5; sisters.models[5].y = 31.5;
+    sisters.models[6].x = 25.5; sisters.models[6].y = 33;
+    const squadLos = evaluateUnitLOS(onis, sisters, [bastionWall], 24);
+    assert.equal(squadLos.status, 'cover', 'Wiekszosc oddzialu (5/7) za sciana powinna dac Cover');
+    assert.equal(squadLos.coverApplies, true);
+    const squadPlan = buildAttackPlan(onis, sisters, onis.weapons[0], [bastionWall]);
+    assert.equal(squadPlan.coverBonus, true);
+    assert.equal(squadPlan.defenseTarget, 3, 'D4+ z Coverem powinno dac 3+');
 
     // Blast(3) ignores Cover
     const flamerUnit = parseRosterToUnits(`Support [1] Q4+ D4+ | 60pts |\nFlamer (18", A1, Blast(3))`, 'player', 'skirmish', 48, 48)[0];

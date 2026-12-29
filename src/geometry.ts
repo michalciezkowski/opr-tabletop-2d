@@ -307,6 +307,11 @@ export function evaluateUnitLOS(
   let clearShooters = 0;
   let coverShooters = 0;
   const rays: LosRay[] = [];
+  const rank = (s: LosStatus) => (s === 'clear' ? 2 : s === 'cover' ? 1 : 0);
+  const targetBestStatus = new Map<string, LosStatus>();
+  for (const tgt of aliveTargets) {
+    targetBestStatus.set(tgt.id, 'blocked');
+  }
 
   for (const shooter of aliveShooters) {
     let bestRay: LosRay | null = null;
@@ -315,13 +320,16 @@ export function evaluateUnitLOS(
       if (ray.distance < minDistance) {
         minDistance = ray.distance;
       }
+      const prevTgtStatus = targetBestStatus.get(tgt.id) ?? 'blocked';
+      if (rank(ray.status) > rank(prevTgtStatus)) {
+        targetBestStatus.set(tgt.id, ray.status);
+      }
       if (weaponRange !== undefined && weaponRange > 0 && ray.distance > weaponRange + 0.05) {
         continue;
       }
       if (!bestRay) {
         bestRay = ray;
       } else {
-        const rank = (s: LosStatus) => (s === 'clear' ? 2 : s === 'cover' ? 1 : 0);
         if (
           rank(ray.status) > rank(bestRay.status) ||
           (rank(ray.status) === rank(bestRay.status) && ray.distance < bestRay.distance)
@@ -352,14 +360,14 @@ export function evaluateUnitLOS(
     };
   }
 
-  const anyCoverTerrains = terrains.filter(
-    (t) => terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside'),
-  );
-  const targetsInCover = aliveTargets.filter((t) =>
-    anyCoverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
+  // OPR v3.6 Core Rules (p. 12): If the majority (>50%) of living models in the target unit
+  // are inside Cover terrain or obscured/blocked behind a Sight Blocker, the unit gets Cover (+1 Def).
+  const protectedTargets = aliveTargets.filter(
+    (t) => (targetBestStatus.get(t.id) ?? 'blocked') !== 'clear',
   ).length;
   const coverApplies =
-    targetsInCover > aliveTargets.length / 2 || (coverShooters >= clearShooters && coverShooters > 0);
+    protectedTargets > aliveTargets.length / 2 ||
+    (coverShooters >= clearShooters && coverShooters > 0);
 
   return {
     status: coverApplies ? 'cover' : 'clear',
