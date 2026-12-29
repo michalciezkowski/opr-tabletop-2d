@@ -5,7 +5,7 @@ import {
   renderTabletopCanvas,
   screenToWorld,
 } from './canvas.ts';
-import type { CanvasOverlayState, ViewportTransform } from './canvas.ts';
+import type { CanvasOverlayState, ViewportTransform, VisualEffect } from './canvas.ts';
 import {
   applyWoundsToUnit,
   buildAttackPlan,
@@ -114,6 +114,76 @@ let dragObjId: number | null = null;
 let dragMoved = false;
 
 let lastLogCollapsed = false;
+let effectsRafId: number | null = null;
+
+function runEffectsAnimationLoop(): void {
+  if (effectsRafId !== null) return;
+  const tick = () => {
+    const now = performance.now();
+    const list = overlay.effects ?? [];
+    const alive = list.filter((ef) => now - ef.createdAt < ef.durationMs);
+    overlay.effects = alive;
+    redrawCanvas();
+    if (alive.length > 0) {
+      effectsRafId = requestAnimationFrame(tick);
+    } else {
+      effectsRafId = null;
+    }
+  };
+  effectsRafId = requestAnimationFrame(tick);
+}
+
+function spawnCombatEffects(
+  attacker: TabletopUnit,
+  target: TabletopUnit,
+  isMelee: boolean,
+  woundsDealt: number,
+  targetShakenNow = false,
+): void {
+  const from = getUnitCentroid(attacker);
+  const to = getUnitCentroid(target);
+  const now = performance.now();
+  const baseColor = attacker.side === 'player' ? '#38bdf8' : '#f97316';
+  const next: VisualEffect[] = [
+    ...(overlay.effects ?? []),
+    {
+      kind: isMelee ? 'melee' : 'tracer',
+      from,
+      to,
+      color: baseColor,
+      createdAt: now,
+      durationMs: 560,
+    },
+  ];
+  const killed = target.activity === 'destroyed';
+  const label = killed
+    ? woundsDealt > 0
+      ? `-${woundsDealt} HP 💀`
+      : '💀 ZNISZCZONA'
+    : woundsDealt > 0
+      ? `-${woundsDealt} HP${targetShakenNow ? ' • SHAKEN' : ''}`
+      : targetShakenNow
+        ? '⚠️ SHAKEN'
+        : 'PUDŁO';
+  const labelColor = killed
+    ? '#f87171'
+    : woundsDealt > 0
+      ? '#fca5a5'
+      : targetShakenNow
+        ? '#facc15'
+        : '#94a3b8';
+  next.push({
+    kind: 'floater',
+    from: to,
+    to,
+    color: labelColor,
+    text: label,
+    createdAt: now + 90,
+    durationMs: 1150,
+  });
+  overlay.effects = next;
+  runEffectsAnimationLoop();
+}
 
 function createInitialState(
   scale: GameScale,
@@ -2070,6 +2140,7 @@ function handleAction(action: string, el: HTMLElement): void {
         rollsText,
       );
       const woundsDealtNow = res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
+      let targetBecameShaken = false;
       const isPartOfMelee = isMelee || (isAssault && Boolean(attacker.pendingMelee?.targetId === target.id));
       if (isPartOfMelee) {
         const prevWounds =
@@ -2081,11 +2152,13 @@ function handleAction(action: string, el: HTMLElement): void {
       } else if (res.moraleTestNeeded && target.activity !== 'destroyed') {
         // Automatic Morale Test after shooting when target took casualties and is <= 50% strength
         const mRes = resolveMoraleTest(target, 'shooting');
+        targetBecameShaken = target.morale === 'shaken';
         addLog(target.side, mRes.summary);
       }
       evacuateDestroyedTransports();
       saveState();
       renderApp();
+      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken);
       return;
     }
     case 'execute-all-auto-attacks': {
@@ -2132,8 +2205,10 @@ function handleAction(action: string, el: HTMLElement): void {
           rollsText,
         );
       }
+      let targetBecameShaken = false;
       if (isRanged && anyShootingMorale && target.activity !== 'destroyed') {
         const mRes = resolveMoraleTest(target, 'shooting');
+        targetBecameShaken = target.morale === 'shaken';
         addLog(target.side, mRes.summary);
       }
       if (!isRanged) {
@@ -2148,6 +2223,7 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       saveState();
       renderApp();
+      spawnCombatEffects(attacker, target, !isRanged, totalAttackerWounds, targetBecameShaken);
       return;
     }
     case 'execute-manual-attack': {
@@ -2197,6 +2273,13 @@ function handleAction(action: string, el: HTMLElement): void {
       );
       saveState();
       renderApp();
+      spawnCombatEffects(
+        attacker,
+        target,
+        isMelee,
+        res.woundsAfterRegen * Math.max(1, plan.deadly || 1),
+        target.morale === 'shaken',
+      );
       return;
     }
     case 'run-ai': {
@@ -2223,6 +2306,22 @@ function handleAction(action: string, el: HTMLElement): void {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
+      if (result && result.targetId && !result.needsManualRoll) {
+        const aiAttacker = state.units.find((u) => u.id === result.unitId);
+        const aiTarget = state.units.find((u) => u.id === result.targetId);
+        if (aiAttacker && aiTarget) {
+          const woundsDealt =
+            (result.autoResolution?.woundsAfterRegen ?? 0) *
+            Math.max(1, result.attackPlan?.deadly || 1);
+          spawnCombatEffects(
+            aiAttacker,
+            aiTarget,
+            result.action === 'charge',
+            woundsDealt,
+            aiTarget.morale === 'shaken',
+          );
+        }
+      }
       return;
     }
     case 'end-round': {

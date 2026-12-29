@@ -6571,6 +6571,111 @@ function renderTabletopCanvas(
     ctx.fillText(label, mx, my);
     ctx.restore();
   }
+
+  // Short-lived animated combat feedback (tracers, melee slashes & floating damage/status pills)
+  if (overlay.effects && overlay.effects.length > 0) {
+    const now = performance.now();
+    for (const ef of overlay.effects) {
+      const elapsed = now - ef.createdAt;
+      if (elapsed < 0 || elapsed >= ef.durationMs) continue;
+      const t = elapsed / ef.durationMs;
+      const fade = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+
+      if (ef.kind === 'tracer') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
+        const ax = a.x;
+        const ay = a.y - lift;
+        const bx = b.x;
+        const by = b.y - lift;
+
+        ctx.save();
+        // Outer glow beam
+        ctx.globalAlpha = fade * 0.45;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Crisp inner tracer core
+        ctx.globalAlpha = fade * 0.95;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Moving bright bolt traveling from attacker -> target in first 55% of duration
+        const boltT = Math.min(1, t / 0.55);
+        const px = ax + (bx - ax) * boltT;
+        const py = ay + (by - ay) * boltT;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Impact flash ring at target
+        if (t > 0.3) {
+          const ringT = (t - 0.3) / 0.7;
+          ctx.globalAlpha = Math.max(0, (1 - ringT) * 0.85);
+          ctx.strokeStyle = ef.color;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(bx, by, 6 + ringT * 18, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (ef.kind === 'melee') {
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
+        const cx = b.x;
+        const cy = b.y - lift;
+        const r = 10 + t * 14;
+
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - r, cy - r * 0.7);
+        ctx.lineTo(cx + r, cy + r * 0.7);
+        ctx.moveTo(cx + r * 0.85, cy - r * 0.8);
+        ctx.lineTo(cx - r * 0.85, cy + r * 0.8);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.75, cy - r * 0.5);
+        ctx.lineTo(cx + r * 0.75, cy + r * 0.5);
+        ctx.stroke();
+        ctx.restore();
+      } else if (ef.kind === 'floater' && ef.text) {
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(22, vp.scale * 1.45) : 14;
+        const y = b.y - lift - t * 28;
+        const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = '800 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+        ctx.strokeText(ef.text, b.x, y);
+        ctx.fillStyle = ef.color;
+        ctx.fillText(ef.text, b.x, y);
+        ctx.restore();
+      }
+    }
+  }
 }
 
 /**
@@ -7319,6 +7424,76 @@ let dragObjId                = null;
 let dragMoved = false;
 
 let lastLogCollapsed = false;
+let effectsRafId                = null;
+
+function runEffectsAnimationLoop()       {
+  if (effectsRafId !== null) return;
+  const tick = () => {
+    const now = performance.now();
+    const list = overlay.effects ?? [];
+    const alive = list.filter((ef) => now - ef.createdAt < ef.durationMs);
+    overlay.effects = alive;
+    redrawCanvas();
+    if (alive.length > 0) {
+      effectsRafId = requestAnimationFrame(tick);
+    } else {
+      effectsRafId = null;
+    }
+  };
+  effectsRafId = requestAnimationFrame(tick);
+}
+
+function spawnCombatEffects(
+  attacker              ,
+  target              ,
+  isMelee         ,
+  woundsDealt        ,
+  targetShakenNow = false,
+)       {
+  const from = getUnitCentroid(attacker);
+  const to = getUnitCentroid(target);
+  const now = performance.now();
+  const baseColor = attacker.side === 'player' ? '#38bdf8' : '#f97316';
+  const next                 = [
+    ...(overlay.effects ?? []),
+    {
+      kind: isMelee ? 'melee' : 'tracer',
+      from,
+      to,
+      color: baseColor,
+      createdAt: now,
+      durationMs: 560,
+    },
+  ];
+  const killed = target.activity === 'destroyed';
+  const label = killed
+    ? woundsDealt > 0
+      ? `-${woundsDealt} HP 💀`
+      : '💀 ZNISZCZONA'
+    : woundsDealt > 0
+      ? `-${woundsDealt} HP${targetShakenNow ? ' • SHAKEN' : ''}`
+      : targetShakenNow
+        ? '⚠️ SHAKEN'
+        : 'PUDŁO';
+  const labelColor = killed
+    ? '#f87171'
+    : woundsDealt > 0
+      ? '#fca5a5'
+      : targetShakenNow
+        ? '#facc15'
+        : '#94a3b8';
+  next.push({
+    kind: 'floater',
+    from: to,
+    to,
+    color: labelColor,
+    text: label,
+    createdAt: now + 90,
+    durationMs: 1150,
+  });
+  overlay.effects = next;
+  runEffectsAnimationLoop();
+}
 
 function createInitialState(
   scale           ,
@@ -9275,6 +9450,7 @@ function handleAction(action        , el             )       {
         rollsText,
       );
       const woundsDealtNow = res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
+      let targetBecameShaken = false;
       const isPartOfMelee = isMelee || (isAssault && Boolean(attacker.pendingMelee?.targetId === target.id));
       if (isPartOfMelee) {
         const prevWounds =
@@ -9286,11 +9462,13 @@ function handleAction(action        , el             )       {
       } else if (res.moraleTestNeeded && target.activity !== 'destroyed') {
         // Automatic Morale Test after shooting when target took casualties and is <= 50% strength
         const mRes = resolveMoraleTest(target, 'shooting');
+        targetBecameShaken = target.morale === 'shaken';
         addLog(target.side, mRes.summary);
       }
       evacuateDestroyedTransports();
       saveState();
       renderApp();
+      spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken);
       return;
     }
     case 'execute-all-auto-attacks': {
@@ -9337,8 +9515,10 @@ function handleAction(action        , el             )       {
           rollsText,
         );
       }
+      let targetBecameShaken = false;
       if (isRanged && anyShootingMorale && target.activity !== 'destroyed') {
         const mRes = resolveMoraleTest(target, 'shooting');
+        targetBecameShaken = target.morale === 'shaken';
         addLog(target.side, mRes.summary);
       }
       if (!isRanged) {
@@ -9353,6 +9533,7 @@ function handleAction(action        , el             )       {
       }
       saveState();
       renderApp();
+      spawnCombatEffects(attacker, target, !isRanged, totalAttackerWounds, targetBecameShaken);
       return;
     }
     case 'execute-manual-attack': {
@@ -9402,6 +9583,13 @@ function handleAction(action        , el             )       {
       );
       saveState();
       renderApp();
+      spawnCombatEffects(
+        attacker,
+        target,
+        isMelee,
+        res.woundsAfterRegen * Math.max(1, plan.deadly || 1),
+        target.morale === 'shaken',
+      );
       return;
     }
     case 'run-ai': {
@@ -9428,6 +9616,22 @@ function handleAction(action        , el             )       {
       evacuateDestroyedTransports();
       saveState();
       renderApp();
+      if (result && result.targetId && !result.needsManualRoll) {
+        const aiAttacker = state.units.find((u) => u.id === result.unitId);
+        const aiTarget = state.units.find((u) => u.id === result.targetId);
+        if (aiAttacker && aiTarget) {
+          const woundsDealt =
+            (result.autoResolution?.woundsAfterRegen ?? 0) *
+            Math.max(1, result.attackPlan?.deadly || 1);
+          spawnCombatEffects(
+            aiAttacker,
+            aiTarget,
+            result.action === 'charge',
+            woundsDealt,
+            aiTarget.morale === 'shaken',
+          );
+        }
+      }
       return;
     }
     case 'end-round': {

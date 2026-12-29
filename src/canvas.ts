@@ -30,12 +30,23 @@ export interface ViewportTransform {
   is25d: boolean;
 }
 
+export interface VisualEffect {
+  kind: 'tracer' | 'melee' | 'floater';
+  from: Vec2;
+  to: Vec2;
+  color: string;
+  text?: string;
+  createdAt: number;
+  durationMs: number;
+}
+
 export interface CanvasOverlayState {
   measureStart: Vec2 | null;
   measureEnd: Vec2 | null;
   aiPath: Vec2[];
   hoverWorld: Vec2 | null;
   disembarkOrigin?: Vec2 | null;
+  effects?: VisualEffect[];
 }
 
 export function computeViewport(
@@ -1621,6 +1632,111 @@ export function renderTabletopCanvas(
     ctx.textBaseline = 'middle';
     ctx.fillText(label, mx, my);
     ctx.restore();
+  }
+
+  // Short-lived animated combat feedback (tracers, melee slashes & floating damage/status pills)
+  if (overlay.effects && overlay.effects.length > 0) {
+    const now = performance.now();
+    for (const ef of overlay.effects) {
+      const elapsed = now - ef.createdAt;
+      if (elapsed < 0 || elapsed >= ef.durationMs) continue;
+      const t = elapsed / ef.durationMs;
+      const fade = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+
+      if (ef.kind === 'tracer') {
+        const a = worldToScreen(ef.from, vp);
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
+        const ax = a.x;
+        const ay = a.y - lift;
+        const bx = b.x;
+        const by = b.y - lift;
+
+        ctx.save();
+        // Outer glow beam
+        ctx.globalAlpha = fade * 0.45;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Crisp inner tracer core
+        ctx.globalAlpha = fade * 0.95;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Moving bright bolt traveling from attacker -> target in first 55% of duration
+        const boltT = Math.min(1, t / 0.55);
+        const px = ax + (bx - ax) * boltT;
+        const py = ay + (by - ay) * boltT;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Impact flash ring at target
+        if (t > 0.3) {
+          const ringT = (t - 0.3) / 0.7;
+          ctx.globalAlpha = Math.max(0, (1 - ringT) * 0.85);
+          ctx.strokeStyle = ef.color;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(bx, by, 6 + ringT * 18, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (ef.kind === 'melee') {
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(10, vp.scale * 0.75) : 0;
+        const cx = b.x;
+        const cy = b.y - lift;
+        const r = 10 + t * 14;
+
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = ef.color;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - r, cy - r * 0.7);
+        ctx.lineTo(cx + r, cy + r * 0.7);
+        ctx.moveTo(cx + r * 0.85, cy - r * 0.8);
+        ctx.lineTo(cx - r * 0.85, cy + r * 0.8);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.75, cy - r * 0.5);
+        ctx.lineTo(cx + r * 0.75, cy + r * 0.5);
+        ctx.stroke();
+        ctx.restore();
+      } else if (ef.kind === 'floater' && ef.text) {
+        const b = worldToScreen(ef.to, vp);
+        const lift = vp.is25d ? Math.max(22, vp.scale * 1.45) : 14;
+        const y = b.y - lift - t * 28;
+        const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = '800 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+        ctx.strokeText(ef.text, b.x, y);
+        ctx.fillStyle = ef.color;
+        ctx.fillText(ef.text, b.x, y);
+        ctx.restore();
+      }
+    }
   }
 }
 
