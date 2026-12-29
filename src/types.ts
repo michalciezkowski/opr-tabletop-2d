@@ -27,6 +27,7 @@ export type TerrainTheme =
 export type DeploymentLayout = 'top_bottom' | 'left_right' | 'diagonal' | 'corners';
 
 export type AppPhase = 'setup' | 'terrain' | 'deploy' | 'play';
+export type ViewMode = '2d' | '2.5d';
 
 export type RollMode = 'auto' | 'manual';
 
@@ -101,6 +102,7 @@ export interface ModelToken {
   maxWounds: number;
   wounds: number;
   alive: boolean;
+  facing?: number; // radians: direction the miniature faces
 }
 
 export interface TabletopUnit {
@@ -216,5 +218,6 @@ export interface TabletopState {
   showRanges: boolean;
   showLos: boolean;
   measureMode: boolean;
+  viewMode?: ViewMode;
   log: CombatLogEntry[];
 }
