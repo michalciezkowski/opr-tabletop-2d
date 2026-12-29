@@ -536,7 +536,12 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
   const weaponOptions = unit.weapons
     .map((w) => {
-      const usedTag = usedIds.includes(w.id) ? ' [✓ Użyta]' : '';
+      const usedLimited = (unit.usedLimitedWeaponIds ?? []).includes(w.id);
+      const usedTag = usedLimited
+        ? ' [⛔ Limited — zużyta]'
+        : usedIds.includes(w.id)
+          ? ' [✓ Użyta]'
+          : '';
       const effCount = getEffectiveWeaponCount(unit, w);
       const countNote =
         unit.models.length > 1 && effCount !== w.count ? ` (${effCount}/${w.count} żywych)` : '';
@@ -545,15 +550,19 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       const noCarrier = effCount <= 0;
       const blockTag = isShaken
         ? ' [⛔ SHAKEN]'
-        : noCarrier
-          ? ' [⛔ 0 modeli]'
-          : rangedBlocked
-            ? isInMelee
-              ? ' [⛔ Szarża — tylko Assault/Wręcz]'
-              : ' [⛔ Rush — brak strzału]'
-            : '';
+        : usedLimited
+          ? ''
+          : noCarrier
+            ? ' [⛔ 0 modeli]'
+            : rangedBlocked
+              ? isInMelee
+                ? ' [⛔ Szarża — tylko Assault/Wręcz]'
+                : ' [⛔ Rush — brak strzału]'
+              : '';
       const disabledAttr =
-        isShaken || noCarrier || rangedBlocked ? 'disabled style="color:#64748b;"' : '';
+        isShaken || usedLimited || noCarrier || rangedBlocked
+          ? 'disabled style="color:#64748b;"'
+          : '';
       return `<option value="${escapeHtml(w.id)}" ${selectedWeapon?.id === w.id ? 'selected' : ''} ${disabledAttr}>${escapeHtml(w.raw)}${countNote}${usedTag}${blockTag}</option>`;
     })
     .join('');
@@ -561,6 +570,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
   const selectedWeaponGrayed = Boolean(
     selectedWeapon &&
       (isShaken ||
+        (unit.usedLimitedWeaponIds ?? []).includes(selectedWeapon.id) ||
         getEffectiveWeaponCount(unit, selectedWeapon) <= 0 ||
         (selectedWeapon.range > 0 && !isAssaultWeapon(selectedWeapon) && (isRushing || isInMelee))),
   );
@@ -1882,6 +1892,9 @@ function handleAction(action: string, el: HTMLElement): void {
         if (res.moraleTestNeeded) anyShootingMorale = true;
         attacker.hasAttacked = true;
         attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), w.id];
+        if (plan.limited) {
+          attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), w.id];
+        }
         attacker.attackKindUsed = isRanged ? 'ranged' : 'melee';
         const rollsText = [
           res.hitRolls ? `Trafienia: [${res.hitRolls.join(', ')}]` : '',

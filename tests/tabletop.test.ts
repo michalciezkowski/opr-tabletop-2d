@@ -746,5 +746,12 @@ Elites [3] Q3+ D3+ | 150pts | Tough(3)
     joinedSquad.disembarkLimit = undefined;
     autoLoadAiTransports(units);
     assert.ok(getTransportUsedSlots(apc, units) > 0);
+
+    // Limited weapon: once added to usedLimitedWeaponIds, stays blocked across rounds!
+    const limUnit = parseRosterToUnits(`Missile [1] Q4+ D4+ | 60pts |\nHunter Missile (36", A1, AP(3), Deadly(3), Limited)`, 'player', 'skirmish', 48, 48)[0];
+    const missile = limUnit.weapons[0];
+    assert.equal(canUnitUseWeapon(limUnit, missile, []).ok, true);
+    limUnit.usedLimitedWeaponIds.push(missile.id);
+    assert.equal(canUnitUseWeapon(limUnit, missile, []).ok, false);
   });
 });

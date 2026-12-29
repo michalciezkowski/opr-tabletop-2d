@@ -244,7 +244,8 @@ function fireAllRangedWeapons(
   path: Vec2[],
   rng: () => number,
 ): AiTurnResult | null {
-  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
+  const usedLimited = unit.usedLimitedWeaponIds ?? [];
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0 && !usedLimited.includes(w.id));
   if (rangedWeapons.length === 0) return null;
 
   const usablePairs: Array<{ weapon: ParsedWeapon; target: TabletopUnit; plan: AttackPlan }> = [];
@@ -295,6 +296,9 @@ function fireAllRangedWeapons(
     const plan = buildAttackPlan(unit, actualTarget, weapon, state.terrains, state.units);
     const res = resolveAutoAttack(plan, actualTarget, rng);
     unit.usedWeaponIds.push(weapon.id);
+    if (plan.limited) {
+      unit.usedLimitedWeaponIds = [...(unit.usedLimitedWeaponIds ?? []), weapon.id];
+    }
     unit.attackKindUsed = 'ranged';
     let moraleSuffix = '';
     if (res.moraleTestNeeded && actualTarget.activity !== 'destroyed') {
@@ -396,8 +400,9 @@ export function runAiActivation(
   const advanceMax = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const rushMax = getEffectiveMaxMove(unit, 'rush', state.terrains);
 
-  const rangedWeapons = unit.weapons.filter((w) => w.range > 0);
-  const meleeWeapons = unit.weapons.filter((w) => w.range === 0);
+  const usedLimited = unit.usedLimitedWeaponIds ?? [];
+  const rangedWeapons = unit.weapons.filter((w) => w.range > 0 && !usedLimited.includes(w.id));
+  const meleeWeapons = unit.weapons.filter((w) => w.range === 0 && !usedLimited.includes(w.id));
   const assaultWeapons = rangedWeapons.filter((w) => isAssaultWeapon(w));
   const nearest = findNearestEnemy(unit, enemies);
 
@@ -606,6 +611,9 @@ export function runAiActivation(
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         unit.usedWeaponIds.push(cw.id);
+        if (plan.limited) {
+          unit.usedLimitedWeaponIds = [...(unit.usedLimitedWeaponIds ?? []), cw.id];
+        }
         unit.attackKindUsed = 'melee';
         chargeSummaries.push(res.summary);
         if (res.hitRolls) rollDetails.push(`${cw.name}: [${res.hitRolls.join(', ')}]`);
