@@ -2,7 +2,7 @@ import {
   computePathDistance,
   distBaseToBase,
   distPoints,
-  movementCrossesTerrainKind,
+  movementCrossesTerrainTrait,
   resolveBlockingCollision,
 } from './geometry.ts';
 import { getUnitMaxMove, unitHasRule } from './parser.ts';
@@ -273,11 +273,12 @@ export function moveUnitOrModel(
   tableH: number,
   maxMoveRadius?: number,
   allUnits: TabletopUnit[] = [],
-): { enteredDifficult: boolean; enteredDangerous: boolean } {
+): { enteredDifficult: boolean; enteredDangerous: boolean; enteredUnstable: boolean } {
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
   let enteredDifficult = false;
   let enteredDangerous = false;
+  let enteredUnstable = false;
 
   const targets = modelId
     ? unit.models.filter((m) => m.alive && m.id === modelId)
@@ -322,12 +323,15 @@ export function moveUnitOrModel(
     if (
       !isFlying &&
       !isStrider &&
-      movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'difficult')
+      movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'difficult')
     ) {
       enteredDifficult = true;
     }
-    if (!isFlying && movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'dangerous')) {
+    if (!isFlying && movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'dangerous')) {
       enteredDangerous = true;
+    }
+    if (!isFlying && movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'unstable')) {
+      enteredUnstable = true;
     }
     m.x = finalPos.x;
     m.y = finalPos.y;
@@ -339,7 +343,7 @@ export function moveUnitOrModel(
   }
 
   unit.hasMoved = true;
-  return { enteredDifficult, enteredDangerous };
+  return { enteredDifficult, enteredDangerous, enteredUnstable };
 }
 
 /**
@@ -450,9 +454,36 @@ export function getEffectiveMaxMove(
   const inDifficult = unit.models.some(
     (m) =>
       m.alive &&
-      movementCrossesTerrainKind({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
+      movementCrossesTerrainTrait({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
   );
   return inDifficult ? Math.min(base, 6) : base;
+}
+
+export function unitIsInTerrainTrait(
+  unit: TabletopUnit,
+  terrains: TerrainPiece[],
+  trait: 'dangerous' | 'unstable' | 'difficult',
+): boolean {
+  return unit.models.some(
+    (m) =>
+      m.alive &&
+      movementCrossesTerrainTrait({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, trait),
+  );
+}
+
+/**
+ * Records which side finished activating all of its living units first in the current round
+ * (OPR v3.6 p. 7: that side gets the first turn in the next round).
+ */
+export function recordFirstFinishedSide(state: TabletopState): void {
+  if (state.firstFinishedSide !== null) return;
+  for (const side of ['player', 'ai'] as const) {
+    const living = state.units.filter((u) => u.side === side && u.activity !== 'destroyed');
+    if (living.length > 0 && living.every((u) => u.activity === 'activated')) {
+      state.firstFinishedSide = side;
+      return;
+    }
+  }
 }
 
 export function canEndRound(state: TabletopState): boolean {
@@ -465,6 +496,8 @@ export function advanceToNextRound(state: TabletopState): string {
   const changes = updateObjectiveOwnership(state.objectives, state.units);
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  state.playerVp = (state.playerVp ?? 0) + playerObj;
+  state.aiVp = (state.aiVp ?? 0) + aiObj;
   const finishedRound = state.round;
   const changesText = changes.length > 0 ? ` Zmiany: ${changes.join(', ')}.` : '';
 
@@ -477,11 +510,15 @@ export function advanceToNextRound(state: TabletopState): string {
     u.hasAttacked = false;
     u.usedWeaponIds = [];
     u.attackKindUsed = null;
+    u.dangerousTestedThisActivation = false;
     snapshotUnitStartPositions(u);
   }
 
   state.round += 1;
-  state.turnSide = 'player';
+  // OPR v3.6 p. 7: player who finished activating first last round goes first next round
+  const nextStarter = state.firstFinishedSide ?? 'player';
+  state.turnSide = nextStarter;
+  state.firstFinishedSide = null;
   state.selectedUnitId = null;
   state.selectedModelId = null;
   state.targetUnitId = null;
@@ -493,11 +530,16 @@ export function advanceToNextRound(state: TabletopState): string {
         ? '🏆 Zwycięstwo Gracza!'
         : aiObj > playerObj
           ? '🤖 Zwycięstwo AI!'
-          : '🤝 Remis!';
-    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Wynik znaczników — Gracz: ${playerObj}, AI: ${aiObj}. ${verdict}`;
+          : state.playerVp > state.aiVp
+            ? '🏆 Zwycięstwo Gracza (na VP)!'
+            : state.aiVp > state.playerVp
+              ? '🤖 Zwycięstwo AI (na VP)!'
+              : '🤝 Remis!';
+    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). ${verdict}`;
   }
 
-  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+  const starterLabel = nextStarter === 'player' ? '🔵 Gracz' : '🔴 AI';
+  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). Rundę ${state.round} zaczyna: ${starterLabel}.`;
 }
 
 /**

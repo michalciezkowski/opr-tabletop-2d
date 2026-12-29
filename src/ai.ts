@@ -14,6 +14,7 @@ import {
   distPoints,
   evaluateUnitLOS,
   findPathAvoidingBlocking,
+  terrainHasTrait,
 } from './geometry.ts';
 import {
   evictUnitFromBlocking,
@@ -169,7 +170,7 @@ function findFreeFormationCenter(
   const radius = alive[0].radius;
   const formationRadius = Math.max(radius + 0.5, Math.sqrt(alive.length) * radius * 1.15);
   const otherUnits = state.units.filter((u) => u.id !== unit.id && u.activity !== 'destroyed');
-  const blockers = state.terrains.filter((t) => t.kind === 'blocking');
+  const blockers = state.terrains.filter((t) => terrainHasTrait(t, 'impassable'));
 
   const isSpotFree = (pt: Vec2): boolean => {
     if (
@@ -404,11 +405,13 @@ export function runAiActivation(
     return total;
   };
 
-  // Helper: check if most living models of this unit are currently standing in Cover
+  // Helper: check if most living models of this unit are currently standing in Cover (or Trench)
   const isUnitInCover = (): boolean => {
     const alive = unit.models.filter((m) => m.alive);
     if (alive.length === 0) return false;
-    const coverTerrains = state.terrains.filter((t) => t.kind === 'cover');
+    const coverTerrains = state.terrains.filter(
+      (t) => terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside'),
+    );
     const inCov = alive.filter((m) =>
       coverTerrains.some((ter) => circleIntersectsTerrain({ x: m.x, y: m.y }, m.radius * 0.5, ter)),
     ).length;

@@ -28,14 +28,38 @@ function distPoints(a      , b      )         {
 /**
  * Edge-to-edge distance between two circular bases in inches (clamped to >= 0).
  */
-function distBaseToBase(a                                        , b                                        )         {
+function distBaseToBase(
+  a                                        ,
+  b                                        ,
+)         {
   return Math.max(0, Math.hypot(b.x - a.x, b.y - a.y) - a.radius - b.radius);
 }
 
 /**
- * Transforms a world-space point into the terrain rectangle's local space
- * (centered at 0,0, axis-aligned with half-extents w/2, h/2).
+ * Returns the effective traits of a terrain piece (backwards compatible with legacy saves without traits[]).
  */
+function getTerrainTraits(terrain              )                 {
+  if (Array.isArray(terrain.traits) && terrain.traits.length > 0) {
+    return terrain.traits;
+  }
+  switch (terrain.kind) {
+    case 'blocking':
+      return ['impassable', 'sight_blocking'];
+    case 'cover':
+      return ['cover'];
+    case 'difficult':
+      return ['difficult'];
+    case 'dangerous':
+      return ['dangerous'];
+    default:
+      return [];
+  }
+}
+
+function terrainHasTrait(terrain              , trait              )          {
+  return getTerrainTraits(terrain).includes(trait);
+}
+
 function worldToTerrainLocal(pt      , terrain              )       {
   const dx = pt.x - terrain.x;
   const dy = pt.y - terrain.y;
@@ -58,7 +82,15 @@ function terrainLocalToWorld(local      , terrain              )       {
   };
 }
 
+function getCircleRadius(terrain              )         {
+  return Math.max(0.5, (terrain.w + terrain.h) / 4);
+}
+
 function pointInTerrain(pt      , terrain              )          {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain);
+    return distPoints(pt, terrain) <= r + EPS;
+  }
   const local = worldToTerrainLocal(pt, terrain);
   return Math.abs(local.x) <= terrain.w / 2 + EPS && Math.abs(local.y) <= terrain.h / 2 + EPS;
 }
@@ -68,6 +100,10 @@ function circleIntersectsTerrain(
   radius        ,
   terrain              ,
 )          {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain) + radius;
+    return distPoints(center, terrain) < r - EPS;
+  }
   const local = worldToTerrainLocal(center, terrain);
   const hw = terrain.w / 2;
   const hh = terrain.h / 2;
@@ -79,13 +115,27 @@ function circleIntersectsTerrain(
 }
 
 /**
- * Slab-method line segment vs rotated rectangle intersection test.
+ * Line segment vs terrain (rotated rectangle OR circle) intersection test.
  */
 function segmentIntersectsTerrain(
   a      ,
   b      ,
   terrain              ,
 )          {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < EPS) return distPoints(a, terrain) <= r + EPS;
+    const t = Math.max(
+      0,
+      Math.min(1, ((terrain.x - a.x) * dx + (terrain.y - a.y) * dy) / lenSq),
+    );
+    const closest = { x: a.x + t * dx, y: a.y + t * dy };
+    return distPoints(closest, terrain) <= r + EPS;
+  }
+
   const la = worldToTerrainLocal(a, terrain);
   const lb = worldToTerrainLocal(b, terrain);
   const dx = lb.x - la.x;
@@ -122,10 +172,11 @@ function segmentIntersectsTerrain(
 }
 
 /**
- * Evaluates LOS from one model to another against all terrain pieces.
- * - Any 'blocking' terrain intersected -> 'blocked'
- * - Otherwise, if target is inside 'cover' or 'difficult' (forest/ruins) or ray crosses 'cover' -> 'cover'
- * - Otherwise -> 'clear'
+ * Evaluates LOS from one model to another against multi-trait OPR v3.6 terrains:
+ * - 'sight_blocking': blocks LOS completely
+ * - 'dense': allows LOS INTO and OUT OF terrain, but blocks shooting THROUGH to the other side!
+ * - 'cover': grants +1 Def if target is inside OR ray passes through (when shooter isn't inside same terrain)
+ * - 'cover_inside' (Trenches): grants +1 Def ONLY if target's base is inside the terrain (NOT behind it!)
  */
 function evaluateModelLOS(
   shooter                                               ,
@@ -136,7 +187,6 @@ function evaluateModelLOS(
   const to       = { x: target.x, y: target.y };
   const distance = distBaseToBase(shooter, target);
 
-  // Check center-to-center plus slight tangent offsets so edge-peeking works naturally
   const angle = Math.atan2(to.y - from.y, to.x - from.x);
   const perpX = -Math.sin(angle);
   const perpY = Math.cos(angle);
@@ -152,29 +202,45 @@ function evaluateModelLOS(
     ],
   ];
 
-  const blockingTerrains = terrains.filter((t) => t.kind === 'blocking');
-  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+  const sightBlockers = terrains.filter((t) => terrainHasTrait(t, 'sight_blocking'));
+  const denseTerrains = terrains.filter((t) => terrainHasTrait(t, 'dense'));
+  const coverTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover'));
+  const coverInsideTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover_inside'));
 
   let bestStatus            = 'blocked';
   let bestFrom = from;
   let bestTo = to;
 
   for (const [sFrom, sTo] of samplePairs) {
-    const isBlocked = blockingTerrains.some((t) => segmentIntersectsTerrain(sFrom, sTo, t));
-    if (isBlocked) {
+    if (sightBlockers.some((t) => segmentIntersectsTerrain(sFrom, sTo, t))) {
       continue;
     }
+    // Dense terrain: can see into/out of it, but NOT through it to the other side
+    const blockedByDense = denseTerrains.some(
+      (t) =>
+        !pointInTerrain(from, t) &&
+        !pointInTerrain(to, t) &&
+        segmentIntersectsTerrain(sFrom, sTo, t),
+    );
+    if (blockedByDense) {
+      continue;
+    }
+
+    const targetInCoverInside = coverInsideTerrains.some((t) =>
+      circleIntersectsTerrain(to, target.radius * 0.5, t),
+    );
     const targetInCover = coverTerrains.some((t) =>
       circleIntersectsTerrain(to, target.radius * 0.5, t),
     );
     const rayCrossesCover = coverTerrains.some((t) => {
-      // Shooting OUT of cover you stand in does not grant cover to the enemy
       if (pointInTerrain(from, t) && !pointInTerrain(to, t)) {
         return false;
       }
       return segmentIntersectsTerrain(sFrom, sTo, t);
     });
-    const status            = targetInCover || rayCrossesCover ? 'cover' : 'clear';
+
+    const status            =
+      targetInCoverInside || targetInCover || rayCrossesCover ? 'cover' : 'clear';
     if (status === 'clear') {
       bestStatus = 'clear';
       bestFrom = sFrom;
@@ -198,10 +264,6 @@ function evaluateModelLOS(
   };
 }
 
-/**
- * Evaluates LOS from an entire attacking unit to a target unit.
- * In OPR, if most target models are in/behind cover, the target unit gets Cover (+1 Def).
- */
 function evaluateUnitLOS(
   attacker              ,
   target              ,
@@ -272,13 +334,14 @@ function evaluateUnitLOS(
     };
   }
 
-  // Cover applies if most visible shots hit cover (or target unit is mostly inside cover)
-  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+  const anyCoverTerrains = terrains.filter(
+    (t) => terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside'),
+  );
   const targetsInCover = aliveTargets.filter((t) =>
-    coverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
+    anyCoverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
   ).length;
   const coverApplies =
-    targetsInCover > aliveTargets.length / 2 || coverShooters >= clearShooters && coverShooters > 0;
+    targetsInCover > aliveTargets.length / 2 || (coverShooters >= clearShooters && coverShooters > 0);
 
   return {
     status: coverApplies ? 'cover' : 'clear',
@@ -290,11 +353,6 @@ function evaluateUnitLOS(
   };
 }
 
-/**
- * Checks OPR unit coherency:
- * - Each model must be within 1" (base-to-base) of at least one other model in the unit
- * - All models must be within 9" of every other model (for multi-model units)
- */
 function checkUnitCoherency(unit              )   
                     
                            
@@ -326,7 +384,7 @@ function checkUnitCoherency(unit              )
 }
 
 /**
- * Clamps a position inside table bounds and pushes it outside any 'blocking' terrain.
+ * Clamps a position inside table bounds and pushes it outside any 'impassable' terrain (rect or circle).
  */
 function resolveBlockingCollision(
   pt      ,
@@ -343,22 +401,35 @@ function resolveBlockingCollision(
     return { x, y };
   }
 
-  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   for (let iter = 0; iter < 3; iter++) {
     for (const terrain of blockers) {
       if (!circleIntersectsTerrain({ x, y }, radius, terrain)) continue;
+
+      if (terrain.shape === 'circle') {
+        const tr = getCircleRadius(terrain);
+        const dx = x - terrain.x;
+        const dy = y - terrain.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = tr + radius + 0.05;
+        const nx = dist > EPS ? dx / dist : 1;
+        const ny = dist > EPS ? dy / dist : 0;
+        x = Math.max(radius, Math.min(tableW - radius, terrain.x + nx * minDist));
+        y = Math.max(radius, Math.min(tableH - radius, terrain.y + ny * minDist));
+        continue;
+      }
+
       const local = worldToTerrainLocal({ x, y }, terrain);
       const hw = terrain.w / 2;
       const hh = terrain.h / 2;
       const clampedX = Math.max(-hw, Math.min(hw, local.x));
       const clampedY = Math.max(-hh, Math.min(hh, local.y));
-      let dx = local.x - clampedX;
-      let dy = local.y - clampedY;
+      const dx = local.x - clampedX;
+      const dy = local.y - clampedY;
       const dist = Math.hypot(dx, dy);
 
       let pushedLocal      ;
       if (dist < EPS) {
-        // Center is inside rectangle: push out via nearest edge
         const penX = hw - Math.abs(local.x);
         const penY = hh - Math.abs(local.y);
         if (penX < penY) {
@@ -388,18 +459,15 @@ function resolveBlockingCollision(
   return { x, y };
 }
 
-/**
- * Checks whether a movement segment crosses any terrain of a given kind.
- */
-function movementCrossesTerrainKind(
+function movementCrossesTerrainTrait(
   from      ,
   to      ,
   radius        ,
   terrains                ,
-  kind                      ,
+  trait              ,
 )          {
   return terrains
-    .filter((t) => t.kind === kind)
+    .filter((t) => terrainHasTrait(t, trait))
     .some(
       (t) =>
         segmentIntersectsTerrain(from, to, t) ||
@@ -407,9 +475,25 @@ function movementCrossesTerrainKind(
     );
 }
 
+/** Backwards-compatible wrapper for checking legacy TerrainKind */
+function movementCrossesTerrainKind(
+  from      ,
+  to      ,
+  radius        ,
+  terrains                ,
+  kind                      ,
+)          {
+  const traitMap                                             = {
+    blocking: 'impassable',
+    cover: 'cover',
+    difficult: 'difficult',
+    dangerous: 'dangerous',
+  };
+  return movementCrossesTerrainTrait(from, to, radius, terrains, traitMap[kind]);
+}
+
 /**
- * Lightweight A* pathfinder on a 2" grid (with 8-directional movement) so AI units
- * cleanly navigate around 'blocking' terrain instead of getting stuck on walls.
+ * Lightweight A* pathfinder on a 2" grid around 'impassable' terrains.
  */
 function findPathAvoidingBlocking(
   from      ,
@@ -423,9 +507,8 @@ function findPathAvoidingBlocking(
 )         {
   if (maxDistance <= 0.05) return [from];
 
-  const blockers = ignoreBlocking ? [] : terrains.filter((t) => t.kind === 'blocking');
+  const blockers = ignoreBlocking ? [] : terrains.filter((t) => terrainHasTrait(t, 'impassable'));
 
-  // Fast path: straight line has no blocking obstacle
   const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
   if (directClear) {
     const d = distPoints(from, to);
@@ -440,7 +523,6 @@ function findPathAvoidingBlocking(
     return [from, resolveBlockingCollision(step, radius, terrains, tableW, tableH, ignoreBlocking)];
   }
 
-  // Grid A* (cell size 2")
   const cell = 2;
   const cols = Math.ceil(tableW / cell);
   const rows = Math.ceil(tableH / cell);
@@ -531,7 +613,6 @@ function findPathAvoidingBlocking(
     }
   }
 
-  // Reconstruct path
   const rawWaypoints         = [];
   let cur = bestNode;
   while (cur !== -1 && cur !== startK) {
@@ -545,7 +626,6 @@ function findPathAvoidingBlocking(
     rawWaypoints[rawWaypoints.length - 1] = to;
   }
 
-  // Clip path to maxDistance
   const result         = [from];
   let spent = 0;
   let prev = from;
@@ -574,11 +654,6 @@ function findPathAvoidingBlocking(
   return result;
 }
 
-/**
- * Computes actual travel distance between two points:
- * - Straight-line if Flying (ignoreBlocking) or if no Blocking terrain lies on the segment.
- * - Shortest A* path length around Blocking obstacles otherwise.
- */
 function computePathDistance(
   from      ,
   to      ,
@@ -590,7 +665,7 @@ function computePathDistance(
 )         {
   const direct = distPoints(from, to);
   if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
-  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
     return direct;
   }
@@ -940,6 +1015,7 @@ function parseRosterToUnits(
       hasMoved: false,
       hasAttacked: false,
       usedWeaponIds: [],
+      usedLimitedWeaponIds: [],
       attackKindUsed: null,
     };
   });
@@ -969,7 +1045,7 @@ const TERRAIN_META
   = {
   blocking: {
     label: 'Blocking / Ściana',
-    shortDesc: 'Blokuje LOS i ruch (Impassable)',
+    shortDesc: 'Impassable + blokuje LOS',
     fill: 'rgba(71, 85, 105, 0.88)',
     stroke: '#cbd5e1',
     badge: '🧱',
@@ -977,7 +1053,7 @@ const TERRAIN_META
   cover: {
     label: 'Cover / Osłona',
     shortDesc: '+1 Defense przy ostrzale',
-    fill: 'rgba(217, 119, 6, 0.38)',
+    fill: 'rgba(217, 119, 6, 0.36)',
     stroke: '#f59e0b',
     badge: '🛡️',
   },
@@ -990,35 +1066,76 @@ const TERRAIN_META
   },
   dangerous: {
     label: 'Dangerous / Zagrożenie',
-    shortDesc: 'Test na 1 przy wejściu (rana)',
+    shortDesc: 'Auto-test Dangerous na 1 przy wejściu',
     fill: 'rgba(220, 38, 38, 0.34)',
     stroke: '#f87171',
     badge: '☢️',
   },
 };
 
+const TERRAIN_TRAIT_LABELS                               = {
+  impassable: 'Impassable',
+  sight_blocking: 'Blokuje LOS',
+  cover: 'Cover (+1 Def)',
+  cover_inside: 'Okop (Cover tylko w środku)',
+  difficult: 'Difficult (maks. 6")',
+  dense: 'Dense (nie widać na wylot)',
+  dangerous: 'Dangerous (test na 1)',
+  unstable: 'Unstable (Dangerous >6")',
+};
+
+const TERRAIN_THEMES                                                           = [
+  { id: 'balanced', label: '⚖️ Klasyczny Zbalansowany', desc: 'Miks budynków, barykad, lasów i stref zagrożenia' },
+  { id: 'verdun', label: '🪖 Okopy (Verdun)', desc: 'Linie okopów (Cover tylko w środku), kratery i drut kolczasty' },
+  { id: 'space_hulk', label: '🚀 Korytarze (Space Hulk)', desc: 'Ciasne grodzie, wąskie przejścia i reaktory' },
+  { id: 'jungle', label: '🌴 Dżungla', desc: 'Okrągłe placki gęstego lasu (Dense+Cover+Difficult) i skały' },
+  { id: 'military_base', label: '🏰 Baza Wojskowa', desc: 'Linie murów, bunkry, stanowiska obronne i pola minowe' },
+  { id: 'city', label: '🏙️ Dzielnica Miasta', desc: 'Siatka budynków z ulicami, ruiny (Unstable+Cover) i barykady' },
+];
+
+const DEPLOYMENT_LAYOUTS                                                 = [
+  { id: 'top_bottom', label: '↕️ Góra / Dół (klasyczne 12")' },
+  { id: 'left_right', label: '↔️ Lewa / Prawa (krótkie krawędzie)' },
+  { id: 'diagonal', label: '⤢ Skośne (po przekątnej)' },
+  { id: 'corners', label: '◰ Narożniki (przeciwległe ćwiartki)' },
+];
+
+function formatTerrainTraits(terrain              )         {
+  const traits = terrain.traits ?? [];
+  return traits.map((t) => TERRAIN_TRAIT_LABELS[t]).join(' • ');
+}
+
 function getTableDimensions(scale           )                                    {
   return scale === 'full' ? { width: 72, height: 48 } : { width: 48, height: 48 };
 }
 
-function createDefaultObjectives(scale           )                    {
+function createDefaultObjectives(
+  scale           ,
+  terrains                 = [],
+)                    {
   const { width, height } = getTableDimensions(scale);
-  if (scale === 'skirmish') {
-    return [
-      { id: 1, x: width * 0.25, y: height * 0.5, owner: 'neutral' },
-      { id: 2, x: width * 0.5, y: height * 0.32, owner: 'neutral' },
-      { id: 3, x: width * 0.5, y: height * 0.68, owner: 'neutral' },
-      { id: 4, x: width * 0.75, y: height * 0.5, owner: 'neutral' },
-    ];
-  }
-  return [
-    { id: 1, x: width * 0.2, y: height * 0.35, owner: 'neutral' },
-    { id: 2, x: width * 0.5, y: height * 0.3, owner: 'neutral' },
-    { id: 3, x: width * 0.8, y: height * 0.35, owner: 'neutral' },
-    { id: 4, x: width * 0.2, y: height * 0.65, owner: 'neutral' },
-    { id: 5, x: width * 0.5, y: height * 0.7, owner: 'neutral' },
-    { id: 6, x: width * 0.8, y: height * 0.65, owner: 'neutral' },
-  ];
+  const raw                    =
+    scale === 'skirmish'
+      ? [
+          { id: 1, x: width * 0.25, y: height * 0.5, owner: 'neutral' },
+          { id: 2, x: width * 0.5, y: height * 0.32, owner: 'neutral' },
+          { id: 3, x: width * 0.5, y: height * 0.68, owner: 'neutral' },
+          { id: 4, x: width * 0.75, y: height * 0.5, owner: 'neutral' },
+        ]
+      : [
+          { id: 1, x: width * 0.22, y: height * 0.34, owner: 'neutral' },
+          { id: 2, x: width * 0.5, y: height * 0.3, owner: 'neutral' },
+          { id: 3, x: width * 0.78, y: height * 0.34, owner: 'neutral' },
+          { id: 4, x: width * 0.22, y: height * 0.66, owner: 'neutral' },
+          { id: 5, x: width * 0.5, y: height * 0.7, owner: 'neutral' },
+          { id: 6, x: width * 0.78, y: height * 0.66, owner: 'neutral' },
+        ];
+
+  // Push any objective out of impassable terrain so every marker is reachable
+  return raw.map((o) => {
+    const safe = resolveBlockingCollision({ x: o.x, y: o.y }, 1.2, terrains, width, height, false);
+    return { ...o, x: Math.round(safe.x * 10) / 10, y: Math.round(safe.y * 10) / 10 };
+  });
 }
 
 function randRange(min        , max        , rng              )         {
@@ -1026,11 +1143,11 @@ function randRange(min        , max        , rng              )         {
 }
 
 /**
- * Generates a balanced tactical tabletop with all 4 OPR terrain types,
- * keeping deployment edges (top/bottom 8") mostly open for clean setup.
+ * Generates a thematic tabletop following OPR v3.6 multi-trait terrain guidelines.
  */
-function generateBalancedTerrain(
+function generateThemedTerrain(
   scale           ,
+  theme               = 'balanced',
   rng               = Math.random,
 )                 {
   const { width, height } = getTableDimensions(scale);
@@ -1040,16 +1157,20 @@ function generateBalancedTerrain(
   const add = (
     name        ,
     kind             ,
+    shape              ,
+    traits                ,
     x        ,
     y        ,
     w        ,
     h        ,
-    angle        ,
+    angle = 0,
   ) => {
     pieces.push({
       id: `ter-${seq++}`,
       name,
       kind,
+      shape,
+      traits,
       x: Math.round(x * 10) / 10,
       y: Math.round(y * 10) / 10,
       w: Math.round(w * 10) / 10,
@@ -1058,128 +1179,267 @@ function generateBalancedTerrain(
     });
   };
 
-  // Central LOS-blocking structure + flanking ruins
-  add(
-    'Bunkier Centralny',
-    'blocking',
-    width * 0.5 + randRange(-3, 3, rng),
-    height * 0.5 + randRange(-2, 2, rng),
-    randRange(5, 7, rng),
-    randRange(3.5, 5, rng),
-    randRange(-18, 18, rng),
-  );
+  if (theme === 'verdun') {
+    // Long trench lines (Cover ONLY when standing inside!) + shell craters + barbed wire + pillboxes
+    const trenchRows = [0.28, 0.5, 0.72];
+    for (const ry of trenchRows) {
+      add('Okop Zachodni', 'cover', 'rect', ['cover_inside'], width * 0.25, height * ry, width * 0.26, 2.6, randRange(-4, 4, rng));
+      add('Okop Wschodni', 'cover', 'rect', ['cover_inside'], width * 0.75, height * ry, width * 0.26, 2.6, randRange(-4, 4, rng));
+    }
+    add('Bunkier Centralny', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 5.5, 4, 0);
+    add('Lej po Bombie', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.5, height * 0.3, 5.5, 5.5, 0);
+    add('Lej po Bombie', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.5, height * 0.7, 5.5, 5.5, 0);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.35, height * 0.4, 7, 1.8, randRange(-8, 8, rng));
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.65, height * 0.6, 7, 1.8, randRange(-8, 8, rng));
+    add('Bunkier Flankowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.14, height * 0.5, 4, 4, 0);
+    add('Bunkier Flankowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.86, height * 0.5, 4, 4, 0);
+    return pieces;
+  }
 
-  // Left & Right LOS blockers
-  add(
-    'Ruiny Zachodnie',
-    'blocking',
-    width * 0.24 + randRange(-2, 2, rng),
-    height * 0.36 + randRange(-2, 2, rng),
-    randRange(4.5, 6.5, rng),
-    randRange(2.8, 4, rng),
-    randRange(-25, 25, rng),
-  );
-  add(
-    'Ruiny Wschodnie',
-    'blocking',
-    width * 0.76 + randRange(-2, 2, rng),
-    height * 0.64 + randRange(-2, 2, rng),
-    randRange(4.5, 6.5, rng),
-    randRange(2.8, 4, rng),
-    randRange(-25, 25, rng),
-  );
+  if (theme === 'space_hulk') {
+    // Tight corridors & bulkhead walls (Impassable + Sight Blocking) with 6-7" hallways
+    add('Gródź Północna L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.33, width * 0.28, 2.2, 0);
+    add('Gródź Północna P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.33, width * 0.28, 2.2, 0);
+    add('Gródź Południowa L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.67, width * 0.28, 2.2, 0);
+    add('Gródź Południowa P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.67, width * 0.28, 2.2, 0);
+    add('Ściana Sekcji', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.5, 2.2, 9, 0);
+    add('Ściana Sekcji', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.62, height * 0.5, 2.2, 9, 0);
+    add('Konsola / Skrzynie', 'cover', 'rect', ['cover'], width * 0.5, height * 0.5, 3.8, 2.2, 0);
+    add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.16, height * 0.5, 3.5, 1.8, 90);
+    add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.84, height * 0.5, 3.5, 1.8, 90);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.5, height * 0.26, 4.2, 4.2, 0);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.5, height * 0.74, 4.2, 4.2, 0);
+    return pieces;
+  }
 
-  // Cover barricades / low walls
-  add(
-    'Barykada Północna',
-    'cover',
-    width * 0.35 + randRange(-3, 3, rng),
-    height * 0.28 + randRange(-2, 2, rng),
-    randRange(5, 7, rng),
-    randRange(1.6, 2.4, rng),
-    randRange(-15, 15, rng),
-  );
-  add(
-    'Barykada Południowa',
-    'cover',
-    width * 0.65 + randRange(-3, 3, rng),
-    height * 0.72 + randRange(-2, 2, rng),
-    randRange(5, 7, rng),
-    randRange(1.6, 2.4, rng),
-    randRange(-15, 15, rng),
-  );
-  add(
-    'Osłona Flankowa',
-    'cover',
-    width * 0.2 + randRange(-2, 2, rng),
-    height * 0.66 + randRange(-2, 2, rng),
-    randRange(4, 5.5, rng),
-    randRange(2.2, 3, rng),
-    randRange(-20, 20, rng),
-  );
+  if (theme === 'jungle') {
+    // Round dense forest patches (Difficult + Cover + Dense) + round LOS-blocking rocks + acid swamps
+    const forestSpots = [
+      [0.24, 0.34, 7.5],
+      [0.76, 0.34, 7.5],
+      [0.5, 0.5, 8.0],
+      [0.26, 0.68, 7.0],
+      [0.74, 0.68, 7.0],
+    ];
+    for (const [fx, fy, sz] of forestSpots) {
+      add(
+        'Gęsta Dżungla',
+        'difficult',
+        'circle',
+        ['difficult', 'cover', 'dense'],
+        width * fx + randRange(-2, 2, rng),
+        height * fy + randRange(-2, 2, rng),
+        sz,
+        sz,
+        0,
+      );
+    }
+    const rockSpots = [
+      [0.36, 0.48, 4.8],
+      [0.64, 0.52, 4.8],
+      [0.5, 0.26, 4.4],
+      [0.5, 0.74, 4.4],
+    ];
+    for (const [rx, ry, sz] of rockSpots) {
+      add(
+        'Skała Monolit',
+        'blocking',
+        'circle',
+        ['impassable', 'sight_blocking'],
+        width * rx + randRange(-1.5, 1.5, rng),
+        height * ry + randRange(-1.5, 1.5, rng),
+        sz,
+        sz,
+        0,
+      );
+    }
+    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.16, height * 0.5, 5.2, 5.2, 0);
+    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.84, height * 0.5, 5.2, 5.2, 0);
+    return pieces;
+  }
 
-  // Difficult terrain (forests / rubble)
-  add(
-    'Gęsty Las',
-    'difficult',
-    width * 0.78 + randRange(-2, 2, rng),
-    height * 0.3 + randRange(-2, 2, rng),
-    randRange(5.5, 7.5, rng),
-    randRange(4.5, 6, rng),
-    randRange(-20, 20, rng),
-  );
-  add(
-    'Gruzowisko',
-    'difficult',
-    width * 0.32 + randRange(-2, 2, rng),
-    height * 0.68 + randRange(-2, 2, rng),
-    randRange(5, 6.5, rng),
-    randRange(4, 5, rng),
-    randRange(-20, 20, rng),
-  );
+  if (theme === 'military_base') {
+    // Fortified walls, corner bunkers, sandbag emplacements, minefields
+    add('Bunkier Dowodzenia', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 7, 5, 0);
+    add('Mur Obrony Płn.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.34, 8, 2, 0);
+    add('Mur Obrony Płd.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.66, 8, 2, 0);
+    add('Wieża Strażnicza', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.34, 4.5, 4.5, 0);
+    add('Wieża Strażnicza', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.66, 4.5, 4.5, 0);
+    add('Worki z Piaskiem', 'cover', 'rect', ['cover'], width * 0.5, height * 0.28, 6.5, 1.8, 0);
+    add('Worki z Piaskiem', 'cover', 'rect', ['cover'], width * 0.5, height * 0.72, 6.5, 1.8, 0);
+    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], width * 0.32, height * 0.5, 5, 2.2, 90);
+    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], width * 0.68, height * 0.5, 5, 2.2, 90);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.48, 5, 4, 0);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.86, height * 0.52, 5, 4, 0);
+    return pieces;
+  }
 
-  // Dangerous terrain (acid pool / razorwire)
-  add(
-    'Strefa Toksyczna',
-    'dangerous',
-    width * 0.52 + randRange(-6, 6, rng),
-    height * 0.25 + randRange(-2, 2, rng),
-    randRange(4, 5.5, rng),
-    randRange(3, 4, rng),
-    randRange(-20, 20, rng),
-  );
+  if (theme === 'city') {
+    // Urban city blocks with 6-8" avenues, unstable ruins, street barricades
+    add('Kamienica Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 6.5, 5.5, 0);
+    add('Blok Płn-Zach', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.34, 6.5, 5, 0);
+    add('Blok Płn-Wsch', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.34, 6.5, 5, 0);
+    add('Blok Płd-Zach', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.66, 6.5, 5, 0);
+    add('Blok Płd-Wsch', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.66, 6.5, 5, 0);
+    add('Ruiny (Unstable)', 'cover', 'rect', ['cover', 'unstable'], width * 0.37, height * 0.46, 5, 4, 0);
+    add('Ruiny (Unstable)', 'cover', 'rect', ['cover', 'unstable'], width * 0.63, height * 0.54, 5, 4, 0);
+    add('Barykada Uliczna', 'cover', 'rect', ['cover'], width * 0.5, height * 0.28, 5.5, 1.6, 0);
+    add('Barykada Uliczna', 'cover', 'rect', ['cover'], width * 0.5, height * 0.72, 5.5, 1.6, 0);
+    add('Gruzowisko', 'difficult', 'rect', ['difficult'], width * 0.14, height * 0.5, 4.5, 5.5, 0);
+    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width * 0.86, height * 0.5, 4.2, 4.2, 0);
+    return pieces;
+  }
+
+  // Default: 'balanced'
+  add('Bunkier Centralny', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5 + randRange(-2, 2, rng), height * 0.5 + randRange(-2, 2, rng), randRange(5, 7, rng), randRange(3.5, 5, rng), randRange(-15, 15, rng));
+  add('Ruiny Zachodnie', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24 + randRange(-2, 2, rng), height * 0.36 + randRange(-2, 2, rng), randRange(4.5, 6.5, rng), randRange(2.8, 4, rng), randRange(-20, 20, rng));
+  add('Ruiny Wschodnie', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76 + randRange(-2, 2, rng), height * 0.64 + randRange(-2, 2, rng), randRange(4.5, 6.5, rng), randRange(2.8, 4, rng), randRange(-20, 20, rng));
+  add('Barykada Północna', 'cover', 'rect', ['cover'], width * 0.35 + randRange(-3, 3, rng), height * 0.28 + randRange(-2, 2, rng), randRange(5, 7, rng), randRange(1.6, 2.4, rng), randRange(-15, 15, rng));
+  add('Okop Południowy', 'cover', 'rect', ['cover_inside'], width * 0.65 + randRange(-3, 3, rng), height * 0.72 + randRange(-2, 2, rng), randRange(5.5, 7, rng), 2.4, randRange(-12, 12, rng));
+  add('Osłona Flankowa', 'cover', 'rect', ['cover'], width * 0.2 + randRange(-2, 2, rng), height * 0.66 + randRange(-2, 2, rng), randRange(4, 5.5, rng), randRange(2.2, 3, rng), randRange(-20, 20, rng));
+  add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.78 + randRange(-2, 2, rng), height * 0.3 + randRange(-2, 2, rng), 7, 7, 0);
+  add('Ruiny Gruzu', 'difficult', 'rect', ['difficult', 'unstable'], width * 0.32 + randRange(-2, 2, rng), height * 0.68 + randRange(-2, 2, rng), randRange(5, 6.5, rng), randRange(4, 5, rng), randRange(-20, 20, rng));
+  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.52 + randRange(-5, 5, rng), height * 0.26 + randRange(-2, 2, rng), 4.6, 4.6, 0);
 
   if (scale === 'full') {
-    add(
-      'Wieża Przekaźnikowa',
-      'blocking',
-      width * 0.38 + randRange(-2, 2, rng),
-      height * 0.5 + randRange(-3, 3, rng),
-      5.5,
-      4,
-      randRange(-15, 15, rng),
-    );
-    add(
-      'Okopy Południowe',
-      'cover',
-      width * 0.62 + randRange(-2, 2, rng),
-      height * 0.48 + randRange(-3, 3, rng),
-      6.5,
-      2.2,
-      randRange(-15, 15, rng),
-    );
-    add(
-      'Pole Minowe',
-      'dangerous',
-      width * 0.14 + randRange(-1, 2, rng),
-      height * 0.5 + randRange(-2, 2, rng),
-      4.5,
-      3.5,
-      randRange(-15, 15, rng),
-    );
+    add('Wieża Przekaźnikowa', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.5, 5.5, 4, randRange(-15, 15, rng));
+    add('Okopy Środkowe', 'cover', 'rect', ['cover_inside'], width * 0.62, height * 0.48, 6.5, 2.4, randRange(-12, 12, rng));
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.5, 4.5, 3.5, randRange(-15, 15, rng));
   }
 
   return pieces;
+}
+
+/** Backwards-compatible alias */
+function generateBalancedTerrain(
+  scale           ,
+  rng               = Math.random,
+)                 {
+  return generateThemedTerrain(scale, 'balanced', rng);
+}
+
+/**
+ * Picks a randomized valid deployment center inside the side's deployment zone
+ * according to the selected DeploymentLayout.
+ */
+function sampleDeploymentPoint(
+  side             ,
+  layout                  ,
+  tableW        ,
+  tableH        ,
+  index        ,
+  total        ,
+  rng               = Math.random,
+)       {
+  const frac = total <= 1 ? 0.5 : (index + 0.5) / total;
+  const jitter = () => (rng() - 0.5) * 4.5;
+
+  if (layout === 'left_right') {
+    const x = side === 'ai' ? randRange(3.5, 10.5, rng) : randRange(tableW - 10.5, tableW - 3.5, rng);
+    const y = Math.max(4, Math.min(tableH - 4, 4 + frac * (tableH - 8) + jitter()));
+    return { x, y };
+  }
+
+  if (layout === 'corners') {
+    // AI in top-left quadrant, Player in bottom-right quadrant
+    const halfW = tableW * 0.42;
+    const halfH = tableH * 0.4;
+    if (side === 'ai') {
+      return {
+        x: Math.max(4, Math.min(halfW - 2, 4 + frac * (halfW - 6) + jitter())),
+        y: randRange(4, Math.min(14, halfH - 2), rng),
+      };
+    }
+    return {
+      x: Math.max(tableW - halfW + 2, Math.min(tableW - 4, tableW - halfW + 2 + frac * (halfW - 6) + jitter())),
+      y: randRange(Math.max(tableH - 14, tableH - halfH + 2), tableH - 4, rng),
+    };
+  }
+
+  if (layout === 'diagonal') {
+    // AI in top-left triangle (x/W + y/H < 0.72), Player in bottom-right triangle (x/W + y/H > 1.28)
+    const t = Math.max(0.1, Math.min(0.9, frac + (rng() - 0.5) * 0.14));
+    if (side === 'ai') {
+      const depth = randRange(0.12, 0.3, rng);
+      return {
+        x: Math.max(4, Math.min(tableW - 4, t * tableW * 0.62 + depth * 6)),
+        y: Math.max(4, Math.min(tableH - 4, (1 - t) * tableH * 0.55 + depth * 4)),
+      };
+    }
+    const depth = randRange(0.12, 0.3, rng);
+    return {
+      x: Math.max(4, Math.min(tableW - 4, tableW - (t * tableW * 0.62 + depth * 6))),
+      y: Math.max(4, Math.min(tableH - 4, tableH - ((1 - t) * tableH * 0.55 + depth * 4))),
+    };
+  }
+
+  // Default: 'top_bottom' (classic 12" long edges)
+  const y = side === 'ai' ? randRange(3.5, 9.5, rng) : randRange(tableH - 9.5, tableH - 3.5, rng);
+  const x = Math.max(4, Math.min(tableW - 4, 4 + frac * (tableW - 8) + jitter()));
+  return { x, y };
+}
+
+/**
+ * Randomly deploys all units inside their deployment zones, avoiding impassable terrain
+ * and avoiding overlapping other units.
+ */
+function deployUnitsInZones(
+  units                ,
+  layout                  ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  rng               = Math.random,
+)       {
+  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  const placedCenters                                             = [];
+
+  for (const side of ['player', 'ai']                 ) {
+    const sideUnits = units.filter((u) => u.side === side);
+    sideUnits.forEach((unit, idx) => {
+      const alive = unit.models.filter((m) => m.alive);
+      if (alive.length === 0) return;
+      const baseR = alive[0].radius;
+      const formR = Math.max(baseR + 0.8, Math.sqrt(alive.length) * baseR * 1.25);
+
+      let chosen = sampleDeploymentPoint(side, layout, tableW, tableH, idx, sideUnits.length, rng);
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const cand =
+          attempt === 0
+            ? chosen
+            : sampleDeploymentPoint(side, layout, tableW, tableH, idx, sideUnits.length, rng);
+        const hitsWall = blockers.some((t) => circleIntersectsTerrain(cand, formR * 0.65, t));
+        const hitsOther = placedCenters.some(
+          (p) => Math.hypot(cand.x - p.x, cand.y - p.y) < formR + p.r + 0.8,
+        );
+        if (!hitsWall && !hitsOther) {
+          chosen = cand;
+          break;
+        }
+      }
+
+      const curCx = alive.reduce((s, m) => s + m.x, 0) / alive.length;
+      const curCy = alive.reduce((s, m) => s + m.y, 0) / alive.length;
+      const dx = chosen.x - curCx;
+      const dy = chosen.y - curCy;
+
+      for (const m of alive) {
+        const safe = resolveBlockingCollision(
+          { x: m.x + dx, y: m.y + dy },
+          m.radius,
+          terrains,
+          tableW,
+          tableH,
+          false,
+        );
+        m.x = safe.x;
+        m.y = safe.y;
+        m.startX = safe.x;
+        m.startY = safe.y;
+      }
+      placedCenters.push({ x: chosen.x, y: chosen.y, r: formR });
+    });
+  }
 }
 
 // === src/engine.ts ===
@@ -1441,11 +1701,12 @@ function moveUnitOrModel(
   tableH        ,
   maxMoveRadius         ,
   allUnits                 = [],
-)                                                           {
+)                                                                                     {
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isStrider = unitHasRule(unit, /\bStrider\b/i);
   let enteredDifficult = false;
   let enteredDangerous = false;
+  let enteredUnstable = false;
 
   const targets = modelId
     ? unit.models.filter((m) => m.alive && m.id === modelId)
@@ -1490,12 +1751,15 @@ function moveUnitOrModel(
     if (
       !isFlying &&
       !isStrider &&
-      movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'difficult')
+      movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'difficult')
     ) {
       enteredDifficult = true;
     }
-    if (!isFlying && movementCrossesTerrainKind(prev, finalPos, m.radius, terrains, 'dangerous')) {
+    if (!isFlying && movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'dangerous')) {
       enteredDangerous = true;
+    }
+    if (!isFlying && movementCrossesTerrainTrait(prev, finalPos, m.radius, terrains, 'unstable')) {
+      enteredUnstable = true;
     }
     m.x = finalPos.x;
     m.y = finalPos.y;
@@ -1507,7 +1771,7 @@ function moveUnitOrModel(
   }
 
   unit.hasMoved = true;
-  return { enteredDifficult, enteredDangerous };
+  return { enteredDifficult, enteredDangerous, enteredUnstable };
 }
 
 /**
@@ -1618,9 +1882,36 @@ function getEffectiveMaxMove(
   const inDifficult = unit.models.some(
     (m) =>
       m.alive &&
-      movementCrossesTerrainKind({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
+      movementCrossesTerrainTrait({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, 'difficult'),
   );
   return inDifficult ? Math.min(base, 6) : base;
+}
+
+function unitIsInTerrainTrait(
+  unit              ,
+  terrains                ,
+  trait                                        ,
+)          {
+  return unit.models.some(
+    (m) =>
+      m.alive &&
+      movementCrossesTerrainTrait({ x: m.x, y: m.y }, { x: m.x, y: m.y }, m.radius, terrains, trait),
+  );
+}
+
+/**
+ * Records which side finished activating all of its living units first in the current round
+ * (OPR v3.6 p. 7: that side gets the first turn in the next round).
+ */
+function recordFirstFinishedSide(state               )       {
+  if (state.firstFinishedSide !== null) return;
+  for (const side of ['player', 'ai']         ) {
+    const living = state.units.filter((u) => u.side === side && u.activity !== 'destroyed');
+    if (living.length > 0 && living.every((u) => u.activity === 'activated')) {
+      state.firstFinishedSide = side;
+      return;
+    }
+  }
 }
 
 function canEndRound(state               )          {
@@ -1633,6 +1924,8 @@ function advanceToNextRound(state               )         {
   const changes = updateObjectiveOwnership(state.objectives, state.units);
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  state.playerVp = (state.playerVp ?? 0) + playerObj;
+  state.aiVp = (state.aiVp ?? 0) + aiObj;
   const finishedRound = state.round;
   const changesText = changes.length > 0 ? ` Zmiany: ${changes.join(', ')}.` : '';
 
@@ -1645,11 +1938,15 @@ function advanceToNextRound(state               )         {
     u.hasAttacked = false;
     u.usedWeaponIds = [];
     u.attackKindUsed = null;
+    u.dangerousTestedThisActivation = false;
     snapshotUnitStartPositions(u);
   }
 
   state.round += 1;
-  state.turnSide = 'player';
+  // OPR v3.6 p. 7: player who finished activating first last round goes first next round
+  const nextStarter = state.firstFinishedSide ?? 'player';
+  state.turnSide = nextStarter;
+  state.firstFinishedSide = null;
   state.selectedUnitId = null;
   state.selectedModelId = null;
   state.targetUnitId = null;
@@ -1661,11 +1958,16 @@ function advanceToNextRound(state               )         {
         ? '🏆 Zwycięstwo Gracza!'
         : aiObj > playerObj
           ? '🤖 Zwycięstwo AI!'
-          : '🤝 Remis!';
-    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Wynik znaczników — Gracz: ${playerObj}, AI: ${aiObj}. ${verdict}`;
+          : state.playerVp > state.aiVp
+            ? '🏆 Zwycięstwo Gracza (na VP)!'
+            : state.aiVp > state.playerVp
+              ? '🤖 Zwycięstwo AI (na VP)!'
+              : '🤝 Remis!';
+    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). ${verdict}`;
   }
 
-  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+  const starterLabel = nextStarter === 'player' ? '🔵 Gracz' : '🔴 AI';
+  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj} (${state.playerVp} VP), AI: ${aiObj} (${state.aiVp} VP). Rundę ${state.round} zaczyna: ${starterLabel}.`;
 }
 
 /**
@@ -1740,7 +2042,7 @@ function buildAttackPlan(
   let minDistance = Infinity;
 
   if (isMelee) {
-    // Models within 2" of any enemy model (base-to-base) can strike in melee
+    // OPR v3.6: all models within 3" of an enemy model can strike in melee
     for (const m of aliveAttackers) {
       let best = Infinity;
       for (const t of aliveTargets) {
@@ -1748,10 +2050,9 @@ function buildAttackPlan(
         if (d < best) best = d;
       }
       if (best < minDistance) minDistance = best;
-      if (best <= 2.15) eligibleShooters++;
+      if (best <= 3.05) eligibleShooters++;
     }
-    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.2) {
-      // Generous melee fallback when base edges are slightly offset
+    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.6) {
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {
@@ -1766,9 +2067,12 @@ function buildAttackPlan(
     } else {
       eligibleShooters = los.shootersWithLos;
     }
-    const ignoresCover = weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r));
+    const ignoresCover =
+      weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r)) || weapon.blast > 0;
     coverBonus = los.coverApplies && !ignoresCover;
-    if (los.coverApplies && ignoresCover) {
+    if (los.coverApplies && weapon.blast > 0) {
+      notes.push(`Blast(${weapon.blast}) ignoruje Cover`);
+    } else if (los.coverApplies && ignoresCover) {
       notes.push('Ignores Cover');
     } else if (coverBonus) {
       notes.push('Cover (+1 Defense)');
@@ -1784,6 +2088,25 @@ function buildAttackPlan(
   const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
   const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
   const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
+  const shred = weapon.rules.some((r) => /\bShred\b/i.test(r));
+  const limited = weapon.rules.some((r) => /\bLimited\b/i.test(r));
+  const thrust =
+    isMelee &&
+    !attacker.fatigued &&
+    (weapon.rules.some((r) => /\bThrust\b/i.test(r)) || unitHasRule(attacker, /\bThrust\b/i));
+
+  const extraHitOnSix =
+    weapon.rules.some((r) => /\bSurge\b/i.test(r)) ||
+    (isMelee && !attacker.fatigued && unitHasRule(attacker, /\bFurious\b/i)) ||
+    (!isMelee && minDistance > 9 && unitHasRule(attacker, /\bRelentless\b/i));
+
+  let impact = 0;
+  if (isMelee && !attacker.fatigued) {
+    for (const r of attacker.rules) {
+      const m = r.match(/\bImpact\((\d+)\)/i);
+      if (m) impact = Math.max(impact, parseInt(m[1], 10));
+    }
+  }
 
   let hitTarget = reliable ? 2 : attacker.quality;
   if (reliable) notes.push('Reliable (trafienie na 2+)');
@@ -1812,21 +2135,30 @@ function buildAttackPlan(
       hitTarget -= 1;
       notes.push('+1 do trafienia w walce wręcz');
     }
+    if (thrust) {
+      hitTarget -= 1;
+      notes.push('Thrust (+1 trafienie, +1 AP)');
+    }
   }
   hitTarget = clampTarget(hitTarget);
 
   // Defense target = base Defense + AP - CoverBonus (higher number = harder to save)
-  const effectiveAp = weapon.ap;
+  const effectiveAp = weapon.ap + (thrust ? 1 : 0);
   const coverMod = coverBonus ? -1 : 0;
   const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod);
 
+  // OPR v3.6: Unstoppable, Rending, and Bane all ignore Regeneration
   const targetRegeneration =
-    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable;
+    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable && !rending && !poison;
   if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
   if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
   if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
-  if (rending) notes.push('Rending (6 = AP 4)');
-  if (poison) notes.push('Bane/Poison (przerzut 6 w obronie)');
+  if (rending) notes.push('Rending (6 = AP 4, ignoruje Regen)');
+  if (poison) notes.push('Bane (przerzut 6 w obronie, ignoruje Regen)');
+  if (shred) notes.push('Shred (1 w obronie = +1 rana)');
+  if (extraHitOnSix) notes.push('6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)');
+  if (impact > 0) notes.push(`Impact(${impact})`);
+  if (limited) notes.push('Limited (1× na grę)');
 
   return {
     attackerId: attacker.id,
@@ -1844,8 +2176,12 @@ function buildAttackPlan(
     deadly: weapon.deadly,
     rending,
     poison,
+    shred,
+    extraHitOnSix,
+    impact,
     reliable,
     unstoppable,
+    limited,
     targetRegeneration,
     notes,
   };
@@ -2076,6 +2412,10 @@ function canUnitUseWeapon(
       };
     }
   }
+  const usedLimited = unit.usedLimitedWeaponIds ?? [];
+  if (usedLimited.includes(weapon.id)) {
+    return { ok: false, reason: 'Broń Limited została już zużyta w tej grze' };
+  }
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind                     = weapon.range > 0 ? 'ranged' : 'melee';
@@ -2119,7 +2459,19 @@ function resolveAutoAttack(
     if (r >= plan.hitTarget) {
       if (plan.rending && r === 6) rendingHits++;
       else normalHits++;
+      // Furious / Relentless / Surge: unmodified 6 generates +1 extra normal hit
+      if (plan.extraHitOnSix && r === 6) {
+        normalHits++;
+      }
     }
+  }
+
+  // Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
+  let impactHits = 0;
+  if (plan.impact > 0) {
+    const impactRolls = rollD6(plan.impact, rng);
+    impactHits = impactRolls.filter((r) => r >= 2).length;
+    normalHits += impactHits;
   }
 
   const aliveTargetCount = Math.max(1, target.models.filter((m) => m.alive).length);
@@ -2139,6 +2491,8 @@ function resolveAutoAttack(
       roll = rollD6(1, rng)[0];
     }
     if (roll < plan.defenseTarget) failedSaves++;
+    // Shred: unmodified 1 to block deals +1 extra wound
+    if (plan.shred && roll === 1) failedSaves++;
   }
   for (const r of saveRollsRending) {
     let roll = r;
@@ -2146,6 +2500,7 @@ function resolveAutoAttack(
       roll = rollD6(1, rng)[0];
     }
     if (roll < rendingDefTarget) failedSaves++;
+    if (plan.shred && roll === 1) failedSaves++;
   }
 
   let regenRolls                      ;
@@ -2193,6 +2548,40 @@ function resolveAutoAttack(
     saveRolls: [...saveRollsNormal, ...saveRollsRending],
     regenRolls,
     summary,
+  };
+}
+
+/**
+ * OPR v3.6 Dangerous Terrain Test (p. 12):
+ * Roll as many dice as total remaining wounds needed to destroy the unit; each 1 deals 1 wound.
+ */
+function resolveDangerousTerrainTest(
+  unit              ,
+  reason = 'Dangerous Terrain',
+  rng               = Math.random,
+)                                                                                    {
+  if (unit.activity === 'destroyed' || unitHasRule(unit, /\bFlying\b/i)) return null;
+  const diceCount = unit.models
+    .filter((m) => m.alive)
+    .reduce((sum, m) => sum + Math.max(1, m.maxWounds - m.wounds), 0);
+  if (diceCount <= 0) return null;
+
+  const rolls = rollD6(diceCount, rng);
+  const ones = rolls.filter((r) => r === 1).length;
+  let modelsKilled = 0;
+  if (ones > 0) {
+    const res = applyWoundsToUnit(unit, ones, 1);
+    modelsKilled = res.modelsKilled;
+  }
+  unit.dangerousTestedThisActivation = true;
+
+  return {
+    wounds: ones,
+    modelsKilled,
+    rolls,
+    summary: `☢️ Test ${reason} (${unit.name}, ${diceCount} kości): [${rolls.join(', ')}] → ${
+      ones > 0 ? `${ones} ran(y), zdjęto ${modelsKilled} model(i)` : 'bez strat'
+    }.`,
   };
 }
 
@@ -2385,7 +2774,7 @@ function findFreeFormationCenter(
   const radius = alive[0].radius;
   const formationRadius = Math.max(radius + 0.5, Math.sqrt(alive.length) * radius * 1.15);
   const otherUnits = state.units.filter((u) => u.id !== unit.id && u.activity !== 'destroyed');
-  const blockers = state.terrains.filter((t) => t.kind === 'blocking');
+  const blockers = state.terrains.filter((t) => terrainHasTrait(t, 'impassable'));
 
   const isSpotFree = (pt      )          => {
     if (
@@ -2620,11 +3009,13 @@ function runAiActivation(
     return total;
   };
 
-  // Helper: check if most living models of this unit are currently standing in Cover
+  // Helper: check if most living models of this unit are currently standing in Cover (or Trench)
   const isUnitInCover = ()          => {
     const alive = unit.models.filter((m) => m.alive);
     if (alive.length === 0) return false;
-    const coverTerrains = state.terrains.filter((t) => t.kind === 'cover');
+    const coverTerrains = state.terrains.filter(
+      (t) => terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside'),
+    );
     const inCov = alive.filter((m) =>
       coverTerrains.some((ter) => circleIntersectsTerrain({ x: m.x, y: m.y }, m.radius * 0.5, ter)),
     ).length;
@@ -2995,19 +3386,32 @@ function drawTerrainPiece(
   const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
   const pw = terrain.w * vp.scale;
   const ph = terrain.h * vp.scale;
+  const isCircle = terrain.shape === 'circle';
+  const rPx = Math.max(8, ((terrain.w + terrain.h) / 4) * vp.scale);
 
   ctx.save();
   ctx.translate(c.x, c.y);
-  ctx.rotate((terrain.angle * Math.PI) / 180);
+  if (!isCircle) {
+    ctx.rotate((terrain.angle * Math.PI) / 180);
+  }
+
+  const defineShapePath = () => {
+    ctx.beginPath();
+    if (isCircle) {
+      ctx.arc(0, 0, rPx, 0, Math.PI * 2);
+    } else {
+      ctx.rect(-pw / 2, -ph / 2, pw, ph);
+    }
+  };
 
   // Fill
+  defineShapePath();
   ctx.fillStyle = meta.fill;
-  ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.fill();
 
   // Diagonal hatch pattern for clarity
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(-pw / 2, -ph / 2, pw, ph);
+  defineShapePath();
   ctx.clip();
   ctx.strokeStyle =
     terrain.kind === 'blocking'
@@ -3019,30 +3423,96 @@ function drawTerrainPiece(
           : 'rgba(248, 113, 113, 0.28)';
   ctx.lineWidth = 1;
   const step = Math.max(8, vp.scale * 0.75);
-  for (let d = -pw - ph; d < pw + ph; d += step) {
+  const span = isCircle ? rPx * 2.2 : pw + ph;
+  const halfH = isCircle ? rPx : ph / 2;
+  for (let d = -span; d < span; d += step) {
     ctx.beginPath();
-    ctx.moveTo(d, -ph / 2);
-    ctx.lineTo(d + ph, ph / 2);
+    ctx.moveTo(d, -halfH);
+    ctx.lineTo(d + halfH * 2, halfH);
     ctx.stroke();
   }
   ctx.restore();
 
   // Border
+  defineShapePath();
   ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
   ctx.lineWidth = isSelected ? 3 : 1.75;
-  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') {
+  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous' || terrainHasTrait(terrain, 'cover_inside')) {
     ctx.setLineDash([5, 4]);
   }
-  ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.stroke();
   ctx.setLineDash([]);
 
-  // Label
+  // Compact trait icons + name label
+  const icons           = [];
+  if (terrainHasTrait(terrain, 'sight_blocking')) icons.push('🧱');
+  if (terrainHasTrait(terrain, 'dense')) icons.push('🌫️');
+  if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
+  else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
+  if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
+  if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
+  if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
+  const prefix = icons.length > 0 ? icons.join('') : meta.badge;
+
   ctx.fillStyle = '#f8fafc';
-  ctx.font = `600 ${Math.max(10, Math.min(13, vp.scale * 0.65))}px system-ui, sans-serif`;
+  ctx.font = `600 ${Math.max(9.5, Math.min(12.5, vp.scale * 0.62))}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`${meta.badge} ${terrain.name}`, 0, 0);
+  ctx.fillText(`${prefix} ${terrain.name}`, 0, 0);
 
+  ctx.restore();
+}
+
+function drawDeploymentZones(
+  ctx                          ,
+  state               ,
+  tx        ,
+  ty        ,
+  tw        ,
+  th        ,
+  vp                   ,
+)       {
+  const layout = state.deploymentLayout ?? 'top_bottom';
+  const aiFill = 'rgba(239, 68, 68, 0.08)';
+  const plFill = 'rgba(59, 130, 246, 0.08)';
+
+  ctx.save();
+  if (layout === 'left_right') {
+    const dw = Math.min(12, state.tableWidth * 0.25) * vp.scale;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, dw, th);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx + tw - dw, ty, dw, th);
+  } else if (layout === 'corners') {
+    const qw = tw * 0.42;
+    const qh = th * 0.42;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, qw, qh);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx + tw - qw, ty + th - qh, qw, qh);
+  } else if (layout === 'diagonal') {
+    ctx.fillStyle = aiFill;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + tw * 0.72, ty);
+    ctx.lineTo(tx, ty + th * 0.72);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = plFill;
+    ctx.beginPath();
+    ctx.moveTo(tx + tw, ty + th);
+    ctx.lineTo(tx + tw * 0.28, ty + th);
+    ctx.lineTo(tx + tw, ty + th * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, tw, deployH);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx, ty + th - deployH, tw, deployH);
+  }
   ctx.restore();
 }
 
@@ -3072,12 +3542,8 @@ function renderTabletopCanvas(
   ctx.fillStyle = '#131c2b';
   ctx.fillRect(tx, ty, tw, th);
 
-  // Deployment zones (top 12" AI, bottom 12" Player)
-  const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
-  ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
-  ctx.fillRect(tx, ty, tw, deployH);
-  ctx.fillStyle = 'rgba(59, 130, 246, 0.07)';
-  ctx.fillRect(tx, ty + th - deployH, tw, deployH);
+  // Deployment zones (respecting selected DeploymentLayout)
+  drawDeploymentZones(ctx, state, tx, ty, tw, th, vp);
 
   // Grid (1" subtle, 6" major)
   for (let x = 0; x <= state.tableWidth; x++) {
@@ -3301,7 +3767,39 @@ function renderTabletopCanvas(
     ctx.restore();
   }
 
-  // Draw all units & individual model bases
+  // Draw fallen / dead models FIRST underneath living models (semi-transparent + crossed out, non-blocking)
+  for (const unit of state.units) {
+    for (const m of unit.models) {
+      if (m.alive) continue;
+      const mp = worldToScreen(m, vp);
+      const rPx = Math.max(6, m.radius * vp.scale);
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = unit.side === 'player' ? '#1e3a8a' : '#7f1d1d';
+      ctx.fill();
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Red/white X mark over fallen model
+      const xr = rPx * 0.58;
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(mp.x - xr, mp.y - xr);
+      ctx.lineTo(mp.x + xr, mp.y + xr);
+      ctx.moveTo(mp.x + xr, mp.y - xr);
+      ctx.lineTo(mp.x - xr, mp.y + xr);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Draw all living units & individual model bases
   for (const unit of state.units) {
     if (unit.activity === 'destroyed') continue;
     const alive = unit.models.filter((m) => m.alive);
@@ -3773,22 +4271,32 @@ let dragLastScreen              = null;
 let dragObjId                = null;
 let dragMoved = false;
 
-function createInitialState(scale           )                {
+function createInitialState(
+  scale           ,
+  theme               = 'balanced',
+  layout                   = 'top_bottom',
+)                {
   const { width, height } = getTableDimensions(scale);
+  const terrains = generateThemedTerrain(scale, theme);
   return {
     phase: 'setup',
     scale,
+    terrainTheme: theme,
+    deploymentLayout: layout,
     tableWidth: width,
     tableHeight: height,
     round: 1,
     maxRounds: 4,
     turnSide: 'player',
+    firstFinishedSide: null,
+    playerVp: 0,
+    aiVp: 0,
     rollMode: 'auto',
     dragMode: 'unit',
     playerRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_PLAYER : DEMO_FULL_PLAYER,
     aiRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_AI : DEMO_FULL_AI,
-    terrains: generateBalancedTerrain(scale),
-    objectives: createDefaultObjectives(scale),
+    terrains,
+    objectives: createDefaultObjectives(scale, terrains),
     units: [],
     selectedUnitId: null,
     selectedModelId: null,
@@ -3851,13 +4359,15 @@ function addLog(side                            , summary        , details      
 function buildUnitsFromRosters()       {
   const detected =
     detectScaleFromRoster(state.playerRosterRaw) ?? detectScaleFromRoster(state.aiRosterRaw);
+  const theme = state.terrainTheme ?? 'balanced';
+  const layout = state.deploymentLayout ?? 'top_bottom';
   if (detected && detected !== state.scale) {
     state.scale = detected;
     const dim = getTableDimensions(detected);
     state.tableWidth = dim.width;
     state.tableHeight = dim.height;
-    state.terrains = generateBalancedTerrain(detected);
-    state.objectives = createDefaultObjectives(detected);
+    state.terrains = generateThemedTerrain(detected, theme);
+    state.objectives = createDefaultObjectives(detected, state.terrains);
   }
 
   const playerUnits = parseRosterToUnits(
@@ -3875,8 +4385,18 @@ function buildUnitsFromRosters()       {
     state.tableHeight,
   );
   state.units = [...playerUnits, ...aiUnits];
+  deployUnitsInZones(
+    state.units,
+    layout,
+    state.terrains,
+    state.tableWidth,
+    state.tableHeight,
+  );
   state.round = 1;
   state.turnSide = 'player';
+  state.firstFinishedSide = null;
+  state.playerVp = 0;
+  state.aiVp = 0;
   state.selectedUnitId = playerUnits[0]?.id ?? null;
   state.selectedModelId = null;
   state.targetUnitId = null;
@@ -3929,11 +4449,33 @@ function renderSetupView()         {
           </div>
         </div>
 
+        <h3 style="margin:12px 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
+        <div class="row" style="margin-bottom:10px;">
+          ${TERRAIN_THEMES.map(
+            (th) => `
+              <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
+                ${escapeHtml(th.label)}
+              </button>
+            `,
+          ).join('')}
+        </div>
+
+        <h3 style="margin:10px 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
+        <div class="row" style="margin-bottom:14px;">
+          ${DEPLOYMENT_LAYOUTS.map(
+            (dl) => `
+              <button class="btn btn-sm ${(state.deploymentLayout ?? 'top_bottom') === dl.id ? 'btn-active' : ''}" data-action="set-layout" data-layout="${dl.id}">
+                ${escapeHtml(dl.label)}
+              </button>
+            `,
+          ).join('')}
+        </div>
+
         <div class="row-between">
-          <span class="muted">Wskazówka: w edytorze stołu możesz przesuwać/obracać 4 typy terenów (Blocking, Cover, Difficult, Dangerous) oraz ustawić początkowe pozycje modeli.</span>
+          <span class="muted">Przed 1. rundą możesz dowolnie przestawić wylosowane jednostki w strefie i rzucić na inicjatywę.</span>
           <div class="row">
-            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu i Terenów</button>
-            <button class="btn btn-primary" data-action="go-play">▶️ Rozpocznij Bitwę</button>
+            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu</button>
+            <button class="btn btn-primary" data-action="go-deploy">🎲 Rozstawienie i Start</button>
           </div>
         </div>
       </div>
@@ -3952,10 +4494,13 @@ function renderTerrainSidebar()         {
         <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
       </div>
       <div class="row">
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="blocking">+ 🧱 Blocking</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="cover">+ 🛡️ Cover</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="difficult">+ 🌲 Difficult</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="dangerous">+ ☢️ Dangerous</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="building">+ 🧱 Budynek</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="rock">+ 🪨 Skała (okrągła)</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="trench">+ 🪖 Okop</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="forest">+ 🌲 Gęsty Las</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="ruins">+ 🏚️ Ruiny</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="barricade">+ 🛡️ Barykada</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="dangerous">+ ☢️ Zagrożenie</button>
       </div>
     </div>
 
@@ -3964,8 +4509,9 @@ function renderTerrainSidebar()         {
         ? `
       <div class="card">
         <h3>Wybrany teren: ${escapeHtml(selected.name)}</h3>
-        <div class="muted" style="margin-bottom:8px;">${escapeHtml(TERRAIN_META[selected.kind].shortDesc)}</div>
+        <div class="muted" style="margin-bottom:8px;">${escapeHtml(formatTerrainTraits(selected) || TERRAIN_META[selected.kind].shortDesc)}</div>
         <div class="row" style="margin-bottom:6px;">
+          <button class="btn btn-sm" data-action="toggle-terrain-shape">${selected.shape === 'circle' ? '⬜ Zmień na Prostokąt' : '⚪ Zmień na Okrąg'}</button>
           <button class="btn btn-sm" data-action="rotate-terrain" data-delta="-15">↺ -15°</button>
           <button class="btn btn-sm" data-action="rotate-terrain" data-delta="15">↻ +15°</button>
           <button class="btn btn-sm" data-action="resize-terrain" data-dw="1" data-dh="0">Szer. +1"</button>
@@ -3976,23 +4522,60 @@ function renderTerrainSidebar()         {
         <button class="btn btn-danger btn-sm" data-action="delete-terrain">Usuń teren</button>
       </div>
     `
-        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby go obrócić, zmienić rozmiar lub usunąć.</span></div>`
+        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby zmienić kształt, obrócić, zmienić rozmiar lub usunąć.</span></div>`
     }
 
     <div class="card">
-      <h3>Legenda terenów OPR</h3>
+      <h3>Legenda cech terenów OPR v3.6</h3>
       <div class="legend-grid">
-        <div>🧱 <strong>Blocking:</strong> blokuje LOS i ruch</div>
-        <div>🛡️ <strong>Cover:</strong> +1 Defense w ostrzale</div>
+        <div>🧱 <strong>Blocking:</strong> Impassable + blokuje LOS</div>
+        <div>🛡️ <strong>Cover:</strong> +1 Def w/za osłoną</div>
+        <div>🪖 <strong>Okop:</strong> +1 Def <em>tylko w środku</em></div>
+        <div>🌫️ <strong>Dense:</strong> nie widać na wylot</div>
         <div>🌲 <strong>Difficult:</strong> ruch maks. 6"</div>
-        <div>☢️ <strong>Dangerous:</strong> test na 1 przy wejściu</div>
+        <div>🏚️ <strong>Unstable:</strong> Dangerous przy ruchu &gt;6"</div>
+        <div>☢️ <strong>Dangerous:</strong> auto-test na 1</div>
       </div>
     </div>
 
     <div class="card">
       <div class="row-between">
         <button class="btn" data-action="go-setup">← Rozpiski</button>
-        <button class="btn btn-success" data-action="start-battle-from-terrain">⚔️ Start Bitwy</button>
+        <button class="btn btn-success" data-action="go-deploy-from-terrain">🎲 Rozstawienie →</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDeploySidebar()         {
+  const layoutLabel =
+    DEPLOYMENT_LAYOUTS.find((l) => l.id === (state.deploymentLayout ?? 'top_bottom'))?.label ??
+    'Góra / Dół';
+  const themeLabel =
+    TERRAIN_THEMES.find((t) => t.id === (state.terrainTheme ?? 'balanced'))?.label ??
+    'Klasyczny';
+  return `
+    <div class="card">
+      <h2>🎯 Faza Rozstawienia (przed Rundą 1)</h2>
+      <p class="muted" style="margin-top:0;">
+        Stół: <strong>${escapeHtml(themeLabel)}</strong><br/>
+        Strefy: <strong>${escapeHtml(layoutLabel)}</strong>
+      </p>
+      <p class="small">
+        Jednostki zostały rozstawione losowo w swoich strefach. Przed startem Rundy 1 możesz swobodnie <strong>przeciągać i przestawiać</strong> dowolne modele na mapie.
+      </p>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="btn" data-action="reroll-deploy">🎲 Przelosuj rozstawienie</button>
+        <button class="btn" data-action="go-terrain">🗺️ Popraw teren</button>
+      </div>
+      <button class="btn btn-success" style="width:100%;padding:9px;" data-action="roll-first-player-and-start">
+        ⚔️ Losuj 1. gracza i Start Rundy 1
+      </button>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <button class="btn" data-action="go-setup">← Zmień rozpiski / stół</button>
       </div>
     </div>
   `;
@@ -4340,11 +4923,20 @@ function renderPlaySidebar()         {
 
 function renderTabletopShell()         {
   const isTerrain = state.phase === 'terrain';
+  const isDeploy = state.phase === 'deploy';
+  const totalObj = state.objectives.length;
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const pVp = state.playerVp ?? 0;
+  const aVp = state.aiVp ?? 0;
+
   return `
     <header class="topbar">
       <div class="brand">
         <h1>⚔️ OPR Tabletop 2D</h1>
         <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
+        <span class="pill pill-player" title="Kontrolowane znaczniki (oraz suma VP z zakończonych rund)">🔵 ${playerObj}/${totalObj} (${pVp} VP)</span>
+        <span class="pill pill-ai" title="Kontrolowane znaczniki AI (oraz suma VP z zakończonych rund)">🔴 ${aiObj}/${totalObj} (${aVp} VP)</span>
       </div>
       <div class="toolbar">
         <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
@@ -4381,7 +4973,7 @@ function renderTabletopShell()         {
         </div>
       </div>
       <aside class="sidebar">
-        ${isTerrain ? renderTerrainSidebar() : renderPlaySidebar()}
+        ${isTerrain ? renderTerrainSidebar() : isDeploy ? renderDeploySidebar() : renderPlaySidebar()}
       </aside>
     </div>
   `;
@@ -4656,6 +5248,25 @@ function attachGlobalDragListeners()       {
             maxMove,
             state.units,
           );
+          // OPR v3.6: Automatic Dangerous Terrain Test (or Unstable if moved > 6")
+          if (state.phase === 'play' && !movedUnit.dangerousTestedThisActivation) {
+            const movedDist = getUnitMaxMovedDistance(
+              movedUnit,
+              state.terrains,
+              state.tableWidth,
+              state.tableHeight,
+            );
+            const inDangerous = unitIsInTerrainTrait(movedUnit, state.terrains, 'dangerous');
+            const triggeredUnstable =
+              movedDist > 6.05 && unitIsInTerrainTrait(movedUnit, state.terrains, 'unstable');
+            if (inDangerous || triggeredUnstable) {
+              const dRes = resolveDangerousTerrainTest(
+                movedUnit,
+                inDangerous ? 'Dangerous Terrain' : 'Unstable Terrain (>6")',
+              );
+              if (dRes) addLog(movedUnit.side, dRes.summary);
+            }
+          }
         }
       }
       if (!dragMoved && undoStack.length > 0) {
@@ -4695,8 +5306,25 @@ function handleAction(action        , el             )       {
       const dim = getTableDimensions(sc);
       state.tableWidth = dim.width;
       state.tableHeight = dim.height;
-      state.terrains = generateBalancedTerrain(sc);
-      state.objectives = createDefaultObjectives(sc);
+      state.terrains = generateThemedTerrain(sc, state.terrainTheme ?? 'balanced');
+      state.objectives = createDefaultObjectives(sc, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-theme': {
+      syncSetupTextareas();
+      const th = (el.dataset.theme                ) || 'balanced';
+      state.terrainTheme = th;
+      state.terrains = generateThemedTerrain(state.scale, th);
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-layout': {
+      syncSetupTextareas();
+      state.deploymentLayout = (el.dataset.layout                    ) || 'top_bottom';
       saveState();
       renderApp();
       return;
@@ -4715,25 +5343,59 @@ function handleAction(action        , el             )       {
       renderApp();
       return;
     }
-    case 'go-play': {
+    case 'go-deploy': {
       syncSetupTextareas();
       buildUnitsFromRosters();
-      state.phase = 'play';
+      state.phase = 'deploy';
       saveState();
       renderApp();
       return;
     }
+    case 'go-deploy-from-terrain': {
+      state.phase = 'deploy';
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'reroll-deploy': {
+      pushUndo();
+      deployUnitsInZones(
+        state.units,
+        state.deploymentLayout ?? 'top_bottom',
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'roll-first-player-and-start':
     case 'start-battle-from-terrain': {
       state.phase = 'play';
       state.selectedTerrainId = null;
-      for (const u of state.units) snapshotUnitStartPositions(u);
+      for (const u of state.units) {
+        u.hasMoved = false;
+        u.hasAttacked = false;
+        u.activity = 'ready';
+        snapshotUnitStartPositions(u);
+      }
+      const starter                  = Math.random() < 0.5 ? 'player' : 'ai';
+      state.turnSide = starter;
+      state.firstFinishedSide = null;
+      addLog(
+        'system',
+        `🎲 Losowanie 1. gracza (Runda 1): zaczyna ${starter === 'player' ? '🔵 Gracz' : '🔴 AI'}!`,
+      );
       saveState();
       renderApp();
       return;
     }
     case 'regen-terrain': {
       pushUndo();
-      state.terrains = generateBalancedTerrain(state.scale);
+      state.terrains = generateThemedTerrain(state.scale, state.terrainTheme ?? 'balanced');
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
       state.selectedTerrainId = null;
       saveState();
       renderApp();
@@ -4749,19 +5411,43 @@ function handleAction(action        , el             )       {
     }
     case 'add-terrain': {
       pushUndo();
-      const kind = (el.dataset.kind               ) || 'blocking';
+      const preset = el.dataset.preset || 'building';
       const id = `ter-${Date.now()}`;
+      const presetMap         
+               
+                                                                                                              
+        = {
+        building: { name: 'Budynek', kind: 'blocking', shape: 'rect', traits: ['impassable', 'sight_blocking'], w: 6, h: 4.5 },
+        rock: { name: 'Skała', kind: 'blocking', shape: 'circle', traits: ['impassable', 'sight_blocking'], w: 5, h: 5 },
+        trench: { name: 'Okop', kind: 'cover', shape: 'rect', traits: ['cover_inside'], w: 7, h: 2.4 },
+        forest: { name: 'Gęsty Las', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover', 'dense'], w: 7, h: 7 },
+        ruins: { name: 'Ruiny', kind: 'cover', shape: 'rect', traits: ['cover', 'unstable'], w: 5.5, h: 4 },
+        barricade: { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: 6, h: 1.8 },
+        dangerous: { name: 'Strefa Zagrożenia', kind: 'dangerous', shape: 'circle', traits: ['dangerous'], w: 4.8, h: 4.8 },
+      };
+      const cfg = presetMap[preset] ?? presetMap.building;
       state.terrains.push({
         id,
-        name: TERRAIN_META[kind].label.split('/')[0].trim(),
-        kind,
+        name: cfg.name,
+        kind: cfg.kind,
+        shape: cfg.shape,
+        traits: cfg.traits,
         x: state.tableWidth / 2,
         y: state.tableHeight / 2,
-        w: kind === 'cover' ? 6 : 5,
-        h: kind === 'cover' ? 2 : 4,
+        w: cfg.w,
+        h: cfg.h,
         angle: 0,
       });
       state.selectedTerrainId = id;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-terrain-shape': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.shape = t.shape === 'circle' ? 'rect' : 'circle';
       saveState();
       renderApp();
       return;
@@ -4944,6 +5630,7 @@ function handleAction(action        , el             )       {
       u.activity = 'activated';
       u.currentAction = 'hold';
       if (u.side === 'player') state.turnSide = 'ai';
+      recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
       saveState();
       renderApp();
@@ -4955,6 +5642,7 @@ function handleAction(action        , el             )       {
       pushUndo();
       u.activity = 'activated';
       if (u.side === 'player') state.turnSide = 'ai';
+      recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
@@ -4986,6 +5674,9 @@ function handleAction(action        , el             )       {
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      if (plan.limited) {
+        attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
+      }
       attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
       if (isMelee) {
         attacker.currentAction = 'charge';
@@ -5131,6 +5822,9 @@ function handleAction(action        , el             )       {
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      if (plan.limited) {
+        attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
+      }
       attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
       if (isMelee) {
         attacker.currentAction = 'charge';
@@ -5166,6 +5860,7 @@ function handleAction(action        , el             )       {
         addLog('ai', result.summary, details);
         if (!result.needsManualRoll) {
           state.turnSide = 'player';
+          recordFirstFinishedSide(state);
         }
       }
       saveState();

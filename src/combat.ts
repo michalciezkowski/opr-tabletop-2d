@@ -46,7 +46,7 @@ export function buildAttackPlan(
   let minDistance = Infinity;
 
   if (isMelee) {
-    // Models within 2" of any enemy model (base-to-base) can strike in melee
+    // OPR v3.6: all models within 3" of an enemy model can strike in melee
     for (const m of aliveAttackers) {
       let best = Infinity;
       for (const t of aliveTargets) {
@@ -54,10 +54,9 @@ export function buildAttackPlan(
         if (d < best) best = d;
       }
       if (best < minDistance) minDistance = best;
-      if (best <= 2.15) eligibleShooters++;
+      if (best <= 3.05) eligibleShooters++;
     }
-    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.2) {
-      // Generous melee fallback when base edges are slightly offset
+    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.6) {
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {
@@ -72,9 +71,12 @@ export function buildAttackPlan(
     } else {
       eligibleShooters = los.shootersWithLos;
     }
-    const ignoresCover = weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r));
+    const ignoresCover =
+      weapon.rules.some((r) => /\bIgnores Cover\b/i.test(r)) || weapon.blast > 0;
     coverBonus = los.coverApplies && !ignoresCover;
-    if (los.coverApplies && ignoresCover) {
+    if (los.coverApplies && weapon.blast > 0) {
+      notes.push(`Blast(${weapon.blast}) ignoruje Cover`);
+    } else if (los.coverApplies && ignoresCover) {
       notes.push('Ignores Cover');
     } else if (coverBonus) {
       notes.push('Cover (+1 Defense)');
@@ -90,6 +92,25 @@ export function buildAttackPlan(
   const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
   const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
   const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
+  const shred = weapon.rules.some((r) => /\bShred\b/i.test(r));
+  const limited = weapon.rules.some((r) => /\bLimited\b/i.test(r));
+  const thrust =
+    isMelee &&
+    !attacker.fatigued &&
+    (weapon.rules.some((r) => /\bThrust\b/i.test(r)) || unitHasRule(attacker, /\bThrust\b/i));
+
+  const extraHitOnSix =
+    weapon.rules.some((r) => /\bSurge\b/i.test(r)) ||
+    (isMelee && !attacker.fatigued && unitHasRule(attacker, /\bFurious\b/i)) ||
+    (!isMelee && minDistance > 9 && unitHasRule(attacker, /\bRelentless\b/i));
+
+  let impact = 0;
+  if (isMelee && !attacker.fatigued) {
+    for (const r of attacker.rules) {
+      const m = r.match(/\bImpact\((\d+)\)/i);
+      if (m) impact = Math.max(impact, parseInt(m[1], 10));
+    }
+  }
 
   let hitTarget = reliable ? 2 : attacker.quality;
   if (reliable) notes.push('Reliable (trafienie na 2+)');
@@ -118,21 +139,30 @@ export function buildAttackPlan(
       hitTarget -= 1;
       notes.push('+1 do trafienia w walce wręcz');
     }
+    if (thrust) {
+      hitTarget -= 1;
+      notes.push('Thrust (+1 trafienie, +1 AP)');
+    }
   }
   hitTarget = clampTarget(hitTarget);
 
   // Defense target = base Defense + AP - CoverBonus (higher number = harder to save)
-  const effectiveAp = weapon.ap;
+  const effectiveAp = weapon.ap + (thrust ? 1 : 0);
   const coverMod = coverBonus ? -1 : 0;
   const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod);
 
+  // OPR v3.6: Unstoppable, Rending, and Bane all ignore Regeneration
   const targetRegeneration =
-    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable;
+    unitHasRule(target, /\bRegeneration\b/i) && !unstoppable && !rending && !poison;
   if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
   if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
   if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
-  if (rending) notes.push('Rending (6 = AP 4)');
-  if (poison) notes.push('Bane/Poison (przerzut 6 w obronie)');
+  if (rending) notes.push('Rending (6 = AP 4, ignoruje Regen)');
+  if (poison) notes.push('Bane (przerzut 6 w obronie, ignoruje Regen)');
+  if (shred) notes.push('Shred (1 w obronie = +1 rana)');
+  if (extraHitOnSix) notes.push('6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)');
+  if (impact > 0) notes.push(`Impact(${impact})`);
+  if (limited) notes.push('Limited (1× na grę)');
 
   return {
     attackerId: attacker.id,
@@ -150,8 +180,12 @@ export function buildAttackPlan(
     deadly: weapon.deadly,
     rending,
     poison,
+    shred,
+    extraHitOnSix,
+    impact,
     reliable,
     unstoppable,
+    limited,
     targetRegeneration,
     notes,
   };
@@ -382,6 +416,10 @@ export function canUnitUseWeapon(
       };
     }
   }
+  const usedLimited = unit.usedLimitedWeaponIds ?? [];
+  if (usedLimited.includes(weapon.id)) {
+    return { ok: false, reason: 'Broń Limited została już zużyta w tej grze' };
+  }
   const used = unit.usedWeaponIds ?? [];
   if (used.includes(weapon.id)) return { ok: false, reason: 'Ta broń była już użyta w tej aktywacji' };
   const kind: 'ranged' | 'melee' = weapon.range > 0 ? 'ranged' : 'melee';
@@ -425,7 +463,19 @@ export function resolveAutoAttack(
     if (r >= plan.hitTarget) {
       if (plan.rending && r === 6) rendingHits++;
       else normalHits++;
+      // Furious / Relentless / Surge: unmodified 6 generates +1 extra normal hit
+      if (plan.extraHitOnSix && r === 6) {
+        normalHits++;
+      }
     }
+  }
+
+  // Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
+  let impactHits = 0;
+  if (plan.impact > 0) {
+    const impactRolls = rollD6(plan.impact, rng);
+    impactHits = impactRolls.filter((r) => r >= 2).length;
+    normalHits += impactHits;
   }
 
   const aliveTargetCount = Math.max(1, target.models.filter((m) => m.alive).length);
@@ -445,6 +495,8 @@ export function resolveAutoAttack(
       roll = rollD6(1, rng)[0];
     }
     if (roll < plan.defenseTarget) failedSaves++;
+    // Shred: unmodified 1 to block deals +1 extra wound
+    if (plan.shred && roll === 1) failedSaves++;
   }
   for (const r of saveRollsRending) {
     let roll = r;
@@ -452,6 +504,7 @@ export function resolveAutoAttack(
       roll = rollD6(1, rng)[0];
     }
     if (roll < rendingDefTarget) failedSaves++;
+    if (plan.shred && roll === 1) failedSaves++;
   }
 
   let regenRolls: number[] | undefined;
@@ -499,6 +552,40 @@ export function resolveAutoAttack(
     saveRolls: [...saveRollsNormal, ...saveRollsRending],
     regenRolls,
     summary,
+  };
+}
+
+/**
+ * OPR v3.6 Dangerous Terrain Test (p. 12):
+ * Roll as many dice as total remaining wounds needed to destroy the unit; each 1 deals 1 wound.
+ */
+export function resolveDangerousTerrainTest(
+  unit: TabletopUnit,
+  reason = 'Dangerous Terrain',
+  rng: () => number = Math.random,
+): { wounds: number; modelsKilled: number; rolls: number[]; summary: string } | null {
+  if (unit.activity === 'destroyed' || unitHasRule(unit, /\bFlying\b/i)) return null;
+  const diceCount = unit.models
+    .filter((m) => m.alive)
+    .reduce((sum, m) => sum + Math.max(1, m.maxWounds - m.wounds), 0);
+  if (diceCount <= 0) return null;
+
+  const rolls = rollD6(diceCount, rng);
+  const ones = rolls.filter((r) => r === 1).length;
+  let modelsKilled = 0;
+  if (ones > 0) {
+    const res = applyWoundsToUnit(unit, ones, 1);
+    modelsKilled = res.modelsKilled;
+  }
+  unit.dangerousTestedThisActivation = true;
+
+  return {
+    wounds: ones,
+    modelsKilled,
+    rolls,
+    summary: `☢️ Test ${reason} (${unit.name}, ${diceCount} kości): [${rolls.join(', ')}] → ${
+      ones > 0 ? `${ones} ran(y), zdjęto ${modelsKilled} model(i)` : 'bez strat'
+    }.`,
   };
 }
 

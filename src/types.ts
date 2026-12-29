@@ -4,7 +4,29 @@ export type FactionSide = 'player' | 'ai';
 
 export type TerrainKind = 'blocking' | 'cover' | 'difficult' | 'dangerous';
 
-export type AppPhase = 'setup' | 'terrain' | 'play';
+export type TerrainShape = 'rect' | 'circle';
+
+export type TerrainTrait =
+  | 'impassable'
+  | 'sight_blocking'
+  | 'cover'
+  | 'cover_inside'
+  | 'difficult'
+  | 'dense'
+  | 'dangerous'
+  | 'unstable';
+
+export type TerrainTheme =
+  | 'balanced'
+  | 'verdun'
+  | 'space_hulk'
+  | 'jungle'
+  | 'military_base'
+  | 'city';
+
+export type DeploymentLayout = 'top_bottom' | 'left_right' | 'diagonal' | 'corners';
+
+export type AppPhase = 'setup' | 'terrain' | 'deploy' | 'play';
 
 export type RollMode = 'auto' | 'manual';
 
@@ -28,14 +50,17 @@ export interface Vec2 {
 export interface TerrainPiece {
   id: string;
   name: string;
+  /** Visual primary category for styling & backwards compatibility */
   kind: TerrainKind;
+  shape: TerrainShape;
+  traits: TerrainTrait[];
   /** Center X in inches */
   x: number;
   /** Center Y in inches */
   y: number;
-  /** Width in inches */
+  /** Width (or diameter X for circle) in inches */
   w: number;
-  /** Height in inches */
+  /** Height (or diameter Y for circle) in inches */
   h: number;
   /** Rotation in degrees */
   angle: number;
@@ -99,7 +124,9 @@ export interface TabletopUnit {
   hasMoved: boolean;
   hasAttacked: boolean;
   usedWeaponIds: string[];
+  usedLimitedWeaponIds: string[];
   attackKindUsed: 'ranged' | 'melee' | null;
+  dangerousTestedThisActivation?: boolean;
 }
 
 export interface LosRay {
@@ -136,8 +163,12 @@ export interface AttackPlan {
   deadly: number;
   rending: boolean;
   poison: boolean;
+  shred: boolean;
+  extraHitOnSix: boolean; // Furious / Relentless / Surge
+  impact: number;
   reliable: boolean;
   unstoppable: boolean;
+  limited: boolean;
   targetRegeneration: boolean;
   notes: string[];
 }
@@ -153,11 +184,16 @@ export interface CombatLogEntry {
 export interface TabletopState {
   phase: AppPhase;
   scale: GameScale;
+  terrainTheme: TerrainTheme;
+  deploymentLayout: DeploymentLayout;
   tableWidth: number; // inches: 48 or 72
   tableHeight: number; // inches: 48
   round: number;
   maxRounds: number;
   turnSide: FactionSide;
+  firstFinishedSide: FactionSide | null;
+  playerVp: number;
+  aiVp: number;
   rollMode: RollMode;
   dragMode: DragMode;
   playerRosterRaw: string;

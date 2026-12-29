@@ -3,6 +3,7 @@ import {
   distPoints,
   evaluateModelLOS,
   evaluateUnitLOS,
+  terrainHasTrait,
 } from './geometry.ts';
 import { getEffectiveMaxMove, getUnitCentroid, getUnitMaxMovedDistance } from './engine.ts';
 import { TERRAIN_META } from './terrain.ts';
@@ -66,19 +67,32 @@ function drawTerrainPiece(
   const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
   const pw = terrain.w * vp.scale;
   const ph = terrain.h * vp.scale;
+  const isCircle = terrain.shape === 'circle';
+  const rPx = Math.max(8, ((terrain.w + terrain.h) / 4) * vp.scale);
 
   ctx.save();
   ctx.translate(c.x, c.y);
-  ctx.rotate((terrain.angle * Math.PI) / 180);
+  if (!isCircle) {
+    ctx.rotate((terrain.angle * Math.PI) / 180);
+  }
+
+  const defineShapePath = () => {
+    ctx.beginPath();
+    if (isCircle) {
+      ctx.arc(0, 0, rPx, 0, Math.PI * 2);
+    } else {
+      ctx.rect(-pw / 2, -ph / 2, pw, ph);
+    }
+  };
 
   // Fill
+  defineShapePath();
   ctx.fillStyle = meta.fill;
-  ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.fill();
 
   // Diagonal hatch pattern for clarity
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(-pw / 2, -ph / 2, pw, ph);
+  defineShapePath();
   ctx.clip();
   ctx.strokeStyle =
     terrain.kind === 'blocking'
@@ -90,30 +104,96 @@ function drawTerrainPiece(
           : 'rgba(248, 113, 113, 0.28)';
   ctx.lineWidth = 1;
   const step = Math.max(8, vp.scale * 0.75);
-  for (let d = -pw - ph; d < pw + ph; d += step) {
+  const span = isCircle ? rPx * 2.2 : pw + ph;
+  const halfH = isCircle ? rPx : ph / 2;
+  for (let d = -span; d < span; d += step) {
     ctx.beginPath();
-    ctx.moveTo(d, -ph / 2);
-    ctx.lineTo(d + ph, ph / 2);
+    ctx.moveTo(d, -halfH);
+    ctx.lineTo(d + halfH * 2, halfH);
     ctx.stroke();
   }
   ctx.restore();
 
   // Border
+  defineShapePath();
   ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
   ctx.lineWidth = isSelected ? 3 : 1.75;
-  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') {
+  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous' || terrainHasTrait(terrain, 'cover_inside')) {
     ctx.setLineDash([5, 4]);
   }
-  ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.stroke();
   ctx.setLineDash([]);
 
-  // Label
+  // Compact trait icons + name label
+  const icons: string[] = [];
+  if (terrainHasTrait(terrain, 'sight_blocking')) icons.push('🧱');
+  if (terrainHasTrait(terrain, 'dense')) icons.push('🌫️');
+  if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
+  else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
+  if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
+  if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
+  if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
+  const prefix = icons.length > 0 ? icons.join('') : meta.badge;
+
   ctx.fillStyle = '#f8fafc';
-  ctx.font = `600 ${Math.max(10, Math.min(13, vp.scale * 0.65))}px system-ui, sans-serif`;
+  ctx.font = `600 ${Math.max(9.5, Math.min(12.5, vp.scale * 0.62))}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`${meta.badge} ${terrain.name}`, 0, 0);
+  ctx.fillText(`${prefix} ${terrain.name}`, 0, 0);
 
+  ctx.restore();
+}
+
+function drawDeploymentZones(
+  ctx: CanvasRenderingContext2D,
+  state: TabletopState,
+  tx: number,
+  ty: number,
+  tw: number,
+  th: number,
+  vp: ViewportTransform,
+): void {
+  const layout = state.deploymentLayout ?? 'top_bottom';
+  const aiFill = 'rgba(239, 68, 68, 0.08)';
+  const plFill = 'rgba(59, 130, 246, 0.08)';
+
+  ctx.save();
+  if (layout === 'left_right') {
+    const dw = Math.min(12, state.tableWidth * 0.25) * vp.scale;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, dw, th);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx + tw - dw, ty, dw, th);
+  } else if (layout === 'corners') {
+    const qw = tw * 0.42;
+    const qh = th * 0.42;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, qw, qh);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx + tw - qw, ty + th - qh, qw, qh);
+  } else if (layout === 'diagonal') {
+    ctx.fillStyle = aiFill;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + tw * 0.72, ty);
+    ctx.lineTo(tx, ty + th * 0.72);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = plFill;
+    ctx.beginPath();
+    ctx.moveTo(tx + tw, ty + th);
+    ctx.lineTo(tx + tw * 0.28, ty + th);
+    ctx.lineTo(tx + tw, ty + th * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
+    ctx.fillStyle = aiFill;
+    ctx.fillRect(tx, ty, tw, deployH);
+    ctx.fillStyle = plFill;
+    ctx.fillRect(tx, ty + th - deployH, tw, deployH);
+  }
   ctx.restore();
 }
 
@@ -143,12 +223,8 @@ export function renderTabletopCanvas(
   ctx.fillStyle = '#131c2b';
   ctx.fillRect(tx, ty, tw, th);
 
-  // Deployment zones (top 12" AI, bottom 12" Player)
-  const deployH = Math.min(12, state.tableHeight * 0.25) * vp.scale;
-  ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
-  ctx.fillRect(tx, ty, tw, deployH);
-  ctx.fillStyle = 'rgba(59, 130, 246, 0.07)';
-  ctx.fillRect(tx, ty + th - deployH, tw, deployH);
+  // Deployment zones (respecting selected DeploymentLayout)
+  drawDeploymentZones(ctx, state, tx, ty, tw, th, vp);
 
   // Grid (1" subtle, 6" major)
   for (let x = 0; x <= state.tableWidth; x++) {
@@ -372,7 +448,39 @@ export function renderTabletopCanvas(
     ctx.restore();
   }
 
-  // Draw all units & individual model bases
+  // Draw fallen / dead models FIRST underneath living models (semi-transparent + crossed out, non-blocking)
+  for (const unit of state.units) {
+    for (const m of unit.models) {
+      if (m.alive) continue;
+      const mp = worldToScreen(m, vp);
+      const rPx = Math.max(6, m.radius * vp.scale);
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = unit.side === 'player' ? '#1e3a8a' : '#7f1d1d';
+      ctx.fill();
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Red/white X mark over fallen model
+      const xr = rPx * 0.58;
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(mp.x - xr, mp.y - xr);
+      ctx.lineTo(mp.x + xr, mp.y + xr);
+      ctx.moveTo(mp.x + xr, mp.y - xr);
+      ctx.lineTo(mp.x - xr, mp.y + xr);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Draw all living units & individual model bases
   for (const unit of state.units) {
     if (unit.activity === 'destroyed') continue;
     const alive = unit.models.filter((m) => m.alive);

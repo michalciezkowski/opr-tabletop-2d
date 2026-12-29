@@ -335,6 +335,7 @@ export function parseRosterToUnits(
       hasMoved: false,
       hasAttacked: false,
       usedWeaponIds: [],
+      usedLimitedWeaponIds: [],
       attackKindUsed: null,
     };
   });

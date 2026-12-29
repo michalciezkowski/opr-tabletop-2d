@@ -14,6 +14,7 @@ import {
   healUnitOneWound,
   isAssaultWeapon,
   resolveAutoAttack,
+  resolveDangerousTerrainTest,
   resolveManualAttack,
   resolveMeleeCounterAttack,
   resolveMoraleTest,
@@ -27,8 +28,10 @@ import {
   getUnitMaxMovedDistance,
   moveUnitOrModel,
   pullBackAfterMelee,
+  recordFirstFinishedSide,
   regroupUnitFormation,
   snapshotUnitStartPositions,
+  unitIsInTerrainTrait,
 } from './engine.ts';
 import {
   checkUnitCoherency,
@@ -45,16 +48,24 @@ import {
 } from './presets.ts';
 import { APP_STYLES } from './styles.ts';
 import {
+  DEPLOYMENT_LAYOUTS,
   TERRAIN_META,
+  TERRAIN_THEMES,
   createDefaultObjectives,
-  generateBalancedTerrain,
+  deployUnitsInZones,
+  formatTerrainTraits,
+  generateThemedTerrain,
   getTableDimensions,
 } from './terrain.ts';
 import type {
+  DeploymentLayout,
   GameScale,
   TabletopState,
   TabletopUnit,
   TerrainKind,
+  TerrainShape,
+  TerrainTheme,
+  TerrainTrait,
   Vec2,
 } from './types.ts';
 
@@ -80,22 +91,32 @@ let dragLastScreen: Vec2 | null = null;
 let dragObjId: number | null = null;
 let dragMoved = false;
 
-function createInitialState(scale: GameScale): TabletopState {
+function createInitialState(
+  scale: GameScale,
+  theme: TerrainTheme = 'balanced',
+  layout: DeploymentLayout = 'top_bottom',
+): TabletopState {
   const { width, height } = getTableDimensions(scale);
+  const terrains = generateThemedTerrain(scale, theme);
   return {
     phase: 'setup',
     scale,
+    terrainTheme: theme,
+    deploymentLayout: layout,
     tableWidth: width,
     tableHeight: height,
     round: 1,
     maxRounds: 4,
     turnSide: 'player',
+    firstFinishedSide: null,
+    playerVp: 0,
+    aiVp: 0,
     rollMode: 'auto',
     dragMode: 'unit',
     playerRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_PLAYER : DEMO_FULL_PLAYER,
     aiRosterRaw: scale === 'skirmish' ? DEMO_SKIRMISH_AI : DEMO_FULL_AI,
-    terrains: generateBalancedTerrain(scale),
-    objectives: createDefaultObjectives(scale),
+    terrains,
+    objectives: createDefaultObjectives(scale, terrains),
     units: [],
     selectedUnitId: null,
     selectedModelId: null,
@@ -158,13 +179,15 @@ function addLog(side: 'player' | 'ai' | 'system', summary: string, details?: str
 function buildUnitsFromRosters(): void {
   const detected =
     detectScaleFromRoster(state.playerRosterRaw) ?? detectScaleFromRoster(state.aiRosterRaw);
+  const theme = state.terrainTheme ?? 'balanced';
+  const layout = state.deploymentLayout ?? 'top_bottom';
   if (detected && detected !== state.scale) {
     state.scale = detected;
     const dim = getTableDimensions(detected);
     state.tableWidth = dim.width;
     state.tableHeight = dim.height;
-    state.terrains = generateBalancedTerrain(detected);
-    state.objectives = createDefaultObjectives(detected);
+    state.terrains = generateThemedTerrain(detected, theme);
+    state.objectives = createDefaultObjectives(detected, state.terrains);
   }
 
   const playerUnits = parseRosterToUnits(
@@ -182,8 +205,18 @@ function buildUnitsFromRosters(): void {
     state.tableHeight,
   );
   state.units = [...playerUnits, ...aiUnits];
+  deployUnitsInZones(
+    state.units,
+    layout,
+    state.terrains,
+    state.tableWidth,
+    state.tableHeight,
+  );
   state.round = 1;
   state.turnSide = 'player';
+  state.firstFinishedSide = null;
+  state.playerVp = 0;
+  state.aiVp = 0;
   state.selectedUnitId = playerUnits[0]?.id ?? null;
   state.selectedModelId = null;
   state.targetUnitId = null;
@@ -236,11 +269,33 @@ function renderSetupView(): string {
           </div>
         </div>
 
+        <h3 style="margin:12px 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
+        <div class="row" style="margin-bottom:10px;">
+          ${TERRAIN_THEMES.map(
+            (th) => `
+              <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
+                ${escapeHtml(th.label)}
+              </button>
+            `,
+          ).join('')}
+        </div>
+
+        <h3 style="margin:10px 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
+        <div class="row" style="margin-bottom:14px;">
+          ${DEPLOYMENT_LAYOUTS.map(
+            (dl) => `
+              <button class="btn btn-sm ${(state.deploymentLayout ?? 'top_bottom') === dl.id ? 'btn-active' : ''}" data-action="set-layout" data-layout="${dl.id}">
+                ${escapeHtml(dl.label)}
+              </button>
+            `,
+          ).join('')}
+        </div>
+
         <div class="row-between">
-          <span class="muted">Wskazówka: w edytorze stołu możesz przesuwać/obracać 4 typy terenów (Blocking, Cover, Difficult, Dangerous) oraz ustawić początkowe pozycje modeli.</span>
+          <span class="muted">Przed 1. rundą możesz dowolnie przestawić wylosowane jednostki w strefie i rzucić na inicjatywę.</span>
           <div class="row">
-            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu i Terenów</button>
-            <button class="btn btn-primary" data-action="go-play">▶️ Rozpocznij Bitwę</button>
+            <button class="btn" data-action="go-terrain">🗺️ Edytor Stołu</button>
+            <button class="btn btn-primary" data-action="go-deploy">🎲 Rozstawienie i Start</button>
           </div>
         </div>
       </div>
@@ -259,10 +314,13 @@ function renderTerrainSidebar(): string {
         <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
       </div>
       <div class="row">
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="blocking">+ 🧱 Blocking</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="cover">+ 🛡️ Cover</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="difficult">+ 🌲 Difficult</button>
-        <button class="btn btn-sm" data-action="add-terrain" data-kind="dangerous">+ ☢️ Dangerous</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="building">+ 🧱 Budynek</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="rock">+ 🪨 Skała (okrągła)</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="trench">+ 🪖 Okop</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="forest">+ 🌲 Gęsty Las</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="ruins">+ 🏚️ Ruiny</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="barricade">+ 🛡️ Barykada</button>
+        <button class="btn btn-sm" data-action="add-terrain" data-preset="dangerous">+ ☢️ Zagrożenie</button>
       </div>
     </div>
 
@@ -271,8 +329,9 @@ function renderTerrainSidebar(): string {
         ? `
       <div class="card">
         <h3>Wybrany teren: ${escapeHtml(selected.name)}</h3>
-        <div class="muted" style="margin-bottom:8px;">${escapeHtml(TERRAIN_META[selected.kind].shortDesc)}</div>
+        <div class="muted" style="margin-bottom:8px;">${escapeHtml(formatTerrainTraits(selected) || TERRAIN_META[selected.kind].shortDesc)}</div>
         <div class="row" style="margin-bottom:6px;">
+          <button class="btn btn-sm" data-action="toggle-terrain-shape">${selected.shape === 'circle' ? '⬜ Zmień na Prostokąt' : '⚪ Zmień na Okrąg'}</button>
           <button class="btn btn-sm" data-action="rotate-terrain" data-delta="-15">↺ -15°</button>
           <button class="btn btn-sm" data-action="rotate-terrain" data-delta="15">↻ +15°</button>
           <button class="btn btn-sm" data-action="resize-terrain" data-dw="1" data-dh="0">Szer. +1"</button>
@@ -283,23 +342,60 @@ function renderTerrainSidebar(): string {
         <button class="btn btn-danger btn-sm" data-action="delete-terrain">Usuń teren</button>
       </div>
     `
-        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby go obrócić, zmienić rozmiar lub usunąć.</span></div>`
+        : `<div class="card"><span class="muted">Kliknij dowolny teren na mapie, aby zmienić kształt, obrócić, zmienić rozmiar lub usunąć.</span></div>`
     }
 
     <div class="card">
-      <h3>Legenda terenów OPR</h3>
+      <h3>Legenda cech terenów OPR v3.6</h3>
       <div class="legend-grid">
-        <div>🧱 <strong>Blocking:</strong> blokuje LOS i ruch</div>
-        <div>🛡️ <strong>Cover:</strong> +1 Defense w ostrzale</div>
+        <div>🧱 <strong>Blocking:</strong> Impassable + blokuje LOS</div>
+        <div>🛡️ <strong>Cover:</strong> +1 Def w/za osłoną</div>
+        <div>🪖 <strong>Okop:</strong> +1 Def <em>tylko w środku</em></div>
+        <div>🌫️ <strong>Dense:</strong> nie widać na wylot</div>
         <div>🌲 <strong>Difficult:</strong> ruch maks. 6"</div>
-        <div>☢️ <strong>Dangerous:</strong> test na 1 przy wejściu</div>
+        <div>🏚️ <strong>Unstable:</strong> Dangerous przy ruchu &gt;6"</div>
+        <div>☢️ <strong>Dangerous:</strong> auto-test na 1</div>
       </div>
     </div>
 
     <div class="card">
       <div class="row-between">
         <button class="btn" data-action="go-setup">← Rozpiski</button>
-        <button class="btn btn-success" data-action="start-battle-from-terrain">⚔️ Start Bitwy</button>
+        <button class="btn btn-success" data-action="go-deploy-from-terrain">🎲 Rozstawienie →</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDeploySidebar(): string {
+  const layoutLabel =
+    DEPLOYMENT_LAYOUTS.find((l) => l.id === (state.deploymentLayout ?? 'top_bottom'))?.label ??
+    'Góra / Dół';
+  const themeLabel =
+    TERRAIN_THEMES.find((t) => t.id === (state.terrainTheme ?? 'balanced'))?.label ??
+    'Klasyczny';
+  return `
+    <div class="card">
+      <h2>🎯 Faza Rozstawienia (przed Rundą 1)</h2>
+      <p class="muted" style="margin-top:0;">
+        Stół: <strong>${escapeHtml(themeLabel)}</strong><br/>
+        Strefy: <strong>${escapeHtml(layoutLabel)}</strong>
+      </p>
+      <p class="small">
+        Jednostki zostały rozstawione losowo w swoich strefach. Przed startem Rundy 1 możesz swobodnie <strong>przeciągać i przestawiać</strong> dowolne modele na mapie.
+      </p>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="btn" data-action="reroll-deploy">🎲 Przelosuj rozstawienie</button>
+        <button class="btn" data-action="go-terrain">🗺️ Popraw teren</button>
+      </div>
+      <button class="btn btn-success" style="width:100%;padding:9px;" data-action="roll-first-player-and-start">
+        ⚔️ Losuj 1. gracza i Start Rundy 1
+      </button>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <button class="btn" data-action="go-setup">← Zmień rozpiski / stół</button>
       </div>
     </div>
   `;
@@ -647,11 +743,20 @@ function renderPlaySidebar(): string {
 
 function renderTabletopShell(): string {
   const isTerrain = state.phase === 'terrain';
+  const isDeploy = state.phase === 'deploy';
+  const totalObj = state.objectives.length;
+  const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
+  const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const pVp = state.playerVp ?? 0;
+  const aVp = state.aiVp ?? 0;
+
   return `
     <header class="topbar">
       <div class="brand">
         <h1>⚔️ OPR Tabletop 2D</h1>
         <span class="pill">${state.tableWidth}"×${state.tableHeight}"</span>
+        <span class="pill pill-player" title="Kontrolowane znaczniki (oraz suma VP z zakończonych rund)">🔵 ${playerObj}/${totalObj} (${pVp} VP)</span>
+        <span class="pill pill-ai" title="Kontrolowane znaczniki AI (oraz suma VP z zakończonych rund)">🔴 ${aiObj}/${totalObj} (${aVp} VP)</span>
       </div>
       <div class="toolbar">
         <button class="btn btn-sm ${state.dragMode === 'unit' ? 'btn-active' : ''}" data-action="set-drag-mode" data-mode="unit" title="Przeciąganie jednego modelu przesuwa całą formację">
@@ -688,7 +793,7 @@ function renderTabletopShell(): string {
         </div>
       </div>
       <aside class="sidebar">
-        ${isTerrain ? renderTerrainSidebar() : renderPlaySidebar()}
+        ${isTerrain ? renderTerrainSidebar() : isDeploy ? renderDeploySidebar() : renderPlaySidebar()}
       </aside>
     </div>
   `;
@@ -963,6 +1068,25 @@ function attachGlobalDragListeners(): void {
             maxMove,
             state.units,
           );
+          // OPR v3.6: Automatic Dangerous Terrain Test (or Unstable if moved > 6")
+          if (state.phase === 'play' && !movedUnit.dangerousTestedThisActivation) {
+            const movedDist = getUnitMaxMovedDistance(
+              movedUnit,
+              state.terrains,
+              state.tableWidth,
+              state.tableHeight,
+            );
+            const inDangerous = unitIsInTerrainTrait(movedUnit, state.terrains, 'dangerous');
+            const triggeredUnstable =
+              movedDist > 6.05 && unitIsInTerrainTrait(movedUnit, state.terrains, 'unstable');
+            if (inDangerous || triggeredUnstable) {
+              const dRes = resolveDangerousTerrainTest(
+                movedUnit,
+                inDangerous ? 'Dangerous Terrain' : 'Unstable Terrain (>6")',
+              );
+              if (dRes) addLog(movedUnit.side, dRes.summary);
+            }
+          }
         }
       }
       if (!dragMoved && undoStack.length > 0) {
@@ -1002,8 +1126,25 @@ function handleAction(action: string, el: HTMLElement): void {
       const dim = getTableDimensions(sc);
       state.tableWidth = dim.width;
       state.tableHeight = dim.height;
-      state.terrains = generateBalancedTerrain(sc);
-      state.objectives = createDefaultObjectives(sc);
+      state.terrains = generateThemedTerrain(sc, state.terrainTheme ?? 'balanced');
+      state.objectives = createDefaultObjectives(sc, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-theme': {
+      syncSetupTextareas();
+      const th = (el.dataset.theme as TerrainTheme) || 'balanced';
+      state.terrainTheme = th;
+      state.terrains = generateThemedTerrain(state.scale, th);
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-layout': {
+      syncSetupTextareas();
+      state.deploymentLayout = (el.dataset.layout as DeploymentLayout) || 'top_bottom';
       saveState();
       renderApp();
       return;
@@ -1022,25 +1163,59 @@ function handleAction(action: string, el: HTMLElement): void {
       renderApp();
       return;
     }
-    case 'go-play': {
+    case 'go-deploy': {
       syncSetupTextareas();
       buildUnitsFromRosters();
-      state.phase = 'play';
+      state.phase = 'deploy';
       saveState();
       renderApp();
       return;
     }
+    case 'go-deploy-from-terrain': {
+      state.phase = 'deploy';
+      state.selectedTerrainId = null;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'reroll-deploy': {
+      pushUndo();
+      deployUnitsInZones(
+        state.units,
+        state.deploymentLayout ?? 'top_bottom',
+        state.terrains,
+        state.tableWidth,
+        state.tableHeight,
+      );
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'roll-first-player-and-start':
     case 'start-battle-from-terrain': {
       state.phase = 'play';
       state.selectedTerrainId = null;
-      for (const u of state.units) snapshotUnitStartPositions(u);
+      for (const u of state.units) {
+        u.hasMoved = false;
+        u.hasAttacked = false;
+        u.activity = 'ready';
+        snapshotUnitStartPositions(u);
+      }
+      const starter: 'player' | 'ai' = Math.random() < 0.5 ? 'player' : 'ai';
+      state.turnSide = starter;
+      state.firstFinishedSide = null;
+      addLog(
+        'system',
+        `🎲 Losowanie 1. gracza (Runda 1): zaczyna ${starter === 'player' ? '🔵 Gracz' : '🔴 AI'}!`,
+      );
       saveState();
       renderApp();
       return;
     }
     case 'regen-terrain': {
       pushUndo();
-      state.terrains = generateBalancedTerrain(state.scale);
+      state.terrains = generateThemedTerrain(state.scale, state.terrainTheme ?? 'balanced');
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
       state.selectedTerrainId = null;
       saveState();
       renderApp();
@@ -1056,19 +1231,43 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'add-terrain': {
       pushUndo();
-      const kind = (el.dataset.kind as TerrainKind) || 'blocking';
+      const preset = el.dataset.preset || 'building';
       const id = `ter-${Date.now()}`;
+      const presetMap: Record<
+        string,
+        { name: string; kind: TerrainKind; shape: TerrainShape; traits: TerrainTrait[]; w: number; h: number }
+      > = {
+        building: { name: 'Budynek', kind: 'blocking', shape: 'rect', traits: ['impassable', 'sight_blocking'], w: 6, h: 4.5 },
+        rock: { name: 'Skała', kind: 'blocking', shape: 'circle', traits: ['impassable', 'sight_blocking'], w: 5, h: 5 },
+        trench: { name: 'Okop', kind: 'cover', shape: 'rect', traits: ['cover_inside'], w: 7, h: 2.4 },
+        forest: { name: 'Gęsty Las', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover', 'dense'], w: 7, h: 7 },
+        ruins: { name: 'Ruiny', kind: 'cover', shape: 'rect', traits: ['cover', 'unstable'], w: 5.5, h: 4 },
+        barricade: { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: 6, h: 1.8 },
+        dangerous: { name: 'Strefa Zagrożenia', kind: 'dangerous', shape: 'circle', traits: ['dangerous'], w: 4.8, h: 4.8 },
+      };
+      const cfg = presetMap[preset] ?? presetMap.building;
       state.terrains.push({
         id,
-        name: TERRAIN_META[kind].label.split('/')[0].trim(),
-        kind,
+        name: cfg.name,
+        kind: cfg.kind,
+        shape: cfg.shape,
+        traits: cfg.traits,
         x: state.tableWidth / 2,
         y: state.tableHeight / 2,
-        w: kind === 'cover' ? 6 : 5,
-        h: kind === 'cover' ? 2 : 4,
+        w: cfg.w,
+        h: cfg.h,
         angle: 0,
       });
       state.selectedTerrainId = id;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'toggle-terrain-shape': {
+      const t = state.terrains.find((x) => x.id === state.selectedTerrainId);
+      if (!t) return;
+      pushUndo();
+      t.shape = t.shape === 'circle' ? 'rect' : 'circle';
       saveState();
       renderApp();
       return;
@@ -1251,6 +1450,7 @@ function handleAction(action: string, el: HTMLElement): void {
       u.activity = 'activated';
       u.currentAction = 'hold';
       if (u.side === 'player') state.turnSide = 'ai';
+      recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
       saveState();
       renderApp();
@@ -1262,6 +1462,7 @@ function handleAction(action: string, el: HTMLElement): void {
       pushUndo();
       u.activity = 'activated';
       if (u.side === 'player') state.turnSide = 'ai';
+      recordFirstFinishedSide(state);
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
@@ -1293,6 +1494,9 @@ function handleAction(action: string, el: HTMLElement): void {
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      if (plan.limited) {
+        attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
+      }
       attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
       if (isMelee) {
         attacker.currentAction = 'charge';
@@ -1438,6 +1642,9 @@ function handleAction(action: string, el: HTMLElement): void {
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
       attacker.usedWeaponIds = [...(attacker.usedWeaponIds ?? []), weapon.id];
+      if (plan.limited) {
+        attacker.usedLimitedWeaponIds = [...(attacker.usedLimitedWeaponIds ?? []), weapon.id];
+      }
       attacker.attackKindUsed = isMelee ? 'melee' : 'ranged';
       if (isMelee) {
         attacker.currentAction = 'charge';
@@ -1473,6 +1680,7 @@ function handleAction(action: string, el: HTMLElement): void {
         addLog('ai', result.summary, details);
         if (!result.needsManualRoll) {
           state.turnSide = 'player';
+          recordFirstFinishedSide(state);
         }
       }
       saveState();

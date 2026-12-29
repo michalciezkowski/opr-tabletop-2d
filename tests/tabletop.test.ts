@@ -7,6 +7,7 @@ import {
   getEffectiveWeaponCount,
   healUnitOneWound,
   resolveAutoAttack,
+  resolveDangerousTerrainTest,
   resolveManualAttack,
   resolveMeleeCounterAttack,
   resolveMoraleTest,
@@ -27,7 +28,13 @@ import {
 } from '../src/geometry.ts';
 import { detectScaleFromRoster, parseRosterToUnits, parseWeaponsLine } from '../src/parser.ts';
 import { DEMO_FULL_PLAYER, DEMO_SKIRMISH_AI, DEMO_SKIRMISH_PLAYER } from '../src/presets.ts';
-import { createDefaultObjectives, generateBalancedTerrain } from '../src/terrain.ts';
+import {
+  TERRAIN_THEMES,
+  createDefaultObjectives,
+  deployUnitsInZones,
+  generateBalancedTerrain,
+  generateThemedTerrain,
+} from '../src/terrain.ts';
 import type { TabletopState, TerrainPiece } from '../src/types.ts';
 
 describe('geometry 2D & LOS', () => {
@@ -580,5 +587,67 @@ describe('combat engine & AI', () => {
     const res = runAiActivation(st, () => 0.1);
     assert.ok(res?.summary.includes('znacznik #2'), `Expected AI to pick unoccupied objective #2, got: ${res?.summary}`);
     assert.equal(checkUnitCoherency(ai2).coherent, true);
+  });
+
+  it('wielocechowe tereny OPR v3.6: Okop (cover_inside), Gesty Las (dense+circle), Blast ignoruje Cover, Dangerous Test i 6 stolow', () => {
+    const shooter = { id: 's', x: 5, y: 20, radius: 0.6 };
+    const behindTrench = { id: 't1', x: 25, y: 20, radius: 0.6 };
+    const insideTrench = { id: 't2', x: 15, y: 20, radius: 0.6 };
+
+    const trench: TerrainPiece = {
+      id: 'tr1',
+      name: 'Okop',
+      kind: 'cover',
+      shape: 'rect',
+      traits: ['cover_inside'],
+      x: 15,
+      y: 20,
+      w: 4,
+      h: 8,
+      angle: 0,
+    };
+    // Standing BEHIND trench does NOT get cover; standing INSIDE trench DOES get cover!
+    assert.equal(evaluateModelLOS(shooter, behindTrench, [trench]).status, 'clear');
+    assert.equal(evaluateModelLOS(shooter, insideTrench, [trench]).status, 'cover');
+
+    // Dense circular forest: shooting THROUGH blocks LOS, shooting INTO gives Cover!
+    const forest: TerrainPiece = {
+      id: 'for1',
+      name: 'Gęsta Dżungla',
+      kind: 'difficult',
+      shape: 'circle',
+      traits: ['difficult', 'cover', 'dense'],
+      x: 15,
+      y: 20,
+      w: 6,
+      h: 6,
+      angle: 0,
+    };
+    assert.equal(evaluateModelLOS(shooter, behindTrench, [forest]).status, 'blocked');
+    assert.equal(evaluateModelLOS(shooter, insideTrench, [forest]).status, 'cover');
+
+    // Blast(3) ignores Cover
+    const flamerUnit = parseRosterToUnits(`Support [1] Q4+ D4+ | 60pts |\nFlamer (18", A1, Blast(3))`, 'player', 'skirmish', 48, 48)[0];
+    const targetInForest = parseRosterToUnits(`Orc [1] Q4+ D5+ | 40pts | Tough(3)\nAxe (A1)`, 'ai', 'skirmish', 48, 48)[0];
+    flamerUnit.models[0].x = 5;
+    flamerUnit.models[0].y = 20;
+    targetInForest.models[0].x = 15;
+    targetInForest.models[0].y = 20;
+    const blastPlan = buildAttackPlan(flamerUnit, targetInForest, flamerUnit.weapons[0], [forest]);
+    assert.equal(blastPlan.coverBonus, false, 'Blast(X) must ignore Cover');
+
+    // Dangerous Terrain test: rolls 1 die per remaining HP (3 dice for Tough 3), each 1 = 1 wound
+    const dangerRes = resolveDangerousTerrainTest(targetInForest, 'Dangerous', () => 0.01);
+    assert.ok(dangerRes && dangerRes.rolls.length === 3 && dangerRes.wounds === 3);
+    assert.equal(targetInForest.activity, 'destroyed');
+
+    // All 6 thematic tables & deployment layouts generate cleanly
+    for (const th of TERRAIN_THEMES) {
+      const pieces = generateThemedTerrain('full', th.id, () => 0.5);
+      assert.ok(pieces.length >= 8, `Theme ${th.id} should have >= 8 pieces`);
+    }
+    const demoUnits = parseRosterToUnits(DEMO_SKIRMISH_PLAYER, 'player', 'skirmish', 48, 48);
+    deployUnitsInZones(demoUnits, 'diagonal', [], 48, 48, () => 0.5);
+    assert.ok(demoUnits.every((u) => u.models[0].x > 0 && u.models[0].y > 0));
   });
 });

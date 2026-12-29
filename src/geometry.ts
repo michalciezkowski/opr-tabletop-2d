@@ -4,6 +4,7 @@ import type {
   ModelToken,
   TabletopUnit,
   TerrainPiece,
+  TerrainTrait,
   UnitLosResult,
   Vec2,
 } from './types.ts';
@@ -21,14 +22,38 @@ export function distPoints(a: Vec2, b: Vec2): number {
 /**
  * Edge-to-edge distance between two circular bases in inches (clamped to >= 0).
  */
-export function distBaseToBase(a: Pick<ModelToken, 'x' | 'y' | 'radius'>, b: Pick<ModelToken, 'x' | 'y' | 'radius'>): number {
+export function distBaseToBase(
+  a: Pick<ModelToken, 'x' | 'y' | 'radius'>,
+  b: Pick<ModelToken, 'x' | 'y' | 'radius'>,
+): number {
   return Math.max(0, Math.hypot(b.x - a.x, b.y - a.y) - a.radius - b.radius);
 }
 
 /**
- * Transforms a world-space point into the terrain rectangle's local space
- * (centered at 0,0, axis-aligned with half-extents w/2, h/2).
+ * Returns the effective traits of a terrain piece (backwards compatible with legacy saves without traits[]).
  */
+export function getTerrainTraits(terrain: TerrainPiece): TerrainTrait[] {
+  if (Array.isArray(terrain.traits) && terrain.traits.length > 0) {
+    return terrain.traits;
+  }
+  switch (terrain.kind) {
+    case 'blocking':
+      return ['impassable', 'sight_blocking'];
+    case 'cover':
+      return ['cover'];
+    case 'difficult':
+      return ['difficult'];
+    case 'dangerous':
+      return ['dangerous'];
+    default:
+      return [];
+  }
+}
+
+export function terrainHasTrait(terrain: TerrainPiece, trait: TerrainTrait): boolean {
+  return getTerrainTraits(terrain).includes(trait);
+}
+
 export function worldToTerrainLocal(pt: Vec2, terrain: TerrainPiece): Vec2 {
   const dx = pt.x - terrain.x;
   const dy = pt.y - terrain.y;
@@ -51,7 +76,15 @@ export function terrainLocalToWorld(local: Vec2, terrain: TerrainPiece): Vec2 {
   };
 }
 
+function getCircleRadius(terrain: TerrainPiece): number {
+  return Math.max(0.5, (terrain.w + terrain.h) / 4);
+}
+
 export function pointInTerrain(pt: Vec2, terrain: TerrainPiece): boolean {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain);
+    return distPoints(pt, terrain) <= r + EPS;
+  }
   const local = worldToTerrainLocal(pt, terrain);
   return Math.abs(local.x) <= terrain.w / 2 + EPS && Math.abs(local.y) <= terrain.h / 2 + EPS;
 }
@@ -61,6 +94,10 @@ export function circleIntersectsTerrain(
   radius: number,
   terrain: TerrainPiece,
 ): boolean {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain) + radius;
+    return distPoints(center, terrain) < r - EPS;
+  }
   const local = worldToTerrainLocal(center, terrain);
   const hw = terrain.w / 2;
   const hh = terrain.h / 2;
@@ -72,13 +109,27 @@ export function circleIntersectsTerrain(
 }
 
 /**
- * Slab-method line segment vs rotated rectangle intersection test.
+ * Line segment vs terrain (rotated rectangle OR circle) intersection test.
  */
 export function segmentIntersectsTerrain(
   a: Vec2,
   b: Vec2,
   terrain: TerrainPiece,
 ): boolean {
+  if (terrain.shape === 'circle') {
+    const r = getCircleRadius(terrain);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < EPS) return distPoints(a, terrain) <= r + EPS;
+    const t = Math.max(
+      0,
+      Math.min(1, ((terrain.x - a.x) * dx + (terrain.y - a.y) * dy) / lenSq),
+    );
+    const closest = { x: a.x + t * dx, y: a.y + t * dy };
+    return distPoints(closest, terrain) <= r + EPS;
+  }
+
   const la = worldToTerrainLocal(a, terrain);
   const lb = worldToTerrainLocal(b, terrain);
   const dx = lb.x - la.x;
@@ -115,10 +166,11 @@ export function segmentIntersectsTerrain(
 }
 
 /**
- * Evaluates LOS from one model to another against all terrain pieces.
- * - Any 'blocking' terrain intersected -> 'blocked'
- * - Otherwise, if target is inside 'cover' or 'difficult' (forest/ruins) or ray crosses 'cover' -> 'cover'
- * - Otherwise -> 'clear'
+ * Evaluates LOS from one model to another against multi-trait OPR v3.6 terrains:
+ * - 'sight_blocking': blocks LOS completely
+ * - 'dense': allows LOS INTO and OUT OF terrain, but blocks shooting THROUGH to the other side!
+ * - 'cover': grants +1 Def if target is inside OR ray passes through (when shooter isn't inside same terrain)
+ * - 'cover_inside' (Trenches): grants +1 Def ONLY if target's base is inside the terrain (NOT behind it!)
  */
 export function evaluateModelLOS(
   shooter: Pick<ModelToken, 'id' | 'x' | 'y' | 'radius'>,
@@ -129,7 +181,6 @@ export function evaluateModelLOS(
   const to: Vec2 = { x: target.x, y: target.y };
   const distance = distBaseToBase(shooter, target);
 
-  // Check center-to-center plus slight tangent offsets so edge-peeking works naturally
   const angle = Math.atan2(to.y - from.y, to.x - from.x);
   const perpX = -Math.sin(angle);
   const perpY = Math.cos(angle);
@@ -145,29 +196,45 @@ export function evaluateModelLOS(
     ],
   ];
 
-  const blockingTerrains = terrains.filter((t) => t.kind === 'blocking');
-  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+  const sightBlockers = terrains.filter((t) => terrainHasTrait(t, 'sight_blocking'));
+  const denseTerrains = terrains.filter((t) => terrainHasTrait(t, 'dense'));
+  const coverTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover'));
+  const coverInsideTerrains = terrains.filter((t) => terrainHasTrait(t, 'cover_inside'));
 
   let bestStatus: LosStatus = 'blocked';
   let bestFrom = from;
   let bestTo = to;
 
   for (const [sFrom, sTo] of samplePairs) {
-    const isBlocked = blockingTerrains.some((t) => segmentIntersectsTerrain(sFrom, sTo, t));
-    if (isBlocked) {
+    if (sightBlockers.some((t) => segmentIntersectsTerrain(sFrom, sTo, t))) {
       continue;
     }
+    // Dense terrain: can see into/out of it, but NOT through it to the other side
+    const blockedByDense = denseTerrains.some(
+      (t) =>
+        !pointInTerrain(from, t) &&
+        !pointInTerrain(to, t) &&
+        segmentIntersectsTerrain(sFrom, sTo, t),
+    );
+    if (blockedByDense) {
+      continue;
+    }
+
+    const targetInCoverInside = coverInsideTerrains.some((t) =>
+      circleIntersectsTerrain(to, target.radius * 0.5, t),
+    );
     const targetInCover = coverTerrains.some((t) =>
       circleIntersectsTerrain(to, target.radius * 0.5, t),
     );
     const rayCrossesCover = coverTerrains.some((t) => {
-      // Shooting OUT of cover you stand in does not grant cover to the enemy
       if (pointInTerrain(from, t) && !pointInTerrain(to, t)) {
         return false;
       }
       return segmentIntersectsTerrain(sFrom, sTo, t);
     });
-    const status: LosStatus = targetInCover || rayCrossesCover ? 'cover' : 'clear';
+
+    const status: LosStatus =
+      targetInCoverInside || targetInCover || rayCrossesCover ? 'cover' : 'clear';
     if (status === 'clear') {
       bestStatus = 'clear';
       bestFrom = sFrom;
@@ -191,10 +258,6 @@ export function evaluateModelLOS(
   };
 }
 
-/**
- * Evaluates LOS from an entire attacking unit to a target unit.
- * In OPR, if most target models are in/behind cover, the target unit gets Cover (+1 Def).
- */
 export function evaluateUnitLOS(
   attacker: TabletopUnit,
   target: TabletopUnit,
@@ -265,13 +328,14 @@ export function evaluateUnitLOS(
     };
   }
 
-  // Cover applies if most visible shots hit cover (or target unit is mostly inside cover)
-  const coverTerrains = terrains.filter((t) => t.kind === 'cover');
+  const anyCoverTerrains = terrains.filter(
+    (t) => terrainHasTrait(t, 'cover') || terrainHasTrait(t, 'cover_inside'),
+  );
   const targetsInCover = aliveTargets.filter((t) =>
-    coverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
+    anyCoverTerrains.some((ter) => circleIntersectsTerrain({ x: t.x, y: t.y }, t.radius * 0.5, ter)),
   ).length;
   const coverApplies =
-    targetsInCover > aliveTargets.length / 2 || coverShooters >= clearShooters && coverShooters > 0;
+    targetsInCover > aliveTargets.length / 2 || (coverShooters >= clearShooters && coverShooters > 0);
 
   return {
     status: coverApplies ? 'cover' : 'clear',
@@ -283,11 +347,6 @@ export function evaluateUnitLOS(
   };
 }
 
-/**
- * Checks OPR unit coherency:
- * - Each model must be within 1" (base-to-base) of at least one other model in the unit
- * - All models must be within 9" of every other model (for multi-model units)
- */
 export function checkUnitCoherency(unit: TabletopUnit): {
   coherent: boolean;
   brokenModelIds: string[];
@@ -319,7 +378,7 @@ export function checkUnitCoherency(unit: TabletopUnit): {
 }
 
 /**
- * Clamps a position inside table bounds and pushes it outside any 'blocking' terrain.
+ * Clamps a position inside table bounds and pushes it outside any 'impassable' terrain (rect or circle).
  */
 export function resolveBlockingCollision(
   pt: Vec2,
@@ -336,22 +395,35 @@ export function resolveBlockingCollision(
     return { x, y };
   }
 
-  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   for (let iter = 0; iter < 3; iter++) {
     for (const terrain of blockers) {
       if (!circleIntersectsTerrain({ x, y }, radius, terrain)) continue;
+
+      if (terrain.shape === 'circle') {
+        const tr = getCircleRadius(terrain);
+        const dx = x - terrain.x;
+        const dy = y - terrain.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = tr + radius + 0.05;
+        const nx = dist > EPS ? dx / dist : 1;
+        const ny = dist > EPS ? dy / dist : 0;
+        x = Math.max(radius, Math.min(tableW - radius, terrain.x + nx * minDist));
+        y = Math.max(radius, Math.min(tableH - radius, terrain.y + ny * minDist));
+        continue;
+      }
+
       const local = worldToTerrainLocal({ x, y }, terrain);
       const hw = terrain.w / 2;
       const hh = terrain.h / 2;
       const clampedX = Math.max(-hw, Math.min(hw, local.x));
       const clampedY = Math.max(-hh, Math.min(hh, local.y));
-      let dx = local.x - clampedX;
-      let dy = local.y - clampedY;
+      const dx = local.x - clampedX;
+      const dy = local.y - clampedY;
       const dist = Math.hypot(dx, dy);
 
       let pushedLocal: Vec2;
       if (dist < EPS) {
-        // Center is inside rectangle: push out via nearest edge
         const penX = hw - Math.abs(local.x);
         const penY = hh - Math.abs(local.y);
         if (penX < penY) {
@@ -381,18 +453,15 @@ export function resolveBlockingCollision(
   return { x, y };
 }
 
-/**
- * Checks whether a movement segment crosses any terrain of a given kind.
- */
-export function movementCrossesTerrainKind(
+export function movementCrossesTerrainTrait(
   from: Vec2,
   to: Vec2,
   radius: number,
   terrains: TerrainPiece[],
-  kind: TerrainPiece['kind'],
+  trait: TerrainTrait,
 ): boolean {
   return terrains
-    .filter((t) => t.kind === kind)
+    .filter((t) => terrainHasTrait(t, trait))
     .some(
       (t) =>
         segmentIntersectsTerrain(from, to, t) ||
@@ -400,9 +469,25 @@ export function movementCrossesTerrainKind(
     );
 }
 
+/** Backwards-compatible wrapper for checking legacy TerrainKind */
+export function movementCrossesTerrainKind(
+  from: Vec2,
+  to: Vec2,
+  radius: number,
+  terrains: TerrainPiece[],
+  kind: TerrainPiece['kind'],
+): boolean {
+  const traitMap: Record<TerrainPiece['kind'], TerrainTrait> = {
+    blocking: 'impassable',
+    cover: 'cover',
+    difficult: 'difficult',
+    dangerous: 'dangerous',
+  };
+  return movementCrossesTerrainTrait(from, to, radius, terrains, traitMap[kind]);
+}
+
 /**
- * Lightweight A* pathfinder on a 2" grid (with 8-directional movement) so AI units
- * cleanly navigate around 'blocking' terrain instead of getting stuck on walls.
+ * Lightweight A* pathfinder on a 2" grid around 'impassable' terrains.
  */
 export function findPathAvoidingBlocking(
   from: Vec2,
@@ -416,9 +501,8 @@ export function findPathAvoidingBlocking(
 ): Vec2[] {
   if (maxDistance <= 0.05) return [from];
 
-  const blockers = ignoreBlocking ? [] : terrains.filter((t) => t.kind === 'blocking');
+  const blockers = ignoreBlocking ? [] : terrains.filter((t) => terrainHasTrait(t, 'impassable'));
 
-  // Fast path: straight line has no blocking obstacle
   const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
   if (directClear) {
     const d = distPoints(from, to);
@@ -433,7 +517,6 @@ export function findPathAvoidingBlocking(
     return [from, resolveBlockingCollision(step, radius, terrains, tableW, tableH, ignoreBlocking)];
   }
 
-  // Grid A* (cell size 2")
   const cell = 2;
   const cols = Math.ceil(tableW / cell);
   const rows = Math.ceil(tableH / cell);
@@ -524,7 +607,6 @@ export function findPathAvoidingBlocking(
     }
   }
 
-  // Reconstruct path
   const rawWaypoints: Vec2[] = [];
   let cur = bestNode;
   while (cur !== -1 && cur !== startK) {
@@ -538,7 +620,6 @@ export function findPathAvoidingBlocking(
     rawWaypoints[rawWaypoints.length - 1] = to;
   }
 
-  // Clip path to maxDistance
   const result: Vec2[] = [from];
   let spent = 0;
   let prev = from;
@@ -567,11 +648,6 @@ export function findPathAvoidingBlocking(
   return result;
 }
 
-/**
- * Computes actual travel distance between two points:
- * - Straight-line if Flying (ignoreBlocking) or if no Blocking terrain lies on the segment.
- * - Shortest A* path length around Blocking obstacles otherwise.
- */
 export function computePathDistance(
   from: Vec2,
   to: Vec2,
@@ -583,7 +659,7 @@ export function computePathDistance(
 ): number {
   const direct = distPoints(from, to);
   if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
-  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
     return direct;
   }
