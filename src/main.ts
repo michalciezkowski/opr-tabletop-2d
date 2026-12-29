@@ -1739,6 +1739,9 @@ function handleAction(action: string, el: HTMLElement): void {
       if (u.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
       u.morale = 'normal';
+      if (u.currentAction === 'charge') {
+        u.fatigued = true;
+      }
       u.activity = 'activated';
       u.currentAction = 'hold';
       if (u.side === 'player') state.turnSide = 'ai';
@@ -1759,6 +1762,7 @@ function handleAction(action: string, el: HTMLElement): void {
         const defender = state.units.find((x) => x.id === u.pendingMelee?.targetId);
         const totalAttackerWounds = u.pendingMelee.woundsDealt;
         u.pendingMelee = undefined;
+        u.fatigued = true;
         if (defender && defender.activity !== 'destroyed') {
           const counter = resolveMeleeCounterAttack(defender, u, state.terrains);
           const defenderWounds = counter?.woundsDealt ?? 0;
@@ -1782,6 +1786,9 @@ function handleAction(action: string, el: HTMLElement): void {
         }
       }
 
+      if (u.currentAction === 'charge') {
+        u.fatigued = true;
+      }
       u.activity = 'activated';
       if (u.side === 'player') state.turnSide = 'ai';
       recordFirstFinishedSide(state);
@@ -1827,7 +1834,6 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       if (isMelee) {
         attacker.currentAction = 'charge';
-        attacker.fatigued = true;
       }
       // Auto-select next unused weapon (if Assault was used, allow melee or ranged)
       const nextWeapon = attacker.weapons.find(
@@ -1954,7 +1960,6 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       if (isMelee) {
         attacker.currentAction = 'charge';
-        attacker.fatigued = true;
       }
       const nextWeapon = attacker.weapons.find(
         (w) => canUnitUseWeapon(attacker, w).ok && (w.range > 0) === (weapon.range > 0),

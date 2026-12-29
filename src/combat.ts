@@ -36,6 +36,7 @@ export function buildAttackPlan(
   weapon: ParsedWeapon,
   terrains: TerrainPiece[],
   allUnits?: TabletopUnit[],
+  isCounterAttack = false,
 ): AttackPlan {
   const isMelee = weapon.range === 0;
   const aliveAttackers = attacker.models.filter((m) => m.alive);
@@ -111,9 +112,24 @@ export function buildAttackPlan(
     isClosestEnemy = enemies.every((e) => e.id === target.id || unitDist(e) >= targetDist - 0.1);
   }
 
-  const hasEnhancedFerocious = unitHasRule(attacker, /\bEnhanced Ferocious\b/i);
-  const hasFerocious =
-    hasEnhancedFerocious || (isClosestEnemy && unitHasRule(attacker, /\bFerocious\b/i));
+  const hasEnhancedExtraHitArmy = unitHasRule(
+    attacker,
+    /\bEnhanced (Ferocious|Devout|Brutal)\b/i,
+  );
+  const hasExtraHitArmy =
+    hasEnhancedExtraHitArmy ||
+    (isClosestEnemy && unitHasRule(attacker, /\b(Ferocious|Devout|Brutal)\b/i));
+  const extraHitArmyName = unitHasRule(attacker, /\bDevout\b/i)
+    ? hasEnhancedExtraHitArmy
+      ? 'Enhanced Devout'
+      : 'Devout'
+    : unitHasRule(attacker, /\bBrutal\b/i)
+      ? hasEnhancedExtraHitArmy
+        ? 'Enhanced Brutal'
+        : 'Brutal'
+      : hasEnhancedExtraHitArmy
+        ? 'Enhanced Ferocious'
+        : 'Ferocious';
   const hasEnhancedShredArmy = unitHasRule(attacker, /\bEnhanced (Warbound|Infected)\b/i);
   const hasShredArmy =
     hasEnhancedShredArmy ||
@@ -125,19 +141,27 @@ export function buildAttackPlan(
   const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
   const shred = weapon.rules.some((r) => /\bShred\b/i.test(r)) || hasShredArmy;
   const limited = weapon.rules.some((r) => /\bLimited\b/i.test(r));
+  const isAssault = isAssaultWeapon(weapon);
+  const isCharging =
+    !isCounterAttack &&
+    !attacker.fatigued &&
+    (attacker.currentAction === 'charge' || isMelee || (isAssault && minDistance <= 3.05));
   const thrust =
     isMelee &&
-    !attacker.fatigued &&
+    isCharging &&
     (weapon.rules.some((r) => /\bThrust\b/i.test(r)) || unitHasRule(attacker, /\bThrust\b/i));
+  const piercingCharge = isCharging && unitHasRule(attacker, /\bPiercing Charge\b/i);
+  const piercingMarksman =
+    !isMelee && minDistance > 9 && unitHasRule(attacker, /\bPiercing Marksman\b/i);
 
   const extraHitOnSix =
     weapon.rules.some((r) => /\bSurge\b/i.test(r)) ||
-    hasFerocious ||
-    (isMelee && !attacker.fatigued && unitHasRule(attacker, /\bFurious\b/i)) ||
+    hasExtraHitArmy ||
+    (isMelee && isCharging && unitHasRule(attacker, /\bFurious\b/i)) ||
     (!isMelee && minDistance > 9 && unitHasRule(attacker, /\bRelentless\b/i));
 
   let impact = 0;
-  if (isMelee && !attacker.fatigued) {
+  if (isMelee && isCharging) {
     for (const r of attacker.rules) {
       const m = r.match(/\bImpact\((\d+)\)/i);
       if (m) impact = Math.max(impact, parseInt(m[1], 10));
@@ -181,7 +205,8 @@ export function buildAttackPlan(
   // Defense target = base Defense + AP - CoverBonus (plus Fortified / Shielded)
   const targetFortified = unitHasRule(target, /\bFortified\b/i);
   const targetShielded = unitHasRule(target, /\bShielded\b/i);
-  const effectiveAp = Math.max(0, weapon.ap + (thrust ? 1 : 0) - (targetFortified ? 1 : 0));
+  const bonusAp = (thrust ? 1 : 0) + (piercingCharge ? 1 : 0) + (piercingMarksman ? 1 : 0);
+  const effectiveAp = Math.max(0, weapon.ap + bonusAp - (targetFortified ? 1 : 0));
   const coverMod = coverBonus ? -1 : 0;
   const shieldMod = targetShielded ? -1 : 0;
   const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod + shieldMod);
@@ -190,7 +215,9 @@ export function buildAttackPlan(
   const targetRegeneration =
     unitHasRule(target, /\bRegeneration\b/i) && !unstoppable && !rending && !poison;
   if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
-  if (targetFortified && weapon.ap > 0) notes.push('Fortified (-1 AP)');
+  if (piercingCharge) notes.push('Piercing Charge (+1 AP w szarży)');
+  if (piercingMarksman) notes.push('Piercing Marksman (+1 AP >9")');
+  if (targetFortified && weapon.ap + bonusAp > 0) notes.push('Fortified (-1 AP)');
   if (targetShielded) notes.push('Shielded (+1 Defense)');
   if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
   if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
@@ -199,8 +226,8 @@ export function buildAttackPlan(
   if (shred) notes.push(hasShredArmy ? 'Warbound/Infected (1 w obronie = +1 rana)' : 'Shred (1 w obronie = +1 rana)');
   if (extraHitOnSix) {
     notes.push(
-      hasFerocious
-        ? `${hasEnhancedFerocious ? 'Enhanced Ferocious' : 'Ferocious'} (6 przy trafieniu = +1 trafienie)`
+      hasExtraHitArmy
+        ? `${extraHitArmyName} (6 przy trafieniu = +1 trafienie)`
         : '6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)',
     );
   }
@@ -655,7 +682,7 @@ export function resolveMeleeCounterAttack(
 
   for (const mw of meleeWeapons) {
     if (attacker.activity === 'destroyed') break;
-    const plan = buildAttackPlan(defender, attacker, mw, terrains);
+    const plan = buildAttackPlan(defender, attacker, mw, terrains, undefined, true);
     if (plan.totalAttacks === 0) continue;
     const res = resolveAutoAttack(plan, attacker, rng);
     woundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);

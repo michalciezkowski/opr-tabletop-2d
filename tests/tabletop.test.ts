@@ -205,11 +205,11 @@ describe('combat engine & AI', () => {
     assert.equal(plan.coverBonus, true);
     assert.equal(plan.defenseTarget, 4); // D5+ improved by Cover to 4+
 
-    // Deterministic auto roll: always rolls 6 for hit and 1 for save
+    // Deterministic auto roll: rolls 6 for hit (+1 extra hit from Devout = 2 hits) and 1 for saves
     let call = 0;
     const riggedRng = () => (call++ === 0 ? 0.99 : 0.01);
     const autoRes = resolveAutoAttack(plan, target, riggedRng);
-    assert.equal(autoRes.hits, 1);
+    assert.equal(autoRes.hits, 2);
     assert.equal(autoRes.modelsKilled, 1);
 
     // Manual roll on Orc Boss (Tough 3)
@@ -730,6 +730,42 @@ describe('combat engine & AI', () => {
     assert.equal(farPlan.extraHitOnSix, false, 'Ferocious nie powinno zadzialac przeciw dalszemu celowi');
     const ferRes = resolveAutoAttack(closePlan, closeEnemy, () => 0.99); // rolls two 6s -> 2 + 2 = 4 hits!
     assert.equal(ferRes.hits, 4);
+
+    // Piercing Charge (+1 AP when charging with melee or Assault) + Devout (+1 extra hit on 6 vs closest target)
+    const bikers = parseRosterToUnits(
+      `Biker Fanatics [6] Q5+ D5+ | 300pts | 6x Fast, 6x Fearless, Tough(3), 6x Devout, 6x Piercing Charge\n6x Assault Bike-Rifle (12", A2, Assault), 6x Chain-Sword (A1)`,
+      'player',
+      'full',
+      72,
+      48,
+    )[0];
+    const guard = parseRosterToUnits(
+      `Royal Guard [5] Q4+ D4+ | 150pts | Regeneration\n5x Halberd (A1)`,
+      'ai',
+      'full',
+      72,
+      48,
+    )[0];
+    for (let i = 0; i < bikers.models.length; i++) {
+      bikers.models[i].x = 20 + (i % 3) * 1.4;
+      bikers.models[i].y = 20 + Math.floor(i / 3) * 1.4;
+    }
+    for (let i = 0; i < guard.models.length; i++) {
+      guard.models[i].x = 20 + i * 1.2;
+      guard.models[i].y = 23.2; // within 3" melee contact!
+    }
+    const assaultPlan = buildAttackPlan(bikers, guard, bikers.weapons[0], [], [bikers, guard]);
+    assert.equal(assaultPlan.ap, 1, 'Piercing Charge powinno dac +1 AP na broni Assault w szarzy');
+    assert.equal(assaultPlan.defenseTarget, 5, 'D4+ z AP(1) powinno dac 5+');
+    assert.equal(assaultPlan.extraHitOnSix, true, 'Devout powinno dawac dodatkowe trafienie na 6');
+
+    const swordPlan = buildAttackPlan(bikers, guard, bikers.weapons[1], [], [bikers, guard]);
+    assert.equal(swordPlan.ap, 1, 'Piercing Charge powinno dac +1 AP na broni melee w szarzy');
+    assert.equal(swordPlan.defenseTarget, 5);
+
+    // Counter-attack by a Piercing Charge unit does NOT count as charging!
+    const counterPlan = buildAttackPlan(bikers, guard, bikers.weapons[1], [], [bikers, guard], true);
+    assert.equal(counterPlan.ap, 0, 'Kontratak nie jest szarza -> brak Piercing Charge');
   });
 
   it('Transport(X) OPR v3.6: pojemnosc (Tough 3 = 3 miejsca, Hero = 1), wsiadanie, synchronizacja ruchu, wysiadanie w 6" i auto-zaladunek AI', () => {
