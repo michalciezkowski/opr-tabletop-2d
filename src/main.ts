@@ -1246,10 +1246,12 @@ function attachCanvasEvents(): void {
       state.selectedModelId = hitModel.modelId;
       state.selectedTerrainId = null;
 
-      // Hard lock: activated, Shaken, already attacked (except during 3" Consolidate!), or waiting for AI turn
+      // Hard lock: AI models cannot be manually dragged during play (only in deploy or via Run AI),
+      // and player models are locked when activated, Shaken, after attacking (except 3" Consolidate), or during AI turn.
       if (
         state.phase === 'play' &&
-        (hitModel.unit.activity === 'activated' ||
+        (hitModel.unit.side === 'ai' ||
+          hitModel.unit.activity === 'activated' ||
           (hitModel.unit.hasAttacked && !hitModel.unit.consolidatePending) ||
           hitModel.unit.morale === 'shaken' ||
           (hitModel.unit.side === 'player' && isPlayerTurnLocked()))
@@ -1321,7 +1323,7 @@ function attachGlobalDragListeners(): void {
 
     if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
       const unit = state.units.find((u) => u.id === state.selectedUnitId);
-      if (unit) {
+      if (unit && !(state.phase === 'play' && unit.side === 'ai')) {
         const maxMove =
           state.phase === 'play'
             ? getEffectiveMaxMove(unit, 'rush', state.terrains)
