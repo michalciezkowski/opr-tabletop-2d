@@ -35,6 +35,7 @@ export function buildAttackPlan(
   target: TabletopUnit,
   weapon: ParsedWeapon,
   terrains: TerrainPiece[],
+  allUnits?: TabletopUnit[],
 ): AttackPlan {
   const isMelee = weapon.range === 0;
   const aliveAttackers = attacker.models.filter((m) => m.alive);
@@ -88,11 +89,41 @@ export function buildAttackPlan(
   const effectiveWeaponCarriers = Math.min(eligibleShooters, remainingWeaponCopies);
   const totalAttacks = effectiveWeaponCarriers * weapon.attacks;
 
+  // Check if target is the closest living enemy (for Ferocious / Warbound / Infected)
+  let isClosestEnemy = true;
+  if (allUnits && allUnits.length > 0) {
+    const enemies = allUnits.filter(
+      (u) => u.side !== attacker.side && u.activity !== 'destroyed',
+    );
+    const aliveAtt = attacker.models.filter((m) => m.alive);
+    const unitDist = (other: TabletopUnit): number => {
+      let best = Infinity;
+      for (const a of aliveAtt) {
+        for (const b of other.models) {
+          if (!b.alive) continue;
+          const d = distBaseToBase(a, b);
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    };
+    const targetDist = unitDist(target);
+    isClosestEnemy = enemies.every((e) => e.id === target.id || unitDist(e) >= targetDist - 0.1);
+  }
+
+  const hasEnhancedFerocious = unitHasRule(attacker, /\bEnhanced Ferocious\b/i);
+  const hasFerocious =
+    hasEnhancedFerocious || (isClosestEnemy && unitHasRule(attacker, /\bFerocious\b/i));
+  const hasEnhancedShredArmy = unitHasRule(attacker, /\bEnhanced (Warbound|Infected)\b/i);
+  const hasShredArmy =
+    hasEnhancedShredArmy ||
+    (isClosestEnemy && unitHasRule(attacker, /\b(Warbound|Infected)\b/i));
+
   const reliable = weapon.rules.some((r) => /\bReliable\b/i.test(r));
   const unstoppable = weapon.rules.some((r) => /\bUnstoppable\b/i.test(r));
   const rending = weapon.rules.some((r) => /\bRending\b/i.test(r));
   const poison = weapon.rules.some((r) => /\b(Poison|Bane)\b/i.test(r));
-  const shred = weapon.rules.some((r) => /\bShred\b/i.test(r));
+  const shred = weapon.rules.some((r) => /\bShred\b/i.test(r)) || hasShredArmy;
   const limited = weapon.rules.some((r) => /\bLimited\b/i.test(r));
   const thrust =
     isMelee &&
@@ -101,6 +132,7 @@ export function buildAttackPlan(
 
   const extraHitOnSix =
     weapon.rules.some((r) => /\bSurge\b/i.test(r)) ||
+    hasFerocious ||
     (isMelee && !attacker.fatigued && unitHasRule(attacker, /\bFurious\b/i)) ||
     (!isMelee && minDistance > 9 && unitHasRule(attacker, /\bRelentless\b/i));
 
@@ -146,21 +178,32 @@ export function buildAttackPlan(
   }
   hitTarget = clampTarget(hitTarget);
 
-  // Defense target = base Defense + AP - CoverBonus (higher number = harder to save)
-  const effectiveAp = weapon.ap + (thrust ? 1 : 0);
+  // Defense target = base Defense + AP - CoverBonus (plus Fortified / Shielded)
+  const targetFortified = unitHasRule(target, /\bFortified\b/i);
+  const targetShielded = unitHasRule(target, /\bShielded\b/i);
+  const effectiveAp = Math.max(0, weapon.ap + (thrust ? 1 : 0) - (targetFortified ? 1 : 0));
   const coverMod = coverBonus ? -1 : 0;
-  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod);
+  const shieldMod = targetShielded ? -1 : 0;
+  const defenseTarget = clampTarget(target.defense + effectiveAp + coverMod + shieldMod);
 
   // OPR v3.6: Unstoppable, Rending, and Bane all ignore Regeneration
   const targetRegeneration =
     unitHasRule(target, /\bRegeneration\b/i) && !unstoppable && !rending && !poison;
   if (targetRegeneration) notes.push('Regeneration (5+ po obronie)');
+  if (targetFortified && weapon.ap > 0) notes.push('Fortified (-1 AP)');
+  if (targetShielded) notes.push('Shielded (+1 Defense)');
   if (weapon.blast > 0) notes.push(`Blast(${weapon.blast})`);
   if (weapon.deadly > 0) notes.push(`Deadly(${weapon.deadly})`);
   if (rending) notes.push('Rending (6 = AP 4, ignoruje Regen)');
   if (poison) notes.push('Bane (przerzut 6 w obronie, ignoruje Regen)');
-  if (shred) notes.push('Shred (1 w obronie = +1 rana)');
-  if (extraHitOnSix) notes.push('6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)');
+  if (shred) notes.push(hasShredArmy ? 'Warbound/Infected (1 w obronie = +1 rana)' : 'Shred (1 w obronie = +1 rana)');
+  if (extraHitOnSix) {
+    notes.push(
+      hasFerocious
+        ? `${hasEnhancedFerocious ? 'Enhanced Ferocious' : 'Ferocious'} (6 przy trafieniu = +1 trafienie)`
+        : '6 przy trafieniu = +1 trafienie (Furious/Relentless/Surge)',
+    );
+  }
   if (impact > 0) notes.push(`Impact(${impact})`);
   if (limited) notes.push('Limited (1× na grę)');
 
@@ -458,14 +501,16 @@ export function resolveAutoAttack(
   const hitRolls = rollD6(plan.totalAttacks, rng);
   let normalHits = 0;
   let rendingHits = 0;
+  let bonusHitsFromSix = 0;
 
   for (const r of hitRolls) {
     if (r >= plan.hitTarget) {
       if (plan.rending && r === 6) rendingHits++;
       else normalHits++;
-      // Furious / Relentless / Surge: unmodified 6 generates +1 extra normal hit
+      // Ferocious / Furious / Relentless / Surge: unmodified 6 generates +1 extra normal hit
       if (plan.extraHitOnSix && r === 6) {
         normalHits++;
+        bonusHitsFromSix++;
       }
     }
   }
@@ -538,7 +583,8 @@ export function resolveAutoAttack(
         ? `zadano ${finalWounds} ranę/y (zostało ${firstDamaged.maxWounds - firstDamaged.wounds}/${firstDamaged.maxWounds} HP)`
         : 'brak obrażeń';
 
-  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień → ${failedSaves} nieudanych obron [${defExplain}]${
+  const bonusHitNote = bonusHitsFromSix > 0 ? ` (w tym +${bonusHitsFromSix} z 6+)` : '';
+  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień${bonusHitNote} → ${failedSaves} nieudanych obron [${defExplain}]${
     plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
   } → ${damageTail}.`;
 

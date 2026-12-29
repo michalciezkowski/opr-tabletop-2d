@@ -282,7 +282,7 @@ function fireAllRangedWeapons(
         ? pickBestRangedTarget(unit, weapon, enemies, state)?.enemy ?? null
         : target;
     if (!actualTarget) continue;
-    const plan = buildAttackPlan(unit, actualTarget, weapon, state.terrains);
+    const plan = buildAttackPlan(unit, actualTarget, weapon, state.terrains, state.units);
     const res = resolveAutoAttack(plan, actualTarget, rng);
     unit.usedWeaponIds.push(weapon.id);
     unit.attackKindUsed = 'ranged';

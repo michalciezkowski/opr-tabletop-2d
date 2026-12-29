@@ -649,5 +649,21 @@ describe('combat engine & AI', () => {
     const demoUnits = parseRosterToUnits(DEMO_SKIRMISH_PLAYER, 'player', 'skirmish', 48, 48);
     deployUnitsInZones(demoUnits, 'diagonal', [], 48, 48, () => 0.5);
     assert.ok(demoUnits.every((u) => u.models[0].x > 0 && u.models[0].y > 0));
+
+    // Ferocious: unmodified 6 to hit against closest target deals +1 extra hit!
+    const orcFerocious = parseRosterToUnits(`Orc [1] Q4+ D5+ | 40pts | Ferocious\nCarbine (18", A2)`, 'ai', 'skirmish', 48, 48)[0];
+    const closeEnemy = parseRosterToUnits(`Close [1] Q4+ D4+ | 40pts | Tough(6)\nRifle (24", A1)`, 'player', 'skirmish', 48, 48)[0];
+    const farEnemy = parseRosterToUnits(`Far [1] Q4+ D4+ | 40pts | Tough(6)\nRifle (24", A1)`, 'player', 'skirmish', 48, 48)[0];
+    farEnemy.id = 'player-u2';
+    orcFerocious.models[0].x = 10; orcFerocious.models[0].y = 10;
+    closeEnemy.models[0].x = 16; closeEnemy.models[0].y = 10;
+    farEnemy.models[0].x = 24; farEnemy.models[0].y = 10;
+
+    const closePlan = buildAttackPlan(orcFerocious, closeEnemy, orcFerocious.weapons[0], [], [orcFerocious, closeEnemy, farEnemy]);
+    const farPlan = buildAttackPlan(orcFerocious, farEnemy, orcFerocious.weapons[0], [], [orcFerocious, closeEnemy, farEnemy]);
+    assert.equal(closePlan.extraHitOnSix, true, 'Ferocious powinno zadzialac przeciw najblizszemu celowi');
+    assert.equal(farPlan.extraHitOnSix, false, 'Ferocious nie powinno zadzialac przeciw dalszemu celowi');
+    const ferRes = resolveAutoAttack(closePlan, closeEnemy, () => 0.99); // rolls two 6s -> 2 + 2 = 4 hits!
+    assert.equal(ferRes.hits, 4);
   });
 });

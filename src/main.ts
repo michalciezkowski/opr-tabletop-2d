@@ -492,7 +492,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 
   if (target && selectedWeapon && !isActivated && !isShaken) {
     const useCheck = canUnitUseWeapon(unit, selectedWeapon, state.terrains);
-    const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains);
+    const plan = buildAttackPlan(unit, target, selectedWeapon, state.terrains, state.units);
     const los = evaluateUnitLOS(
       unit,
       target,
@@ -1571,7 +1571,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!attacker || !target || !weapon || attacker.side === target.side) return;
       if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       pushUndo();
-      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
       const res = resolveAutoAttack(plan, target);
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
@@ -1719,7 +1719,7 @@ function handleAction(action: string, el: HTMLElement): void {
       const wounds = Number(woundsEl?.value || 0);
       const regen = Number(regenEl?.value || 0);
       pushUndo();
-      const plan = buildAttackPlan(attacker, target, weapon, state.terrains);
+      const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
       const res = resolveManualAttack(plan, target, hits, wounds, regen);
       const isMelee = weapon.range === 0;
       attacker.hasAttacked = true;
