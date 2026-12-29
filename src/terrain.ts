@@ -212,24 +212,76 @@ export function generateThemedTerrain(
   }
 
   if (theme === 'space_hulk') {
-    // True Space Hulk boarding maze: massive bulkhead blocks carving out 5-6" corridors & central rooms!
-    // Outer corridor dividers forming distinct rooms and choke points
-    add('Gródź Sekcji A', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.17, height * 0.35, width * 0.18, 4.5, 0);
-    add('Gródź Sekcji B', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.83, height * 0.65, width * 0.18, 4.5, 0);
-    add('Masyw Kadłuba L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.35, height * 0.32, 3.2, 10, 0);
-    add('Masyw Kadłuba P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.65, height * 0.68, 3.2, 10, 0);
-    add('Ściana Korytarza Płn', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.62, height * 0.32, width * 0.22, 2.4, 0);
-    add('Ściana Korytarza Płd', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.68, width * 0.22, 2.4, 0);
-    add('Filar Sali Gł.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 4.2, 4.2, 45);
-    add('Śluza Zach.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.16, height * 0.63, 3.2, 8.5, 0);
-    add('Śluza Wsch.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.84, height * 0.37, 3.2, 8.5, 0);
-    // Tactical cover consoles & plasma leaks inside rooms
-    add('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.27, height * 0.5, 3.4, 1.8, 90);
-    add('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.73, height * 0.5, 3.4, 1.8, 90);
-    add('Skrzynie Amunicji', 'cover', 'rect', ['cover'], width * 0.5, height * 0.24, 4.2, 1.8, 0);
-    add('Skrzynie Amunicji', 'cover', 'rect', ['cover'], width * 0.5, height * 0.76, 4.2, 1.8, 0);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.42, height * 0.5, 3.6, 3.6, 0);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.58, height * 0.5, 3.6, 3.6, 0);
+    // True Space Hulk boarding corridors: solid hull blocks leaving ONLY playable corridors & rooms!
+    // Narrow corridors = 2.4" wide (fits 1x 32mm model, diameter 1.26")
+    // Wide corridors / halls = 6.2" wide (fits 4x 32mm models abreast)
+    const topRoomY = 8.0; // AI staging bay: y in [0, 8]
+    const botRoomY = height - 8.0; // Player staging bay: y in [H-8, H]
+
+    // Vertical corridor centers & half-widths:
+    // Left narrow (2.4"), Center wide (6.2"), Right narrow (2.4")
+    const xL = Math.round(width * 0.16 * 10) / 10;
+    const xC = width / 2;
+    const xR = Math.round(width * 0.84 * 10) / 10;
+    const hwNarrow = 1.2; // 2.4" corridor (1 model 32mm)
+    const hwWide = 3.1; // 6.2" corridor (4 models 32mm)
+
+    // Horizontal corridor centers & half-heights between topRoomY and botRoomY:
+    // Upper narrow cross-corridor (2.4"), Center wide cross-hall (6.0"), Lower narrow cross-corridor (2.4")
+    const yUpper = 15.5;
+    const yMid = height / 2; // 24"
+    const yLower = height - 15.5; // 32.5"
+    const hhNarrow = 1.2; // 2.4"
+    const hhWide = 3.0; // 6.0"
+
+    // Helper: fill a solid hull rectangle from [x1..x2] x [y1..y2]
+    const addHull = (label: string, x1: number, y1: number, x2: number, y2: number) => {
+      const rw = x2 - x1;
+      const rh = y2 - y1;
+      if (rw < 0.8 || rh < 0.8) return;
+      add(
+        label,
+        'blocking',
+        'rect',
+        ['impassable', 'sight_blocking'],
+        (x1 + x2) / 2,
+        (y1 + y2) / 2,
+        rw,
+        rh,
+        0,
+      );
+    };
+
+    // Horizontal bands of solid hull (4 bands between topRoomY, yUpper, yMid, yLower, botRoomY)
+    const yBands: Array<[number, number]> = [
+      [topRoomY, yUpper - hhNarrow],
+      [yUpper + hhNarrow, yMid - hhWide],
+      [yMid + hhWide, yLower - hhNarrow],
+      [yLower + hhNarrow, botRoomY],
+    ];
+
+    // Vertical solid hull columns (4 columns around xL, xC, xR)
+    const xCols: Array<[number, number]> = [
+      [0, xL - hwNarrow],
+      [xL + hwNarrow, xC - hwWide],
+      [xC + hwWide, xR - hwNarrow],
+      [xR + hwNarrow, width],
+    ];
+
+    for (let bi = 0; bi < yBands.length; bi++) {
+      const [y1, y2] = yBands[bi];
+      for (let ci = 0; ci < xCols.length; ci++) {
+        const [x1, x2] = xCols[ci];
+        addHull('Kadłub', x1, y1, x2, y2);
+      }
+    }
+
+    // Tactical cover consoles inside wide halls & plasma leaks in side junctions
+    add('Konsola', 'cover', 'rect', ['cover'], xC, yMid, 2.6, 1.4, 0);
+    add('Barykada Śluzy', 'cover', 'rect', ['cover'], xC - 5.5, yMid, 1.4, 2.4, 0);
+    add('Barykada Śluzy', 'cover', 'rect', ['cover'], xC + 5.5, yMid, 1.4, 2.4, 0);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], xL, yMid, 2.2, 2.2, 0);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], xR, yMid, 2.2, 2.2, 0);
     return pieces;
   }
 

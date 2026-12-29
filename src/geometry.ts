@@ -517,7 +517,7 @@ export function findPathAvoidingBlocking(
     return [from, resolveBlockingCollision(step, radius, terrains, tableW, tableH, ignoreBlocking)];
   }
 
-  const cell = 2;
+  const cell = 1.2;
   const cols = Math.ceil(tableW / cell);
   const rows = Math.ceil(tableH / cell);
   const toGrid = (p: Vec2) => ({
@@ -539,7 +539,7 @@ export function findPathAvoidingBlocking(
       if (gx === startG.gx && gy === startG.gy) continue;
       if (gx === goalG.gx && gy === goalG.gy) continue;
       const wp = toWorld(gx, gy);
-      if (blockers.some((t) => circleIntersectsTerrain(wp, radius + 0.25, t))) {
+      if (blockers.some((t) => circleIntersectsTerrain(wp, radius + 0.05, t))) {
         blockedGrid[key(gx, gy)] = 1;
       }
     }
