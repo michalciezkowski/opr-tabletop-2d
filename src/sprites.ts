@@ -43,7 +43,14 @@ export type MiniatureSpriteKey =
   | 'orc_hover_biker'
   | 'orc_beast_rider'
   | 'orc_trike'
-  | 'orc_truck';
+  | 'orc_truck'
+  | 'orc_buggy'
+  | 'orc_beast_rig'
+  | 'orc_tank'
+  | 'orc_boss_walker'
+  | 'orc_titan_beast'
+  | 'orc_battle_rig'
+  | 'orc_aircraft';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -103,13 +110,19 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Orc Marauders / Greenskins
   const isOrc =
-    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot|goblin)\b/i.test(n) ||
+    /\b(orc|ork|boy|boyz|loota|commando|kommandos|shoota|shootas|mob|warboss|nob|nobz|grot|goblin|battle rig|beast rig|looted tank|boss walker|gargantuan)\b/i.test(n) ||
     unitHasRule(unit, /\b(Ferocious|Bad Shot)\b/i);
   if (isOrc) {
+    if (/\b(aircraft|fighter|bommer|bomber|jet|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'orc_aircraft';
+    if (/\b(gargantuan|squiggoth|titan|great beast)\b/i.test(n)) return 'orc_titan_beast';
+    if (/\b(battle rig|battlewagon|fortress|wagon)\b/i.test(n)) return 'orc_battle_rig';
+    if (/\b(beast rig|kill rig|monster|dino)\b/i.test(n)) return 'orc_beast_rig';
+    if (/\b(boss walker|mega walker|dread|stompa|gorkanaut|morkanaut)\b/i.test(n)) return 'orc_boss_walker';
     if (isWalker) return 'orc_walker';
+    if (/\b(buggy|dragsta|scrapjet)\b/i.test(n)) return 'orc_buggy';
     if (/\btrike\b/i.test(n)) return 'orc_trike';
     if (/\b(truck|trukk)\b/i.test(n) || unit.transportCapacity !== null) return 'orc_truck';
-    if (isTank) return 'tank';
+    if (isTank || /\btank\b/i.test(n)) return 'orc_tank';
     if (/\b(hover[- ]?biker|jetbike|kopter|deffkopta)\b/i.test(n)) return 'orc_hover_biker';
     if (/\b(beast rider|boar|squig|cavalry)\b/i.test(n)) return 'orc_beast_rider';
     if (isBiker) return 'orc_biker';
@@ -199,7 +212,11 @@ export function drawStandeeMiniature25d(
   const facing = model.facing ?? getDefaultFacing(unit);
   const flipLeft = Math.cos(facing) < -0.15;
   const isFlying =
-    key === 'flying' || key === 'sister_assault' || key === 'orc_jump' || key === 'orc_hover_biker';
+    key === 'flying' ||
+    key === 'sister_assault' ||
+    key === 'orc_jump' ||
+    key === 'orc_hover_biker' ||
+    key === 'orc_aircraft';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -214,12 +231,22 @@ export function drawStandeeMiniature25d(
     key === 'orc_hover_biker' ||
     key === 'orc_beast_rider' ||
     key === 'orc_trike' ||
-    key === 'orc_truck';
+    key === 'orc_truck' ||
+    key === 'orc_buggy' ||
+    key === 'orc_tank' ||
+    key === 'orc_battle_rig' ||
+    key === 'orc_aircraft';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
+    key === 'orc_boss_walker' ||
     key === 'orc_trike' ||
     key === 'orc_truck' ||
+    key === 'orc_buggy' ||
+    key === 'orc_beast_rig' ||
+    key === 'orc_tank' ||
+    key === 'orc_battle_rig' ||
+    key === 'orc_aircraft' ||
     key === 'orc_ultra' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
@@ -230,7 +257,7 @@ export function drawStandeeMiniature25d(
     key === 'sister_infernal' ||
     key === 'sister_organ_tank' ||
     key === 'sister_battle_tank';
-  const isTitan = key === 'sister_titan';
+  const isTitan = key === 'sister_titan' || key === 'orc_titan_beast';
 
   // Scale standee height cleanly relative to base radius
   const heightMult = isTitan
