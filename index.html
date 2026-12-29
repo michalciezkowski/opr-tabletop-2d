@@ -4527,7 +4527,7 @@ function getTableSurfacePattern(
 
 // === src/sprites.ts ===
 /**
- * Automatically infers a miniature silhouette archetype from OPR unit stats, rules, and name.
+ * Automatically infers a tactical role archetype from OPR unit stats, rules, and name.
  */
 function classifyMiniatureKind(unit              , model            )                {
   const n = unit.name.toLowerCase();
@@ -4564,8 +4564,8 @@ function getDefaultFacing(unit              )         {
 }
 
 /**
- * Renders a stylized 2.5D vector miniature standing on top of its base at (cx, topY),
- * oriented according to `facingRad`.
+ * Renders Style A: Premium 3D Tactical Acrylic Token on top of the tilted base,
+ * featuring a beveled metallic highlight, crisp role emblem, and a directional facing chevron.
  */
 function drawMiniature25d(
   ctx                          ,
@@ -4580,265 +4580,166 @@ function drawMiniature25d(
   const facing = model.facing ?? getDefaultFacing(unit);
   const isPlayer = unit.side === 'player';
   const isDone = unit.activity === 'activated';
-
-  const armorMain = isPlayer
-    ? isDone
-      ? '#3b6ea5'
-      : '#60a5fa'
-    : isDone
-      ? '#a8444e'
-      : '#f87171';
-  const armorDark = isPlayer ? '#1e3a8a' : '#7f1d1d';
-  const armorTrim = isPlayer ? '#dbeafe' : '#fee2e2';
-  const metal = '#cbd5e1';
-  const metalDark = '#475569';
-  const gold = '#fbbf24';
-
+  const isHero = kind === 'hero';
   const hasRanged = unit.weapons.some((w) => w.range > 0);
-  const s = Math.max(8, rx); // unit scale in pixels
 
   ctx.save();
 
-  // === 1. TANK / APC / TRANSPORT ===
-  if (kind === 'tank') {
-    ctx.translate(cx, topY - s * 0.12);
-    ctx.rotate(facing);
-
-    // Armored hull + tracks
-    const hw = s * 0.92;
-    const hh = s * 0.68;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-hw, -hh - s * 0.12, hw * 2, s * 0.24);
-    ctx.fillRect(-hw, hh - s * 0.12, hw * 2, s * 0.24);
-
-    // Hull body
-    ctx.fillStyle = armorDark;
-    ctx.strokeStyle = armorTrim;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.roundRect(-hw * 0.88, -hh * 0.82, hw * 1.76, hh * 1.64, 4);
-    ctx.fill();
-    ctx.stroke();
-
-    // Front glacis plate highlight
-    ctx.fillStyle = armorMain;
-    ctx.fillRect(hw * 0.15, -hh * 0.65, hw * 0.62, hh * 1.3);
-
-    // Turret + cannon barrel pointing along +X (facing)
-    ctx.fillStyle = metalDark;
-    ctx.fillRect(0, -s * 0.1, hw * 1.15, s * 0.2);
-    ctx.fillStyle = metal;
-    ctx.fillRect(hw * 0.85, -s * 0.12, s * 0.22, s * 0.24);
-
-    ctx.beginPath();
-    ctx.arc(-s * 0.08, 0, s * 0.36, 0, Math.PI * 2);
-    ctx.fillStyle = armorMain;
-    ctx.fill();
-    ctx.strokeStyle = armorTrim;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-
-    ctx.restore();
-    return;
+  // 1) Glossy acrylic radial gradient & inner bevel ring on the base top
+  const grad = ctx.createRadialGradient(
+    cx - rx * 0.25,
+    topY - ry * 0.35,
+    rx * 0.1,
+    cx,
+    topY,
+    rx * 1.05,
+  );
+  if (isPlayer) {
+    grad.addColorStop(0, isDone ? '#3b6ea5' : '#60a5fa');
+    grad.addColorStop(0.6, isDone ? '#1e3a5f' : '#2563eb');
+    grad.addColorStop(1, '#172554');
+  } else {
+    grad.addColorStop(0, isDone ? '#a8444e' : '#f87171');
+    grad.addColorStop(0.6, isDone ? '#5c1d24' : '#dc2626');
+    grad.addColorStop(1, '#450a0a');
   }
 
-  // === 2. BIKER / SPEEDER / CAVALRY ===
-  if (kind === 'biker') {
-    ctx.translate(cx, topY - s * 0.18);
-    ctx.rotate(facing);
+  ctx.beginPath();
+  ctx.ellipse(cx, topY, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
 
-    // Bike chassis
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-s * 0.85, -s * 0.22, s * 1.7, s * 0.44);
-    ctx.fillStyle = armorMain;
-    ctx.strokeStyle = armorTrim;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.roundRect(-s * 0.65, -s * 0.26, s * 1.35, s * 0.52, 4);
-    ctx.fill();
-    ctx.stroke();
+  // Subtle inner metallic rim
+  ctx.beginPath();
+  ctx.ellipse(cx, topY, Math.max(4, rx - 2.4), Math.max(3, ry - 1.8), 0, 0, Math.PI * 2);
+  ctx.strokeStyle = isHero
+    ? 'rgba(251, 191, 36, 0.85)'
+    : isPlayer
+      ? 'rgba(191, 219, 254, 0.45)'
+      : 'rgba(254, 202, 202, 0.45)';
+  ctx.lineWidth = isHero ? 1.6 : 1;
+  ctx.stroke();
 
-    // Twin front guns / headlight
-    ctx.fillStyle = metal;
-    ctx.fillRect(s * 0.55, -s * 0.24, s * 0.42, s * 0.11);
-    ctx.fillRect(s * 0.55, s * 0.13, s * 0.42, s * 0.11);
-
-    // Rider torso & helmet
-    ctx.beginPath();
-    ctx.arc(-s * 0.12, 0, s * 0.28, 0, Math.PI * 2);
-    ctx.fillStyle = armorDark;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(-s * 0.05, 0, s * 0.18, 0, Math.PI * 2);
-    ctx.fillStyle = armorTrim;
-    ctx.fill();
-
-    ctx.restore();
-    return;
-  }
-
-  // === 3. WALKER / MECH / EXO-SUIT ===
-  if (kind === 'walker') {
-    const hoverY = topY - s * 0.58;
-    // Legs anchored on base
-    ctx.strokeStyle = metalDark;
-    ctx.lineWidth = Math.max(3, s * 0.24);
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.28, topY);
-    ctx.lineTo(cx - s * 0.24, hoverY + s * 0.15);
-    ctx.moveTo(cx + s * 0.28, topY);
-    ctx.lineTo(cx + s * 0.24, hoverY + s * 0.15);
-    ctx.stroke();
-
-    // Upper torso rotated slightly toward facing
-    const fx = Math.cos(facing);
-    const fy = Math.sin(facing);
-
-    // Wide armored shoulders
-    ctx.fillStyle = armorDark;
-    ctx.strokeStyle = armorTrim;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.roundRect(cx - s * 0.58, hoverY - s * 0.34, s * 1.16, s * 0.68, 5);
-    ctx.fill();
-    ctx.stroke();
-
-    // Cockpit visor
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(cx + fx * s * 0.2 - s * 0.18, hoverY + fy * s * 0.1 - s * 0.1, s * 0.36, s * 0.18);
-
-    // Heavy weapon arm pointing along facing
-    ctx.strokeStyle = metal;
-    ctx.lineWidth = Math.max(3, s * 0.2);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(cx + s * 0.38, hoverY);
-    ctx.lineTo(cx + s * 0.38 + fx * s * 0.72, hoverY + fy * s * 0.72);
-    ctx.stroke();
-
-    // Melee claw/blade on left arm
-    ctx.strokeStyle = gold;
-    ctx.lineWidth = Math.max(2, s * 0.14);
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.38, hoverY);
-    ctx.lineTo(cx - s * 0.38 + fx * s * 0.52, hoverY + fy * s * 0.52);
-    ctx.stroke();
-
-    ctx.restore();
-    return;
-  }
-
-  // === 4. FLYING / HERO / HEAVY INFANTRY / INFANTRY (Standing 2.5D figure) ===
-  const isFlying = kind === 'flying';
-  const isHero = kind === 'hero';
-  const isHeavy = kind === 'heavy_infantry';
-
-  // Hover elevation for Flying units (casts shadow on base!)
-  const liftY = isFlying ? s * 0.68 : 0;
-  if (isFlying) {
-    ctx.beginPath();
-    ctx.ellipse(cx, topY, rx * 0.55, ry * 0.45, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
-    ctx.fill();
-  }
-
-  const footY = topY - liftY;
-  const bodyH = s * (isHero ? 0.92 : isHeavy ? 0.85 : 0.72);
-  const bodyW = s * (isHeavy ? 0.58 : isHero ? 0.5 : 0.44);
-  const chestY = footY - bodyH * 0.58;
-  const headY = footY - bodyH * 0.95;
+  // 2) Directional Facing Chevron on the perimeter of the tilted ellipse
   const fx = Math.cos(facing);
   const fy = Math.sin(facing);
+  const tipX = cx + fx * (rx + Math.max(4.5, rx * 0.32));
+  const tipY = topY + fy * (ry + Math.max(3.5, ry * 0.32));
+  const leftAng = facing - 0.38;
+  const rightAng = facing + 0.38;
+  const b1x = cx + Math.cos(leftAng) * (rx * 0.92);
+  const b1y = topY + Math.sin(leftAng) * (ry * 0.92);
+  const b2x = cx + Math.cos(rightAng) * (rx * 0.92);
+  const b2y = topY + Math.sin(rightAng) * (ry * 0.92);
 
-  // Flying wings / jump pack silhouette behind torso
-  if (isFlying) {
-    ctx.fillStyle = armorTrim;
-    ctx.globalAlpha = 0.85;
-    ctx.beginPath();
-    ctx.moveTo(cx, chestY);
-    ctx.lineTo(cx - s * 0.95, chestY - s * 0.45);
-    ctx.lineTo(cx - s * 0.65, chestY + s * 0.15);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(cx, chestY);
-    ctx.lineTo(cx + s * 0.95, chestY - s * 0.45);
-    ctx.lineTo(cx + s * 0.65, chestY + s * 0.15);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-
-  // Hero flowing cape behind torso
-  if (isHero) {
-    ctx.fillStyle = isPlayer ? '#1d4ed8' : '#991b1b';
-    ctx.beginPath();
-    ctx.moveTo(cx - bodyW * 0.75, chestY - s * 0.1);
-    ctx.lineTo(cx + bodyW * 0.75, chestY - s * 0.1);
-    ctx.lineTo(cx + bodyW * 1.15 - fx * s * 0.25, footY + s * 0.08);
-    ctx.lineTo(cx - bodyW * 1.15 - fx * s * 0.25, footY + s * 0.08);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Torso / armor body
-  ctx.fillStyle = armorMain;
-  ctx.strokeStyle = armorDark;
-  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.roundRect(cx - bodyW, footY - bodyH * 0.82, bodyW * 2, bodyH * 0.82, 4);
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(b1x, b1y);
+  ctx.lineTo(b2x, b2y);
+  ctx.closePath();
+  ctx.fillStyle = isHero ? '#fbbf24' : isPlayer ? '#7dd3fc' : '#fca5a5';
   ctx.fill();
+  ctx.strokeStyle = '#020617';
+  ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Pauldrons (shoulder pads)
-  const padR = s * (isHeavy ? 0.24 : 0.18);
-  ctx.fillStyle = armorDark;
-  ctx.beginPath();
-  ctx.arc(cx - bodyW * 0.92, chestY - s * 0.05, padR, 0, Math.PI * 2);
-  ctx.arc(cx + bodyW * 0.92, chestY - s * 0.05, padR, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Helmet / head
-  const headR = s * (isHero ? 0.28 : 0.24);
-  ctx.beginPath();
-  ctx.arc(cx, headY, headR, 0, Math.PI * 2);
-  ctx.fillStyle = isHero ? gold : armorTrim;
-  ctx.fill();
-  ctx.strokeStyle = armorDark;
-  ctx.lineWidth = 1.1;
-  ctx.stroke();
-
-  // Visor / direction dot on helmet
-  ctx.beginPath();
-  ctx.arc(cx + fx * headR * 0.45, headY + fy * headR * 0.35, Math.max(1.5, headR * 0.32), 0, Math.PI * 2);
-  ctx.fillStyle = '#0f172a';
-  ctx.fill();
-
-  // Weapon oriented along `facing`
-  const wOriginX = cx + (fx >= 0 ? bodyW * 0.65 : -bodyW * 0.65);
-  const wOriginY = chestY + s * 0.06;
+  // 3) Crisp minimalist tactical role emblem centered slightly above base middle
+  const iconY = topY - ry * 0.14;
+  const r = Math.max(4.5, Math.min(rx * 0.42, 11));
+  ctx.strokeStyle = isHero ? '#fde68a' : '#f8fafc';
+  ctx.fillStyle = isHero ? '#fbbf24' : '#f8fafc';
+  ctx.lineWidth = Math.max(1.3, r * 0.22);
   ctx.lineCap = 'round';
-  if (hasRanged && !isHero) {
-    // Rifle / heavy gun barrel
-    ctx.strokeStyle = metalDark;
-    ctx.lineWidth = Math.max(2.4, s * (isHeavy ? 0.2 : 0.15));
+  ctx.lineJoin = 'round';
+
+  if (kind === 'hero') {
+    // Sharp 3-point commander crown
     ctx.beginPath();
-    ctx.moveTo(wOriginX, wOriginY);
-    ctx.lineTo(wOriginX + fx * s * 0.85, wOriginY + fy * s * 0.85);
+    ctx.moveTo(cx - r * 0.9, iconY + r * 0.45);
+    ctx.lineTo(cx - r * 0.95, iconY - r * 0.4);
+    ctx.lineTo(cx - r * 0.35, iconY + r * 0.05);
+    ctx.lineTo(cx, iconY - r * 0.65);
+    ctx.lineTo(cx + r * 0.35, iconY + r * 0.05);
+    ctx.lineTo(cx + r * 0.95, iconY - r * 0.4);
+    ctx.lineTo(cx + r * 0.9, iconY + r * 0.45);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'flying') {
+    // Aviation / jump-pack wings
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 1.15, iconY - r * 0.35);
+    ctx.lineTo(cx - r * 0.2, iconY + r * 0.1);
+    ctx.lineTo(cx, iconY - r * 0.15);
+    ctx.lineTo(cx + r * 0.2, iconY + r * 0.1);
+    ctx.lineTo(cx + r * 1.15, iconY - r * 0.35);
+    ctx.moveTo(cx - r * 0.85, iconY + r * 0.2);
+    ctx.lineTo(cx, iconY + r * 0.45);
+    ctx.lineTo(cx + r * 0.85, iconY + r * 0.2);
     ctx.stroke();
-    ctx.strokeStyle = metal;
-    ctx.lineWidth = Math.max(1.2, s * 0.08);
+  } else if (kind === 'tank') {
+    // NATO-style armored hull oval + central turret dot
     ctx.beginPath();
-    ctx.moveTo(wOriginX + fx * s * 0.35, wOriginY + fy * s * 0.35);
-    ctx.lineTo(wOriginX + fx * s * 0.9, wOriginY + fy * s * 0.9);
+    ctx.roundRect(cx - r * 1.05, iconY - r * 0.48, r * 2.1, r * 0.96, r * 0.45);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, iconY, r * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'walker') {
+    // Sharp hexagon mech emblem
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 - Math.PI / 6;
+      const px = cx + Math.cos(a) * r * 0.82;
+      const py = iconY + Math.sin(a) * r * 0.72;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.38, iconY);
+    ctx.lineTo(cx + r * 0.38, iconY);
+    ctx.stroke();
+  } else if (kind === 'biker') {
+    // Twin forward speed chevrons
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.65, iconY - r * 0.45);
+    ctx.lineTo(cx - r * 0.05, iconY);
+    ctx.lineTo(cx - r * 0.65, iconY + r * 0.45);
+    ctx.moveTo(cx + r * 0.05, iconY - r * 0.45);
+    ctx.lineTo(cx + r * 0.65, iconY);
+    ctx.lineTo(cx + r * 0.05, iconY + r * 0.45);
+    ctx.stroke();
+  } else if (kind === 'heavy_infantry') {
+    // Heavy shield emblem
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.72, iconY - r * 0.55);
+    ctx.lineTo(cx + r * 0.72, iconY - r * 0.55);
+    ctx.lineTo(cx + r * 0.72, iconY + r * 0.05);
+    ctx.lineTo(cx, iconY + r * 0.68);
+    ctx.lineTo(cx - r * 0.72, iconY + r * 0.05);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (hasRanged) {
+    // Ranged infantry crosshair
+    ctx.beginPath();
+    ctx.arc(cx, iconY, r * 0.56, 0, Math.PI * 2);
+    ctx.moveTo(cx - r * 0.88, iconY);
+    ctx.lineTo(cx - r * 0.3, iconY);
+    ctx.moveTo(cx + r * 0.3, iconY);
+    ctx.lineTo(cx + r * 0.88, iconY);
+    ctx.moveTo(cx, iconY - r * 0.88);
+    ctx.lineTo(cx, iconY - r * 0.3);
+    ctx.moveTo(cx, iconY + r * 0.3);
+    ctx.lineTo(cx, iconY + r * 0.88);
     ctx.stroke();
   } else {
-    // Energy sword / melee weapon
-    ctx.strokeStyle = isHero ? '#38bdf8' : metal;
-    ctx.lineWidth = Math.max(2.2, s * 0.14);
+    // Melee infantry crossed blades
     ctx.beginPath();
-    ctx.moveTo(wOriginX, wOriginY);
-    ctx.lineTo(wOriginX + fx * s * 0.95, wOriginY + fy * s * 0.95);
+    ctx.moveTo(cx - r * 0.68, iconY - r * 0.55);
+    ctx.lineTo(cx + r * 0.68, iconY + r * 0.55);
+    ctx.moveTo(cx + r * 0.68, iconY - r * 0.55);
+    ctx.lineTo(cx - r * 0.68, iconY + r * 0.55);
     ctx.stroke();
   }
 
