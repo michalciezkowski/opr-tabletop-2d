@@ -1234,76 +1234,167 @@ function generateThemedTerrain(
   }
 
   if (theme === 'space_hulk') {
-    // True Space Hulk boarding corridors: solid hull blocks leaving ONLY playable corridors & rooms!
-    // Narrow corridors = 2.4" wide (fits 1x 32mm model, diameter 1.26")
-    // Wide corridors / halls = 6.2" wide (fits 4x 32mm models abreast)
-    const topRoomY = 8.0; // AI staging bay: y in [0, 8]
-    const botRoomY = height - 8.0; // Player staging bay: y in [H-8, H]
+    // Procedural Space Hulk deck with 180-degree POINT SYMMETRY (through table center):
+    // Narrow corridors = 1 cell (~2.4" wide, 1x 32mm model)
+    // Wide corridors & rooms = 2-3 cells (~4.8"-7.2" wide, up to 4x 32mm models abreast)
+    const topRoomY = 7.5; // AI staging bay: y in [0, 7.5]
+    const botRoomY = height - 7.5; // Player staging bay: y in [H-7.5, H]
+    const midH = botRoomY - topRoomY; // 33"
 
-    // Vertical corridor centers & half-widths:
-    // Left narrow (2.4"), Center wide (6.2"), Right narrow (2.4")
-    const xL = Math.round(width * 0.16 * 10) / 10;
-    const xC = width / 2;
-    const xR = Math.round(width * 0.84 * 10) / 10;
-    const hwNarrow = 1.2; // 2.4" corridor (1 model 32mm)
-    const hwWide = 3.1; // 6.2" corridor (4 models 32mm)
+    const cols = Math.round(width / 2.4); // 20 (skirmish) or 30 (full)
+    const rows = 13; // ~2.54" per row
+    const cellW = width / cols;
+    const cellH = midH / rows;
 
-    // Horizontal corridor centers & half-heights between topRoomY and botRoomY:
-    // Upper narrow cross-corridor (2.4"), Center wide cross-hall (6.0"), Lower narrow cross-corridor (2.4")
-    const yUpper = 15.5;
-    const yMid = height / 2; // 24"
-    const yLower = height - 15.5; // 32.5"
-    const hhNarrow = 1.2; // 2.4"
-    const hhWide = 3.0; // 6.0"
+    // 1 = solid hull wall, 0 = open corridor / room
+    const grid             = Array.from({ length: rows }, () => Array(cols).fill(1));
 
-    // Helper: fill a solid hull rectangle from [x1..x2] x [y1..y2]
-    const addHull = (label        , x1        , y1        , x2        , y2        ) => {
-      const rw = x2 - x1;
-      const rh = y2 - y1;
-      if (rw < 0.8 || rh < 0.8) return;
-      add(
-        label,
-        'blocking',
-        'rect',
-        ['impassable', 'sight_blocking'],
-        (x1 + x2) / 2,
-        (y1 + y2) / 2,
-        rw,
-        rh,
-        0,
-      );
+    const carveSym = (r        , c        ) => {
+      if (r < 0 || r >= rows || c < 0 || c >= cols) return;
+      grid[r][c] = 0;
+      grid[rows - 1 - r][cols - 1 - c] = 0;
     };
 
-    // Horizontal bands of solid hull (4 bands between topRoomY, yUpper, yMid, yLower, botRoomY)
-    const yBands                          = [
-      [topRoomY, yUpper - hhNarrow],
-      [yUpper + hhNarrow, yMid - hhWide],
-      [yMid + hhWide, yLower - hhNarrow],
-      [yLower + hhNarrow, botRoomY],
-    ];
+    const carveRectSym = (r0        , c0        , rh        , cw        ) => {
+      for (let r = r0; r < r0 + rh; r++) {
+        for (let c = c0; c < c0 + cw; c++) {
+          carveSym(r, c);
+        }
+      }
+    };
 
-    // Vertical solid hull columns (4 columns around xL, xC, xR)
-    const xCols                          = [
-      [0, xL - hwNarrow],
-      [xL + hwNarrow, xC - hwWide],
-      [xC + hwWide, xR - hwNarrow],
-      [xR + hwNarrow, width],
-    ];
+    const carveLPathSym = (r1        , c1        , r2        , c2        , wide = false) => {
+      const horizFirst = rng() < 0.5;
+      const stepCell = (r        , c        ) => {
+        carveSym(r, c);
+        if (wide) {
+          carveSym(r, Math.min(cols - 1, c + 1));
+          carveSym(Math.min(rows - 1, r + 1), c);
+        }
+      };
+      if (horizFirst) {
+        const dc = c2 >= c1 ? 1 : -1;
+        for (let c = c1; c !== c2; c += dc) stepCell(r1, c);
+        const dr = r2 >= r1 ? 1 : -1;
+        for (let r = r1; r !== r2; r += dr) stepCell(r, c2);
+        stepCell(r2, c2);
+      } else {
+        const dr = r2 >= r1 ? 1 : -1;
+        for (let r = r1; r !== r2; r += dr) stepCell(r, c1);
+        const dc = c2 >= c1 ? 1 : -1;
+        for (let c = c1; c !== c2; c += dc) stepCell(r2, c);
+        stepCell(r2, c2);
+      }
+    };
 
-    for (let bi = 0; bi < yBands.length; bi++) {
-      const [y1, y2] = yBands[bi];
-      for (let ci = 0; ci < xCols.length; ci++) {
-        const [x1, x2] = xCols[ci];
-        addHull('Kadłub', x1, y1, x2, y2);
+    const midR = Math.floor(rows / 2);
+    const midC = Math.floor(cols / 2);
+
+    // 1) Central command chamber (3x3 or 4x3 cells -> ~7.2"x7.5", fits 4+ models abreast)
+    const centerW = cols >= 26 ? 4 : 3;
+    carveRectSym(midR - 1, midC - Math.floor(centerW / 2), 3, centerW);
+
+    // 2) Random rooms in the upper half (mirrored by point into lower half -> 4 to 6 side rooms!)
+    const roomCount = cols >= 26 ? 3 : 2;
+    const roomCenters                                  = [];
+    for (let i = 0; i < roomCount; i++) {
+      const rw = 2 + Math.floor(rng() * 2); // 2 or 3 cells wide (4.8" - 7.2")
+      const rh = 2 + Math.floor(rng() * 2); // 2 or 3 cells tall
+      const segW = Math.floor((cols - 4) / roomCount);
+      const cMin = 1 + i * segW;
+      const cMax = Math.max(cMin, Math.min(cols - rw - 1, cMin + segW - rw));
+      const c0 = cMin + Math.floor(rng() * (cMax - cMin + 1));
+      const r0 = 1 + Math.floor(rng() * Math.max(1, midR - rh));
+      carveRectSym(r0, c0, rh, rw);
+      roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
+    }
+
+    // 3) Connect each room to the central chamber (mix of narrow 1-model & wide corridors)
+    roomCenters.forEach((rc, idx) => {
+      carveLPathSym(rc.r, rc.c, midR, midC, idx === 0);
+    });
+
+    // 4) Connect neighboring rooms with narrow 2.4" flanking corridors
+    for (let i = 0; i < roomCenters.length - 1; i++) {
+      carveLPathSym(roomCenters[i].r, roomCenters[i].c, roomCenters[i + 1].r, roomCenters[i + 1].c, false);
+    }
+
+    // 5) Carve 3 asymmetrical entrances from the top staging bay (point-mirrored to bottom bay!)
+    const entryCols = [
+      1 + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
+      Math.floor(cols * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.24))),
+      Math.floor(cols * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
+    ];
+    entryCols.forEach((ec, idx) => {
+      const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
+      carveLPathSym(0, Math.min(cols - 2, ec), target.r, target.c, idx === 1);
+    });
+
+    // 6) One extra random cross-corridor for interesting flanking loops
+    const loopR = 2 + Math.floor(rng() * Math.max(1, midR - 2));
+    const loopC1 = 1 + Math.floor(rng() * Math.floor(cols * 0.3));
+    const loopC2 = cols - 2 - Math.floor(rng() * Math.floor(cols * 0.3));
+    carveLPathSym(loopR, loopC1, loopR, loopC2, false);
+
+    // 7) Greedy rectangle merging of solid hull cells -> clean minimal set of wall pieces
+    const visited              = Array.from({ length: rows }, () => Array(cols).fill(false));
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (grid[r][c] !== 1 || visited[r][c]) continue;
+        let maxC = c;
+        while (maxC + 1 < cols && grid[r][maxC + 1] === 1 && !visited[r][maxC + 1]) {
+          maxC++;
+        }
+        let maxR = r;
+        let canExtend = true;
+        while (maxR + 1 < rows && canExtend) {
+          for (let cc = c; cc <= maxC; cc++) {
+            if (grid[maxR + 1][cc] !== 1 || visited[maxR + 1][cc]) {
+              canExtend = false;
+              break;
+            }
+          }
+          if (canExtend) maxR++;
+        }
+        for (let rr = r; rr <= maxR; rr++) {
+          for (let cc = c; cc <= maxC; cc++) {
+            visited[rr][cc] = true;
+          }
+        }
+        const x1 = c * cellW;
+        const x2 = (maxC + 1) * cellW;
+        const y1 = topRoomY + r * cellH;
+        const y2 = topRoomY + (maxR + 1) * cellH;
+        add(
+          'Kadłub',
+          'blocking',
+          'rect',
+          ['impassable', 'sight_blocking'],
+          (x1 + x2) / 2,
+          (y1 + y2) / 2,
+          x2 - x1,
+          y2 - y1,
+          0,
+        );
       }
     }
 
-    // Tactical cover consoles inside wide halls & plasma leaks in side junctions
-    add('Konsola', 'cover', 'rect', ['cover'], xC, yMid, 2.6, 1.4, 0);
-    add('Barykada Śluzy', 'cover', 'rect', ['cover'], xC - 5.5, yMid, 1.4, 2.4, 0);
-    add('Barykada Śluzy', 'cover', 'rect', ['cover'], xC + 5.5, yMid, 1.4, 2.4, 0);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], xL, yMid, 2.2, 2.2, 0);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], xR, yMid, 2.2, 2.2, 0);
+    // 8) Point-symmetric tactical consoles (Cover) & plasma leaks (Dangerous) inside rooms
+    add('Konsola', 'cover', 'rect', ['cover'], width / 2, height / 2, 2.4, 1.4, 0);
+    if (roomCenters.length > 0) {
+      const r0 = roomCenters[0];
+      const rx = (r0.c + 0.5) * cellW;
+      const ry = topRoomY + (r0.r + 0.5) * cellH;
+      add('Barykada', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.2, 0);
+      add('Barykada', 'cover', 'rect', ['cover'], width - rx, height - ry, 2.2, 1.2, 0);
+    }
+    if (roomCenters.length > 1) {
+      const r1 = roomCenters[1];
+      const rx = (r1.c + 0.5) * cellW;
+      const ry = topRoomY + (r1.r + 0.5) * cellH;
+      add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.4, 2.4, 0);
+      add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width - rx, height - ry, 2.4, 2.4, 0);
+    }
     return pieces;
   }
 
