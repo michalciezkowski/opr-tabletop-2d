@@ -1,6 +1,7 @@
 import { runAiActivation } from './ai.ts';
 import {
   computeViewport,
+  renderSetupPreviewCanvas,
   renderTabletopCanvas,
   screenToWorld,
 } from './canvas.ts';
@@ -269,26 +270,41 @@ function renderSetupView(): string {
           </div>
         </div>
 
-        <h3 style="margin:12px 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
-        <div class="row" style="margin-bottom:10px;">
-          ${TERRAIN_THEMES.map(
-            (th) => `
-              <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
-                ${escapeHtml(th.label)}
-              </button>
-            `,
-          ).join('')}
-        </div>
+        <div style="display:grid;grid-template-columns:1fr 340px;gap:14px;align-items:start;margin:12px 0 14px;">
+          <div>
+            <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
+            <div class="row" style="margin-bottom:12px;">
+              ${TERRAIN_THEMES.map(
+                (th) => `
+                  <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
+                    ${escapeHtml(th.label)}
+                  </button>
+                `,
+              ).join('')}
+            </div>
 
-        <h3 style="margin:10px 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
-        <div class="row" style="margin-bottom:14px;">
-          ${DEPLOYMENT_LAYOUTS.map(
-            (dl) => `
-              <button class="btn btn-sm ${(state.deploymentLayout ?? 'top_bottom') === dl.id ? 'btn-active' : ''}" data-action="set-layout" data-layout="${dl.id}">
-                ${escapeHtml(dl.label)}
-              </button>
-            `,
-          ).join('')}
+            <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
+            <div class="row">
+              ${DEPLOYMENT_LAYOUTS.map(
+                (dl) => `
+                  <button class="btn btn-sm ${(state.deploymentLayout ?? 'top_bottom') === dl.id ? 'btn-active' : ''}" data-action="set-layout" data-layout="${dl.id}">
+                    ${escapeHtml(dl.label)}
+                  </button>
+                `,
+              ).join('')}
+            </div>
+          </div>
+
+          <div style="background:#090d16;border:1px solid var(--border);border-radius:8px;padding:8px;">
+            <div class="row-between" style="margin-bottom:6px;">
+              <span class="small" style="color:var(--accent);font-weight:600;">👁️ Podgląd stołu i stref (${state.tableWidth}"×${state.tableHeight}")</span>
+              <button class="btn btn-sm" data-action="regen-terrain" title="Przelosuj układ terenów">🎲</button>
+            </div>
+            <canvas id="setup-preview-canvas" width="320" height="220" style="width:100%;height:auto;display:block;border-radius:4px;"></canvas>
+            <div class="muted" style="margin-top:5px;font-size:11px;">
+              🔵 Gracz • 🔴 AI • 🟡 Znaczniki • 🧱 Blocking • 🛡️/🪖 Cover • 🌲 Las • ☢️ Dangerous
+            </div>
+          </div>
         </div>
 
         <div class="row-between">
@@ -1713,7 +1729,12 @@ function renderApp(): void {
     });
   }
 
-  if (state.phase !== 'setup') {
+  if (state.phase === 'setup') {
+    const preview = document.getElementById('setup-preview-canvas') as HTMLCanvasElement | null;
+    if (preview) {
+      requestAnimationFrame(() => renderSetupPreviewCanvas(preview, state));
+    }
+  } else {
     attachCanvasEvents();
     requestAnimationFrame(() => redrawCanvas());
   }

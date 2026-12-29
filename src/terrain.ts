@@ -157,134 +157,180 @@ export function generateThemedTerrain(
     });
   };
 
+  /** Helper: WTC/GW-style L-shaped ruin (Cover footprint + two Sight-Blocking walls forming an L) */
+  const addLRuin = (
+    label: string,
+    cx: number,
+    cy: number,
+    sizeW: number,
+    sizeH: number,
+    angleDeg: number,
+    flipX = 1,
+    flipY = 1,
+  ) => {
+    // Base cover footprint
+    add(label, 'cover', 'rect', ['cover', 'unstable'], cx, cy, sizeW, sizeH, angleDeg);
+    const rad = (angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const toW = (lx: number, ly: number) => ({
+      x: cx + lx * cos - ly * sin,
+      y: cy + lx * sin + ly * cos,
+    });
+    const wallThick = 1.2;
+    // Horizontal arm of the L
+    const p1 = toW(0, flipY * (sizeH / 2 - wallThick / 2));
+    add('Ściana Ruin', 'blocking', 'rect', ['impassable', 'sight_blocking'], p1.x, p1.y, sizeW, wallThick, angleDeg);
+    // Vertical arm of the L
+    const p2 = toW(flipX * (sizeW / 2 - wallThick / 2), 0);
+    add('Ściana Ruin', 'blocking', 'rect', ['impassable', 'sight_blocking'], p2.x, p2.y, wallThick, sizeH, angleDeg);
+  };
+
   if (theme === 'verdun') {
-    // Long trench lines (Cover ONLY when standing inside!) + shell craters + barbed wire + pillboxes
-    const trenchRows = [0.28, 0.5, 0.72];
-    for (const ry of trenchRows) {
-      add('Okop Zachodni', 'cover', 'rect', ['cover_inside'], width * 0.25, height * ry, width * 0.26, 2.6, randRange(-4, 4, rng));
-      add('Okop Wschodni', 'cover', 'rect', ['cover_inside'], width * 0.75, height * ry, width * 0.26, 2.6, randRange(-4, 4, rng));
-    }
-    add('Bunkier Centralny', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 5.5, 4, 0);
-    add('Lej po Bombie', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.5, height * 0.3, 5.5, 5.5, 0);
-    add('Lej po Bombie', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.5, height * 0.7, 5.5, 5.5, 0);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.35, height * 0.4, 7, 1.8, randRange(-8, 8, rng));
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.65, height * 0.6, 7, 1.8, randRange(-8, 8, rng));
-    add('Bunkier Flankowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.14, height * 0.5, 4, 4, 0);
-    add('Bunkier Flankowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.86, height * 0.5, 4, 4, 0);
+    // Trench Crusade / Verdun: connected zigzag trench network + communication trenches + pillboxes + craters + wire
+    // North zigzag trench line (AI side)
+    add('Okop Płn-Z', 'cover', 'rect', ['cover_inside'], width * 0.2, height * 0.27, width * 0.24, 2.5, 4);
+    add('Okop Płn-Śr', 'cover', 'rect', ['cover_inside'], width * 0.5, height * 0.31, width * 0.26, 2.5, -5);
+    add('Okop Płn-W', 'cover', 'rect', ['cover_inside'], width * 0.8, height * 0.27, width * 0.24, 2.5, 4);
+    // South zigzag trench line (Player side)
+    add('Okop Płd-Z', 'cover', 'rect', ['cover_inside'], width * 0.2, height * 0.73, width * 0.24, 2.5, -4);
+    add('Okop Płd-Śr', 'cover', 'rect', ['cover_inside'], width * 0.5, height * 0.69, width * 0.26, 2.5, 5);
+    add('Okop Płd-W', 'cover', 'rect', ['cover_inside'], width * 0.8, height * 0.73, width * 0.24, 2.5, -4);
+    // Vertical communication trenches connecting lines
+    add('Łącznik Zach.', 'cover', 'rect', ['cover_inside'], width * 0.28, height * 0.5, 2.4, height * 0.38, 8);
+    add('Łącznik Wsch.', 'cover', 'rect', ['cover_inside'], width * 0.72, height * 0.5, 2.4, height * 0.38, -8);
+    // Central No-Man's-Land pillbox + flanking bunkers
+    add('Bunkier Kopułowy', 'blocking', 'circle', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 4.8, 4.8, 0);
+    add('Bunkier Płn.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.14, height * 0.36, 4.2, 3.6, 12);
+    add('Bunkier Płd.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.86, height * 0.64, 4.2, 3.6, 12);
+    // Shell craters (Difficult + Cover inside) & razorwire (Dangerous)
+    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.4, height * 0.46, 5.2, 5.2, 0);
+    add('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], width * 0.6, height * 0.54, 5.2, 5.2, 0);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.48, height * 0.39, 7.5, 1.5, -6);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width * 0.52, height * 0.61, 7.5, 1.5, -6);
     return pieces;
   }
 
   if (theme === 'space_hulk') {
-    // Tight corridors & bulkhead walls (Impassable + Sight Blocking) with 6-7" hallways
-    add('Gródź Północna L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.33, width * 0.28, 2.2, 0);
-    add('Gródź Północna P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.33, width * 0.28, 2.2, 0);
-    add('Gródź Południowa L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.67, width * 0.28, 2.2, 0);
-    add('Gródź Południowa P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.67, width * 0.28, 2.2, 0);
-    add('Ściana Sekcji', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.5, 2.2, 9, 0);
-    add('Ściana Sekcji', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.62, height * 0.5, 2.2, 9, 0);
-    add('Konsola / Skrzynie', 'cover', 'rect', ['cover'], width * 0.5, height * 0.5, 3.8, 2.2, 0);
-    add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.16, height * 0.5, 3.5, 1.8, 90);
-    add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.84, height * 0.5, 3.5, 1.8, 90);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.5, height * 0.26, 4.2, 4.2, 0);
-    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.5, height * 0.74, 4.2, 4.2, 0);
+    // True Space Hulk boarding maze: massive bulkhead blocks carving out 5-6" corridors & central rooms!
+    // Outer corridor dividers forming distinct rooms and choke points
+    add('Gródź Sekcji A', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.17, height * 0.35, width * 0.18, 4.5, 0);
+    add('Gródź Sekcji B', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.83, height * 0.65, width * 0.18, 4.5, 0);
+    add('Masyw Kadłuba L', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.35, height * 0.32, 3.2, 10, 0);
+    add('Masyw Kadłuba P', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.65, height * 0.68, 3.2, 10, 0);
+    add('Ściana Korytarza Płn', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.62, height * 0.32, width * 0.22, 2.4, 0);
+    add('Ściana Korytarza Płd', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.68, width * 0.22, 2.4, 0);
+    add('Filar Sali Gł.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 4.2, 4.2, 45);
+    add('Śluza Zach.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.16, height * 0.63, 3.2, 8.5, 0);
+    add('Śluza Wsch.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.84, height * 0.37, 3.2, 8.5, 0);
+    // Tactical cover consoles & plasma leaks inside rooms
+    add('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.27, height * 0.5, 3.4, 1.8, 90);
+    add('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.73, height * 0.5, 3.4, 1.8, 90);
+    add('Skrzynie Amunicji', 'cover', 'rect', ['cover'], width * 0.5, height * 0.24, 4.2, 1.8, 0);
+    add('Skrzynie Amunicji', 'cover', 'rect', ['cover'], width * 0.5, height * 0.76, 4.2, 1.8, 0);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.42, height * 0.5, 3.6, 3.6, 0);
+    add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width * 0.58, height * 0.5, 3.6, 3.6, 0);
     return pieces;
   }
 
   if (theme === 'jungle') {
-    // Round dense forest patches (Difficult + Cover + Dense) + round LOS-blocking rocks + acid swamps
-    const forestSpots = [
-      [0.24, 0.34, 7.5],
-      [0.76, 0.34, 7.5],
-      [0.5, 0.5, 8.0],
-      [0.26, 0.68, 7.0],
-      [0.74, 0.68, 7.0],
+    // Organic clusters of circular dense forests (Difficult+Cover+Dense) + circular rocky outcrops + swamps
+    const forests: Array<[number, number, number]> = [
+      [0.18, 0.32, 7.6],
+      [0.82, 0.68, 7.6],
+      [0.44, 0.38, 7.2],
+      [0.56, 0.62, 7.2],
+      [0.24, 0.68, 6.8],
+      [0.76, 0.32, 6.8],
     ];
-    for (const [fx, fy, sz] of forestSpots) {
+    for (const [fx, fy, sz] of forests) {
       add(
-        'Gęsta Dżungla',
+        'Gęsty Las',
         'difficult',
         'circle',
         ['difficult', 'cover', 'dense'],
-        width * fx + randRange(-2, 2, rng),
-        height * fy + randRange(-2, 2, rng),
+        width * fx + randRange(-1.5, 1.5, rng),
+        height * fy + randRange(-1.5, 1.5, rng),
         sz,
         sz,
         0,
       );
     }
-    const rockSpots = [
-      [0.36, 0.48, 4.8],
-      [0.64, 0.52, 4.8],
-      [0.5, 0.26, 4.4],
-      [0.5, 0.74, 4.4],
+    const rocks: Array<[number, number, number]> = [
+      [0.34, 0.52, 4.8],
+      [0.66, 0.48, 4.8],
+      [0.5, 0.24, 4.4],
+      [0.5, 0.76, 4.4],
+      [0.14, 0.5, 4.0],
+      [0.86, 0.5, 4.0],
     ];
-    for (const [rx, ry, sz] of rockSpots) {
+    for (const [rx, ry, sz] of rocks) {
       add(
         'Skała Monolit',
         'blocking',
         'circle',
         ['impassable', 'sight_blocking'],
-        width * rx + randRange(-1.5, 1.5, rng),
-        height * ry + randRange(-1.5, 1.5, rng),
+        width * rx + randRange(-1.2, 1.2, rng),
+        height * ry + randRange(-1.2, 1.2, rng),
         sz,
         sz,
         0,
       );
     }
-    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.16, height * 0.5, 5.2, 5.2, 0);
-    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.84, height * 0.5, 5.2, 5.2, 0);
+    add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.5, height * 0.5, 5.2, 5.2, 0);
+    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.32, height * 0.28, 4.0, 4.0, 0);
+    add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.68, height * 0.72, 4.0, 4.0, 0);
     return pieces;
   }
 
   if (theme === 'military_base') {
-    // Fortified walls, corner bunkers, sandbag emplacements, minefields
-    add('Bunkier Dowodzenia', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 7, 5, 0);
-    add('Mur Obrony Płn.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.26, height * 0.34, 8, 2, 0);
-    add('Mur Obrony Płd.', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.74, height * 0.66, 8, 2, 0);
-    add('Wieża Strażnicza', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.34, 4.5, 4.5, 0);
-    add('Wieża Strażnicza', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.66, 4.5, 4.5, 0);
-    add('Worki z Piaskiem', 'cover', 'rect', ['cover'], width * 0.5, height * 0.28, 6.5, 1.8, 0);
-    add('Worki z Piaskiem', 'cover', 'rect', ['cover'], width * 0.5, height * 0.72, 6.5, 1.8, 0);
-    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], width * 0.32, height * 0.5, 5, 2.2, 90);
-    add('Okop Obrony', 'cover', 'rect', ['cover_inside'], width * 0.68, height * 0.5, 5, 2.2, 90);
-    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.48, 5, 4, 0);
-    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.86, height * 0.52, 5, 4, 0);
+    // Symmetrical WTC-inspired fortified base: perimeter walls, angled bastions, central citadel, trenches & mines
+    add('Cytadela Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 7.5, 5, 0);
+    addLRuin('Bastion Płn-Z', width * 0.25, height * 0.33, 6.2, 4.8, 0, 1, 1);
+    addLRuin('Bastion Płd-W', width * 0.75, height * 0.67, 6.2, 4.8, 0, -1, -1);
+    add('Mur Fortecy Płn', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.72, height * 0.3, 8.5, 1.8, -12);
+    add('Mur Fortecy Płd', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.28, height * 0.7, 8.5, 1.8, -12);
+    add('Okop Obrony L', 'cover', 'rect', ['cover_inside'], width * 0.34, height * 0.5, 2.4, 7.5, 0);
+    add('Okop Obrony P', 'cover', 'rect', ['cover_inside'], width * 0.66, height * 0.5, 2.4, 7.5, 0);
+    add('Barykada Bramy', 'cover', 'rect', ['cover'], width * 0.5, height * 0.26, 6.5, 1.8, 0);
+    add('Barykada Bramy', 'cover', 'rect', ['cover'], width * 0.5, height * 0.74, 6.5, 1.8, 0);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.5, 4.8, 5, 0);
+    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.86, height * 0.5, 4.8, 5, 0);
     return pieces;
   }
 
   if (theme === 'city') {
-    // Urban city blocks with 6-8" avenues, unstable ruins, street barricades
-    add('Kamienica Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5, height * 0.5, 6.5, 5.5, 0);
-    add('Blok Płn-Zach', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.34, 6.5, 5, 0);
-    add('Blok Płn-Wsch', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.34, 6.5, 5, 0);
-    add('Blok Płd-Zach', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24, height * 0.66, 6.5, 5, 0);
-    add('Blok Płd-Wsch', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76, height * 0.66, 6.5, 5, 0);
-    add('Ruiny (Unstable)', 'cover', 'rect', ['cover', 'unstable'], width * 0.37, height * 0.46, 5, 4, 0);
-    add('Ruiny (Unstable)', 'cover', 'rect', ['cover', 'unstable'], width * 0.63, height * 0.54, 5, 4, 0);
-    add('Barykada Uliczna', 'cover', 'rect', ['cover'], width * 0.5, height * 0.28, 5.5, 1.6, 0);
-    add('Barykada Uliczna', 'cover', 'rect', ['cover'], width * 0.5, height * 0.72, 5.5, 1.6, 0);
-    add('Gruzowisko', 'difficult', 'rect', ['difficult'], width * 0.14, height * 0.5, 4.5, 5.5, 0);
-    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width * 0.86, height * 0.5, 4.2, 4.2, 0);
+    // Dense asymmetric urban street grid inspired by reference #1: large city blocks, L-building, avenues & ruins
+    add('Kwartał Płn-Z', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.18, height * 0.29, width * 0.19, height * 0.2, 0);
+    add('Kwartał Płn-Śr', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.48, height * 0.26, width * 0.17, height * 0.16, 0);
+    add('Kwartał Płn-W', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.82, height * 0.32, width * 0.18, height * 0.18, 0);
+    // Central L-shaped complex (two joined rectangles like reference #1!)
+    add('Kompleks Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.47, height * 0.52, width * 0.16, height * 0.16, 0);
+    add('Skrzydło Centrum', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.53, height * 0.43, width * 0.08, height * 0.1, 0);
+    add('Kwartał Płd-Z', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.18, height * 0.68, width * 0.18, height * 0.18, 0);
+    add('Kwartał Płd-Śr', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.52, height * 0.74, width * 0.17, height * 0.16, 0);
+    add('Kwartał Płd-W', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.82, height * 0.71, width * 0.19, height * 0.2, 0);
+    // Street ruins, rubble & barricades along avenues
+    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], width * 0.32, height * 0.44, 5.2, 3.8, 0);
+    add('Ruiny Uliczne', 'cover', 'rect', ['cover', 'unstable'], width * 0.68, height * 0.56, 5.2, 3.8, 0);
+    add('Barykada Alei', 'cover', 'rect', ['cover'], width * 0.32, height * 0.68, 4.8, 1.6, 0);
+    add('Barykada Alei', 'cover', 'rect', ['cover'], width * 0.68, height * 0.32, 4.8, 1.6, 0);
+    add('Gruzowisko', 'difficult', 'rect', ['difficult'], width * 0.32, height * 0.26, 4.5, 3.5, 0);
+    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width * 0.68, height * 0.74, 3.8, 3.8, 0);
     return pieces;
   }
 
-  // Default: 'balanced'
-  add('Bunkier Centralny', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.5 + randRange(-2, 2, rng), height * 0.5 + randRange(-2, 2, rng), randRange(5, 7, rng), randRange(3.5, 5, rng), randRange(-15, 15, rng));
-  add('Ruiny Zachodnie', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.24 + randRange(-2, 2, rng), height * 0.36 + randRange(-2, 2, rng), randRange(4.5, 6.5, rng), randRange(2.8, 4, rng), randRange(-20, 20, rng));
-  add('Ruiny Wschodnie', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.76 + randRange(-2, 2, rng), height * 0.64 + randRange(-2, 2, rng), randRange(4.5, 6.5, rng), randRange(2.8, 4, rng), randRange(-20, 20, rng));
-  add('Barykada Północna', 'cover', 'rect', ['cover'], width * 0.35 + randRange(-3, 3, rng), height * 0.28 + randRange(-2, 2, rng), randRange(5, 7, rng), randRange(1.6, 2.4, rng), randRange(-15, 15, rng));
-  add('Okop Południowy', 'cover', 'rect', ['cover_inside'], width * 0.65 + randRange(-3, 3, rng), height * 0.72 + randRange(-2, 2, rng), randRange(5.5, 7, rng), 2.4, randRange(-12, 12, rng));
-  add('Osłona Flankowa', 'cover', 'rect', ['cover'], width * 0.2 + randRange(-2, 2, rng), height * 0.66 + randRange(-2, 2, rng), randRange(4, 5.5, rng), randRange(2.2, 3, rng), randRange(-20, 20, rng));
-  add('Gęsty Las', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.78 + randRange(-2, 2, rng), height * 0.3 + randRange(-2, 2, rng), 7, 7, 0);
-  add('Ruiny Gruzu', 'difficult', 'rect', ['difficult', 'unstable'], width * 0.32 + randRange(-2, 2, rng), height * 0.68 + randRange(-2, 2, rng), randRange(5, 6.5, rng), randRange(4, 5, rng), randRange(-20, 20, rng));
-  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.52 + randRange(-5, 5, rng), height * 0.26 + randRange(-2, 2, rng), 4.6, 4.6, 0);
-
-  if (scale === 'full') {
-    add('Wieża Przekaźnikowa', 'blocking', 'rect', ['impassable', 'sight_blocking'], width * 0.38, height * 0.5, 5.5, 4, randRange(-15, 15, rng));
-    add('Okopy Środkowe', 'cover', 'rect', ['cover_inside'], width * 0.62, height * 0.48, 6.5, 2.4, randRange(-12, 12, rng));
-    add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width * 0.14, height * 0.5, 4.5, 3.5, randRange(-15, 15, rng));
-  }
-
+  // Default: 'balanced' — WTC/GW tournament-inspired 180-degree rotationally symmetric layout (references #2–#4!)
+  addLRuin('Ruiny Centrum N', width * 0.46, height * 0.44, 6.2, 4.8, 12, 1, 1);
+  addLRuin('Ruiny Centrum S', width * 0.54, height * 0.56, 6.2, 4.8, 12, -1, -1);
+  addLRuin('Ruiny Flanki Z', width * 0.22, height * 0.34, 6.5, 4.5, -24, 1, -1);
+  addLRuin('Ruiny Flanki W', width * 0.78, height * 0.66, 6.5, 4.5, -24, -1, 1);
+  add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.24, height * 0.64, 6.5, 1.8, 22);
+  add('Barykada Korytarza', 'cover', 'rect', ['cover'], width * 0.76, height * 0.36, 6.5, 1.8, 22);
+  add('Gęsty Las Płn', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.66, height * 0.26, 6.4, 6.4, 0);
+  add('Gęsty Las Płd', 'difficult', 'circle', ['difficult', 'cover', 'dense'], width * 0.34, height * 0.74, 6.4, 6.4, 0);
+  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.14, height * 0.5, 4.2, 4.2, 0);
+  add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width * 0.86, height * 0.5, 4.2, 4.2, 0);
   return pieces;
 }
 

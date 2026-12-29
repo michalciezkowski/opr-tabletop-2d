@@ -6,7 +6,7 @@ import {
   terrainHasTrait,
 } from './geometry.ts';
 import { getEffectiveMaxMove, getUnitCentroid, getUnitMaxMovedDistance } from './engine.ts';
-import { TERRAIN_META } from './terrain.ts';
+import { TERRAIN_META, sampleDeploymentPoint } from './terrain.ts';
 import type { TabletopState, TerrainPiece, Vec2 } from './types.ts';
 
 export interface ViewportTransform {
@@ -651,5 +651,105 @@ export function renderTabletopCanvas(
     ctx.textBaseline = 'middle';
     ctx.fillText(label, mx, my);
     ctx.restore();
+  }
+}
+
+/**
+ * Renders a compact live preview of the selected thematic table, deployment zones,
+ * objectives, and sample unit positions on the Setup screen.
+ */
+export function renderSetupPreviewCanvas(
+  canvas: HTMLCanvasElement,
+  state: TabletopState,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(0, 0, w, h);
+
+  const vp = computeViewport(w, h, state.tableWidth, state.tableHeight, 1, 0, 0);
+  const tx = vp.offsetX;
+  const ty = vp.offsetY;
+  const tw = state.tableWidth * vp.scale;
+  const th = state.tableHeight * vp.scale;
+
+  ctx.fillStyle = '#131c2b';
+  ctx.fillRect(tx, ty, tw, th);
+
+  drawDeploymentZones(ctx, state, tx, ty, tw, th, vp);
+
+  // Subtle 12" grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 0.75;
+  for (let x = 12; x < state.tableWidth; x += 12) {
+    ctx.beginPath();
+    ctx.moveTo(tx + x * vp.scale, ty);
+    ctx.lineTo(tx + x * vp.scale, ty + th);
+    ctx.stroke();
+  }
+  for (let y = 12; y < state.tableHeight; y += 12) {
+    ctx.beginPath();
+    ctx.moveTo(tx, ty + y * vp.scale);
+    ctx.lineTo(tx + tw, ty + y * vp.scale);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(tx, ty, tw, th);
+
+  // Terrains (compact — without full text labels to stay crisp at preview size)
+  for (const t of state.terrains) {
+    const meta = TERRAIN_META[t.kind];
+    const c = worldToScreen({ x: t.x, y: t.y }, vp);
+    const pw = t.w * vp.scale;
+    const ph = t.h * vp.scale;
+    const isCircle = t.shape === 'circle';
+    const rPx = Math.max(3, ((t.w + t.h) / 4) * vp.scale);
+
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    if (!isCircle) ctx.rotate((t.angle * Math.PI) / 180);
+    ctx.beginPath();
+    if (isCircle) ctx.arc(0, 0, rPx, 0, Math.PI * 2);
+    else ctx.rect(-pw / 2, -ph / 2, pw, ph);
+    ctx.fillStyle = meta.fill;
+    ctx.fill();
+    ctx.strokeStyle = meta.stroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Objectives
+  for (const obj of state.objectives) {
+    const p = worldToScreen(obj, vp);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(4, 0.7 * vp.scale), 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Sample deployed units (deterministic positions so preview doesn't jitter)
+  const layout = state.deploymentLayout ?? 'top_bottom';
+  for (const side of ['player', 'ai'] as const) {
+    for (let i = 0; i < 4; i++) {
+      const pt = sampleDeploymentPoint(side, layout, state.tableWidth, state.tableHeight, i, 4, () => 0.5);
+      const sp = worldToScreen(pt, vp);
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, Math.max(4.5, 0.9 * vp.scale), 0, Math.PI * 2);
+      ctx.fillStyle = side === 'player' ? '#2563eb' : '#dc2626';
+      ctx.fill();
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
   }
 }
