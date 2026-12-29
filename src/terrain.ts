@@ -274,143 +274,219 @@ export function generateThemedTerrain(
   }
 
   if (theme === 'space_hulk') {
-    // Procedural Space Hulk deck with 180-degree POINT SYMMETRY (through table center),
-    // automatically oriented to match DeploymentLayout (top_bottom vs left_right vs corners/diagonal)!
+    // Asymmetric procedural Space Hulk / Boarding Actions deck:
+    // Distinct rooms separated by solid hull bulkheads + crisp 1-cell (2.25") orthogonal corridors
+    // snapped to odd grid lanes so parallel corridors never merge into amorphous blobs!
     const isHorizontal = layout === 'left_right';
-    const margin = 7.5;
+    const margin = 6.8;
     const areaX0 = isHorizontal ? margin : 0;
     const areaY0 = isHorizontal ? 0 : margin;
     const areaW = isHorizontal ? width - margin * 2 : width;
     const areaH = isHorizontal ? height : height - margin * 2;
 
-    const cols = Math.max(10, Math.round(areaW / 2.4));
-    const rows = Math.max(10, Math.round(areaH / 2.45));
+    // Force odd grid dimensions so odd lanes (1, 3, 5, ...) always keep a hull wall between them
+    let cols = Math.max(11, Math.round(areaW / 2.25));
+    let rows = Math.max(11, Math.round(areaH / 2.25));
+    if (cols % 2 === 0) cols += 1;
+    if (rows % 2 === 0) rows += 1;
     const cellW = areaW / cols;
     const cellH = areaH / rows;
 
-    // 1 = solid hull wall, 0 = open corridor / room
+    // 1 = solid hull bulkhead, 0 = carved corridor or chamber
     const grid: number[][] = Array.from({ length: rows }, () => Array(cols).fill(1));
-
-    const carveSym = (r: number, c: number) => {
-      if (r < 0 || r >= rows || c < 0 || c >= cols) return;
-      grid[r][c] = 0;
-      grid[rows - 1 - r][cols - 1 - c] = 0;
+    const snapOdd = (v: number, max: number) => {
+      const clamped = Math.max(1, Math.min(max - 2, v));
+      return clamped % 2 === 1 ? clamped : clamped > 1 ? clamped - 1 : clamped + 1;
     };
 
-    const carveRectSym = (r0: number, c0: number, rh: number, cw: number) => {
+    const carveCell = (r: number, c: number) => {
+      if (r >= 0 && r < rows && c >= 0 && c < cols) grid[r][c] = 0;
+    };
+
+    const carveCorridor = (r1: number, c1: number, r2: number, c2: number) => {
+      const sr1 = snapOdd(r1, rows);
+      const sc1 = snapOdd(c1, cols);
+      const sr2 = snapOdd(r2, rows);
+      const sc2 = snapOdd(c2, cols);
+      const horizFirst = rng() < 0.5;
+      if (horizFirst) {
+        const dc = sc2 >= sc1 ? 1 : -1;
+        for (let c = sc1; c !== sc2; c += dc) carveCell(sr1, c);
+        const dr = sr2 >= sr1 ? 1 : -1;
+        for (let r = sr1; r !== sr2; r += dr) carveCell(r, sc2);
+        carveCell(sr2, sc2);
+      } else {
+        const dr = sr2 >= sr1 ? 1 : -1;
+        for (let r = sr1; r !== sr2; r += dr) carveCell(r, sc1);
+        const dc = sc2 >= sc1 ? 1 : -1;
+        for (let c = sc1; c !== sc2; c += dc) carveCell(sr2, c);
+        carveCell(sr2, sc2);
+      }
+    };
+
+    interface HulkRoom {
+      r0: number;
+      c0: number;
+      rh: number;
+      cw: number;
+      cr: number;
+      cc: number;
+    }
+
+    const rooms: HulkRoom[] = [];
+    const canPlaceRoom = (r0: number, c0: number, rh: number, cw: number): boolean => {
+      if (r0 < 1 || c0 < 1 || r0 + rh > rows - 1 || c0 + cw > cols - 1) return false;
+      // Require at least 1 full hull cell margin around every room so rooms stay distinct
+      for (const rm of rooms) {
+        const overlapR = r0 <= rm.r0 + rm.rh + 1 && r0 + rh + 1 >= rm.r0;
+        const overlapC = c0 <= rm.c0 + rm.cw + 1 && c0 + cw + 1 >= rm.c0;
+        if (overlapR && overlapC) return false;
+      }
+      return true;
+    };
+
+    const placeRoom = (r0: number, c0: number, rh: number, cw: number): boolean => {
+      if (!canPlaceRoom(r0, c0, rh, cw)) return false;
       for (let r = r0; r < r0 + rh; r++) {
         for (let c = c0; c < c0 + cw; c++) {
-          carveSym(r, c);
+          carveCell(r, c);
         }
       }
+      rooms.push({
+        r0,
+        c0,
+        rh,
+        cw,
+        cr: snapOdd(r0 + Math.floor(rh / 2), rows),
+        cc: snapOdd(c0 + Math.floor(cw / 2), cols),
+      });
+      return true;
     };
 
-    const carveLPathSym = (r1: number, c1: number, r2: number, c2: number, wide = false) => {
-      const horizFirst = rng() < 0.5;
-      const stepCell = (r: number, c: number) => {
-        carveSym(r, c);
-        if (wide) {
-          carveSym(r, Math.min(cols - 1, c + 1));
-          carveSym(Math.min(rows - 1, r + 1), c);
+    // 1) Asymmetric main command/cargo chamber near center (3x3 or 4x3)
+    const mainW = cols >= 25 ? 4 : 3;
+    const mainH = 3;
+    const mainR = snapOdd(Math.floor(rows / 2) - 1 + Math.floor((rng() - 0.5) * 4), rows - mainH);
+    const mainC = snapOdd(Math.floor(cols / 2) - 1 + Math.floor((rng() - 0.5) * 6), cols - mainW);
+    placeRoom(Math.max(1, Math.min(rows - mainH - 1, mainR)), Math.max(1, Math.min(cols - mainW - 1, mainC)), mainH, mainW);
+
+    // 2) Scatter 6 to 9 varied chambers (2x2, 3x2, 2x3, 3x3) across the entire hull
+    const targetRooms = cols >= 25 ? 9 : 6;
+    const roomShapes: Array<[number, number]> = [
+      [2, 2],
+      [2, 3],
+      [3, 2],
+      [3, 3],
+      [2, 4],
+    ];
+    for (let attempt = 0; attempt < 160 && rooms.length < targetRooms; attempt++) {
+      const [rh, cw] = roomShapes[Math.floor(rng() * roomShapes.length)];
+      const r0 = snapOdd(1 + Math.floor(rng() * Math.max(1, rows - rh - 2)), rows);
+      const c0 = snapOdd(1 + Math.floor(rng() * Math.max(1, cols - cw - 2)), cols);
+      placeRoom(r0, c0, rh, cw);
+    }
+
+    // 3) Connect all chambers via Prim's Minimum Spanning Tree (guarantees 100% connectivity with crisp corridors)
+    if (rooms.length > 1) {
+      const connected = new Set<number>([0]);
+      const connectedPairs = new Set<string>();
+      while (connected.size < rooms.length) {
+        let bestA = 0;
+        let bestB = 0;
+        let bestDist = Infinity;
+        for (const a of connected) {
+          for (let b = 0; b < rooms.length; b++) {
+            if (connected.has(b)) continue;
+            const d = Math.abs(rooms[a].cr - rooms[b].cr) + Math.abs(rooms[a].cc - rooms[b].cc);
+            if (d < bestDist) {
+              bestDist = d;
+              bestA = a;
+              bestB = b;
+            }
+          }
         }
-      };
-      if (horizFirst) {
-        const dc = c2 >= c1 ? 1 : -1;
-        for (let c = c1; c !== c2; c += dc) stepCell(r1, c);
-        const dr = r2 >= r1 ? 1 : -1;
-        for (let r = r1; r !== r2; r += dr) stepCell(r, c2);
-        stepCell(r2, c2);
-      } else {
-        const dr = r2 >= r1 ? 1 : -1;
-        for (let r = r1; r !== r2; r += dr) stepCell(r, c1);
-        const dc = c2 >= c1 ? 1 : -1;
-        for (let c = c1; c !== c2; c += dc) stepCell(r2, c);
-        stepCell(r2, c2);
+        carveCorridor(rooms[bestA].cr, rooms[bestA].cc, rooms[bestB].cr, rooms[bestB].cc);
+        connected.add(bestB);
+        connectedPairs.add(`${Math.min(bestA, bestB)}-${Math.max(bestA, bestB)}`);
       }
-    };
 
-    const midR = Math.floor(rows / 2);
-    const midC = Math.floor(cols / 2);
-
-    // 1) Central command chamber (3x3 or 4x3 cells -> ~7.2"x7.5", fits 4+ models abreast)
-    const centerW = cols >= 24 ? 4 : 3;
-    const centerH = rows >= 18 ? 4 : 3;
-    carveRectSym(
-      midR - Math.floor(centerH / 2),
-      midC - Math.floor(centerW / 2),
-      centerH,
-      centerW,
-    );
-
-    // 2) Random rooms in one half (mirrored by point into opposite half -> 4 to 6 side rooms!)
-    const roomCount = Math.max(cols, rows) >= 24 ? 3 : 2;
-    const roomCenters: Array<{ r: number; c: number }> = [];
-    for (let i = 0; i < roomCount; i++) {
-      const rw = 2 + Math.floor(rng() * 2);
-      const rh = 2 + Math.floor(rng() * 2);
-      if (isHorizontal) {
-        const segH = Math.floor((rows - 4) / roomCount);
-        const rMin = 1 + i * segH;
-        const rMax = Math.max(rMin, Math.min(rows - rh - 1, rMin + segH - rh));
-        const r0 = rMin + Math.floor(rng() * (rMax - rMin + 1));
-        const c0 = 1 + Math.floor(rng() * Math.max(1, midC - rw));
-        carveRectSym(r0, c0, rh, rw);
-        roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
-      } else {
-        const segW = Math.floor((cols - 4) / roomCount);
-        const cMin = 1 + i * segW;
-        const cMax = Math.max(cMin, Math.min(cols - rw - 1, cMin + segW - rw));
-        const c0 = cMin + Math.floor(rng() * (cMax - cMin + 1));
-        const r0 = 1 + Math.floor(rng() * Math.max(1, midR - rh));
-        carveRectSym(r0, c0, rh, rw);
-        roomCenters.push({ r: r0 + Math.floor(rh / 2), c: c0 + Math.floor(rw / 2) });
+      // 4) Add 3–4 flanking loop corridors between nearby unconnected chambers (Boarding Actions style)
+      const candidates: Array<{ a: number; b: number; d: number }> = [];
+      for (let a = 0; a < rooms.length; a++) {
+        for (let b = a + 1; b < rooms.length; b++) {
+          if (connectedPairs.has(`${a}-${b}`)) continue;
+          const d = Math.abs(rooms[a].cr - rooms[b].cr) + Math.abs(rooms[a].cc - rooms[b].cc);
+          candidates.push({ a, b, d });
+        }
+      }
+      candidates.sort((x, y) => x.d - y.d);
+      const loopCount = Math.min(candidates.length, cols >= 25 ? 4 : 3);
+      for (let i = 0; i < loopCount; i++) {
+        const pair = candidates[i];
+        carveCorridor(rooms[pair.a].cr, rooms[pair.a].cc, rooms[pair.b].cr, rooms[pair.b].cc);
       }
     }
 
-    // 3) Connect each room to the central chamber (mix of narrow 1-model & wide corridors)
-    roomCenters.forEach((rc, idx) => {
-      carveLPathSym(rc.r, rc.c, midR, midC, idx === 0);
-    });
+    // 5) Carve 3 distinct airlock entrances on each deployment side connected to the nearest chamber
+    const connectAirlock = (r: number, c: number) => {
+      carveCell(r, c);
+      let nearest = rooms[0] ?? { cr: snapOdd(Math.floor(rows / 2), rows), cc: snapOdd(Math.floor(cols / 2), cols) };
+      let bestD = Infinity;
+      for (const rm of rooms) {
+        const d = Math.abs(rm.cr - r) + Math.abs(rm.cc - c);
+        if (d < bestD) {
+          bestD = d;
+          nearest = rm;
+        }
+      }
+      carveCorridor(r, c, nearest.cr, nearest.cc);
+    };
 
-    // 4) Connect neighboring rooms with narrow 2.4" flanking corridors
-    for (let i = 0; i < roomCenters.length - 1; i++) {
-      carveLPathSym(roomCenters[i].r, roomCenters[i].c, roomCenters[i + 1].r, roomCenters[i + 1].c, false);
-    }
-
-    // 5) Carve 3 asymmetrical entrances from the staging bay (oriented to match deployment layout!)
     if (isHorizontal) {
-      const entryRows = [
-        1 + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.22))),
-        Math.floor(rows * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.24))),
-        Math.floor(rows * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(rows * 0.22))),
+      const leftEntries = [
+        snapOdd(Math.floor(rows * randRange(0.12, 0.25, rng)), rows),
+        snapOdd(Math.floor(rows * randRange(0.42, 0.58, rng)), rows),
+        snapOdd(Math.floor(rows * randRange(0.75, 0.88, rng)), rows),
       ];
-      entryRows.forEach((er, idx) => {
-        const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
-        carveLPathSym(Math.min(rows - 2, er), 0, target.r, target.c, idx === 1);
-      });
-      // Extra cross-corridor between top & bottom
-      const loopC = 2 + Math.floor(rng() * Math.max(1, midC - 2));
-      const loopR1 = 1 + Math.floor(rng() * Math.floor(rows * 0.3));
-      const loopR2 = rows - 2 - Math.floor(rng() * Math.floor(rows * 0.3));
-      carveLPathSym(loopR1, loopC, loopR2, loopC, false);
+      const rightEntries = [
+        snapOdd(Math.floor(rows * randRange(0.12, 0.25, rng)), rows),
+        snapOdd(Math.floor(rows * randRange(0.42, 0.58, rng)), rows),
+        snapOdd(Math.floor(rows * randRange(0.75, 0.88, rng)), rows),
+      ];
+      leftEntries.forEach((r) => connectAirlock(r, 0));
+      rightEntries.forEach((r) => connectAirlock(r, cols - 1));
     } else {
-      const entryCols = [
-        1 + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
-        Math.floor(cols * 0.38) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.24))),
-        Math.floor(cols * 0.72) + Math.floor(rng() * Math.max(2, Math.floor(cols * 0.22))),
+      const topEntries = [
+        snapOdd(Math.floor(cols * randRange(0.12, 0.26, rng)), cols),
+        snapOdd(Math.floor(cols * randRange(0.42, 0.58, rng)), cols),
+        snapOdd(Math.floor(cols * randRange(0.74, 0.88, rng)), cols),
       ];
-      entryCols.forEach((ec, idx) => {
-        const target = roomCenters[idx % roomCenters.length] ?? { r: midR, c: midC };
-        carveLPathSym(0, Math.min(cols - 2, ec), target.r, target.c, idx === 1);
-      });
-      const loopR = 2 + Math.floor(rng() * Math.max(1, midR - 2));
-      const loopC1 = 1 + Math.floor(rng() * Math.floor(cols * 0.3));
-      const loopC2 = cols - 2 - Math.floor(rng() * Math.floor(cols * 0.3));
-      carveLPathSym(loopR, loopC1, loopR, loopC2, false);
-      // For diagonal / corners layouts, also carve side airlocks on left/right edges!
+      const botEntries = [
+        snapOdd(Math.floor(cols * randRange(0.12, 0.26, rng)), cols),
+        snapOdd(Math.floor(cols * randRange(0.42, 0.58, rng)), cols),
+        snapOdd(Math.floor(cols * randRange(0.74, 0.88, rng)), cols),
+      ];
+      topEntries.forEach((c) => connectAirlock(0, c));
+      botEntries.forEach((c) => connectAirlock(rows - 1, c));
       if (layout === 'corners' || layout === 'diagonal') {
-        const sideR = 2 + Math.floor(rng() * Math.max(2, midR - 2));
-        carveLPathSym(sideR, 0, roomCenters[0]?.r ?? midR, roomCenters[0]?.c ?? midC, false);
+        connectAirlock(snapOdd(Math.floor(rows * 0.28), rows), 0);
+        connectAirlock(snapOdd(Math.floor(rows * 0.72), rows), cols - 1);
+      }
+    }
+
+    // 6) Carve 2 short tactical alcoves / dead-end service ducts for classic Space Hulk atmosphere
+    for (let s = 0; s < 2 && rooms.length > s; s++) {
+      const rm = rooms[rooms.length - 1 - s];
+      const dir = Math.floor(rng() * 4);
+      const len = 2 + Math.floor(rng() * 2);
+      const dr = dir === 0 ? -1 : dir === 1 ? 1 : 0;
+      const dc = dir === 2 ? -1 : dir === 3 ? 1 : 0;
+      for (let step = 1; step <= len; step++) {
+        const nr = rm.cr + dr * step;
+        const nc = rm.cc + dc * step;
+        if (nr >= 1 && nr < rows - 1 && nc >= 1 && nc < cols - 1) {
+          carveCell(nr, nc);
+        }
       }
     }
 
@@ -457,22 +533,18 @@ export function generateThemedTerrain(
       }
     }
 
-    // 8) Point-symmetric tactical consoles (Cover) & plasma leaks (Dangerous) inside rooms
-    add('Konsola', 'cover', 'rect', ['cover'], width / 2, height / 2, 2.4, 1.4, 0);
-    if (roomCenters.length > 0) {
-      const r0 = roomCenters[0];
-      const rx = areaX0 + (r0.c + 0.5) * cellW;
-      const ry = areaY0 + (r0.r + 0.5) * cellH;
-      add('Barykada', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.2, 0);
-      add('Barykada', 'cover', 'rect', ['cover'], width - rx, height - ry, 2.2, 1.2, 0);
-    }
-    if (roomCenters.length > 1) {
-      const r1 = roomCenters[1];
-      const rx = areaX0 + (r1.c + 0.5) * cellW;
-      const ry = areaY0 + (r1.r + 0.5) * cellH;
-      add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.4, 2.4, 0);
-      add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], width - rx, height - ry, 2.4, 2.4, 0);
-    }
+    // 8) Place tactical sci-fi Consoles (Cover) & Plasma Leaks (Dangerous) inside larger chambers
+    const sortedRooms = [...rooms].sort((a, b) => b.rh * b.cw - a.rh * a.cw);
+    sortedRooms.slice(0, 3).forEach((rm, idx) => {
+      const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
+      const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
+      add(idx === 0 ? 'Konsola Mostka' : 'Konsola', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.3, 0);
+    });
+    sortedRooms.slice(3, 5).forEach((rm) => {
+      const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
+      const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
+      add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.3, 2.3, 0);
+    });
     return pieces;
   }
 
