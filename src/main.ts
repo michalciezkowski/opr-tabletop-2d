@@ -307,7 +307,7 @@ function renderTerrainSidebar(): string {
 function renderSelectedUnitCard(unit: TabletopUnit): string {
   const aliveModels = unit.models.filter((m) => m.alive);
   const alive = aliveModels.length;
-  const moved = getUnitMaxMovedDistance(unit);
+  const moved = getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight);
   const coherency = checkUnitCoherency(unit);
   const isActivated = unit.activity === 'activated';
   const usedIds = unit.usedWeaponIds ?? [];
@@ -444,12 +444,22 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         ? `HP ${Math.max(0, target.models[0].maxWounds - target.models[0].wounds)}/${target.models[0].maxWounds}${target.models[0].wounds > 0 ? ` (-${target.models[0].wounds})` : ''}`
         : `${targetAlive.length}/${target.models.length} mod.${targetDamaged ? ` (-${targetDamaged.wounds} HP)` : ''}`;
 
+    const targetWeaponsText = target.weapons.map((w) => w.raw).join(', ');
+    const targetDetailsHtml = `
+      <div class="muted" style="border-top:1px solid rgba(148,163,184,0.2);padding-top:4px;margin-top:2px;">
+        <div><strong>Statystyki celu:</strong> Q${target.quality}+ D${target.defense}+${target.morale === 'shaken' ? ' • <span style="color:#f59e0b;">SHAKEN</span>' : ''}${target.fatigued ? ' • <span style="color:#f87171;">⚡ FATIGUED</span>' : ''}</div>
+        ${target.rawRules ? `<div><strong>Zasady:</strong> ${escapeHtml(target.rawRules)}</div>` : ''}
+        ${targetWeaponsText ? `<div><strong>Broń celu:</strong> ${escapeHtml(targetWeaponsText)}</div>` : ''}
+      </div>
+    `;
+
     combatHtml = `
       <div class="attack-box">
         <div class="row-between">
           <strong>Cel: ${escapeHtml(target.name)} <span class="pill ${targetDamaged ? 'pill-ai' : ''}">${targetHpSummary}</span></strong>
           <span class="small">${losLabel}</span>
         </div>
+        ${targetDetailsHtml}
         <div class="small">
           Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
         </div>
@@ -527,8 +537,10 @@ function renderPlaySidebar(): string {
   const committedUnit = getCommittedActiveUnit();
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const readyPlayer = state.units.filter((u) => u.side === 'player' && u.activity === 'ready').length;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   const roundDone = canEndRound(state);
+  const aiBtnLockedByTurn = state.turnSide === 'player' && readyPlayer > 0;
 
   const renderList = (side: 'player' | 'ai') =>
     state.units
@@ -593,8 +605,13 @@ function renderPlaySidebar(): string {
         <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
       </div>
       <div class="row">
-        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 || committedUnit ? 'disabled' : ''} title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : ''}">
-          🤖 Wykonaj Ruch AI (${readyAi})
+        <button
+          class="btn btn-primary"
+          data-action="run-ai"
+          ${readyAi === 0 || committedUnit || aiBtnLockedByTurn ? 'disabled' : ''}
+          title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : aiBtnLockedByTurn ? 'Najpierw wykonaj aktywację swojej jednostki (Gracza)' : ''}"
+        >
+          🤖 ${aiBtnLockedByTurn ? `Ruch AI (teraz tura Gracza)` : `Wykonaj Ruch AI (${readyAi})`}
         </button>
         <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round" ${committedUnit ? 'disabled' : ''}>
           ⏭️ Zakończ Rundę
@@ -1232,6 +1249,7 @@ function handleAction(action: string, el: HTMLElement): void {
       u.morale = 'normal';
       u.activity = 'activated';
       u.currentAction = 'hold';
+      if (u.side === 'player') state.turnSide = 'ai';
       addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
       saveState();
       renderApp();
@@ -1242,6 +1260,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
       pushUndo();
       u.activity = 'activated';
+      if (u.side === 'player') state.turnSide = 'ai';
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
@@ -1428,6 +1447,7 @@ function handleAction(action: string, el: HTMLElement): void {
         state.selectedWeaponId = nextWeapon.id;
       } else if (attacker.side === 'ai') {
         attacker.activity = 'activated';
+        state.turnSide = 'player';
       }
       addLog(
         attacker.side,
@@ -1448,6 +1468,9 @@ function handleAction(action: string, el: HTMLElement): void {
             ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
             : undefined);
         addLog('ai', result.summary, details);
+        if (!result.needsManualRoll) {
+          state.turnSide = 'player';
+        }
       }
       saveState();
       renderApp();

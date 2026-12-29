@@ -373,7 +373,7 @@ export function canUnitUseWeapon(
     if (unit.currentAction === 'charge') {
       return { ok: false, reason: 'Podczas szarży (Charge) można strzelać tylko bronią z cechą Assault' };
     }
-    const moved = getUnitMaxMovedDistance(unit);
+    const moved = getUnitMaxMovedDistance(unit, terrains);
     const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
     if (moved > maxAdvance + 0.15) {
       return {

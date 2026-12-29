@@ -1,4 +1,5 @@
 import {
+  computePathDistance,
   distBaseToBase,
   distPoints,
   movementCrossesTerrainKind,
@@ -28,15 +29,35 @@ export function snapshotUnitStartPositions(unit: TabletopUnit): void {
   }
 }
 
-export function getModelMovedDistance(model: ModelToken): number {
-  return distPoints({ x: model.startX, y: model.startY }, { x: model.x, y: model.y });
+export function getModelMovedDistance(
+  model: ModelToken,
+  terrains: TerrainPiece[] = [],
+  tableW = 72,
+  tableH = 48,
+  ignoreBlocking = false,
+): number {
+  return computePathDistance(
+    { x: model.startX, y: model.startY },
+    { x: model.x, y: model.y },
+    model.radius,
+    terrains,
+    tableW,
+    tableH,
+    ignoreBlocking,
+  );
 }
 
-export function getUnitMaxMovedDistance(unit: TabletopUnit): number {
+export function getUnitMaxMovedDistance(
+  unit: TabletopUnit,
+  terrains: TerrainPiece[] = [],
+  tableW = 72,
+  tableH = 48,
+): number {
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
   let maxD = 0;
   for (const m of unit.models) {
     if (!m.alive) continue;
-    const d = getModelMovedDistance(m);
+    const d = getModelMovedDistance(m, terrains, tableW, tableH, isFlying);
     if (d > maxD) maxD = d;
   }
   return maxD;
@@ -280,10 +301,20 @@ export function moveUnitOrModel(
       tableH,
       isFlying,
     );
-    // Hard guarantee: cannot exceed movement cap or overlap another base
-    const exceedsCap =
-      maxMoveRadius !== undefined &&
-      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08;
+    // Hard guarantee: cannot exceed movement cap (measured AROUND Blocking obstacles unless Flying!) or overlap another base
+    const pathDist =
+      maxMoveRadius !== undefined
+        ? computePathDistance(
+            { x: m.startX, y: m.startY },
+            next,
+            m.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          )
+        : 0;
+    const exceedsCap = maxMoveRadius !== undefined && pathDist > maxMoveRadius + 0.08;
     const stillOverlaps =
       modelId !== null && hasAnyBaseOverlap(next, m, collisionPool);
     const finalPos = exceedsCap || stillOverlaps ? prev : next;
@@ -376,8 +407,10 @@ export function evictUnitFromBlocking(
 export function updateObjectiveOwnership(
   objectives: ObjectiveMarker[],
   units: TabletopUnit[],
-): void {
+): string[] {
+  const changes: string[] = [];
   for (const obj of objectives) {
+    const prev = obj.owner;
     let playerNear = false;
     let aiNear = false;
     for (const u of units) {
@@ -392,12 +425,16 @@ export function updateObjectiveOwnership(
     }
     if (playerNear && aiNear) {
       obj.owner = 'neutral';
+      if (prev !== 'neutral') changes.push(`#${obj.id}: sporny (Contested → Neutralny)`);
     } else if (playerNear) {
       obj.owner = 'player';
+      if (prev !== 'player') changes.push(`#${obj.id}: przejęty przez 🔵 Gracza`);
     } else if (aiNear) {
       obj.owner = 'ai';
+      if (prev !== 'ai') changes.push(`#${obj.id}: przejęty przez 🔴 AI`);
     }
   }
+  return changes;
 }
 
 export function getEffectiveMaxMove(
@@ -425,9 +462,11 @@ export function canEndRound(state: TabletopState): boolean {
 }
 
 export function advanceToNextRound(state: TabletopState): string {
-  updateObjectiveOwnership(state.objectives, state.units);
+  const changes = updateObjectiveOwnership(state.objectives, state.units);
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const finishedRound = state.round;
+  const changesText = changes.length > 0 ? ` Zmiany: ${changes.join(', ')}.` : '';
 
   for (const u of state.units) {
     if (u.activity === 'destroyed') continue;
@@ -448,5 +487,15 @@ export function advanceToNextRound(state: TabletopState): string {
   state.targetUnitId = null;
   state.selectedWeaponId = null;
 
-  return `Koniec Rundy ${state.round - 1}. Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+  if (finishedRound >= state.maxRounds) {
+    const verdict =
+      playerObj > aiObj
+        ? '🏆 Zwycięstwo Gracza!'
+        : aiObj > playerObj
+          ? '🤖 Zwycięstwo AI!'
+          : '🤝 Remis!';
+    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Wynik znaczników — Gracz: ${playerObj}, AI: ${aiObj}. ${verdict}`;
+  }
+
+  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
 }

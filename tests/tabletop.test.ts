@@ -15,6 +15,7 @@ import { evictUnitFromBlocking, moveUnitOrModel, updateObjectiveOwnership } from
 import {
   checkUnitCoherency,
   circleIntersectsTerrain,
+  computePathDistance,
   distBaseToBase,
   evaluateModelLOS,
   findPathAvoidingBlocking,
@@ -85,6 +86,12 @@ describe('geometry 2D & LOS', () => {
     assert.ok(path.length >= 3, 'Sciezka powinna obejsc sciane przez punkty posrednie');
     const last = path[path.length - 1];
     assert.ok(last.x > 20, 'Koniec sciezki powinien znalezc sie za sciana');
+
+    // Distance around a Blocking wall is longer than straight-line for infantry, but equal for Flying!
+    const walkingDist = computePathDistance({ x: 14, y: 20 }, { x: 26, y: 20 }, 0.65, [wall], 48, 48, false);
+    const flyingDist = computePathDistance({ x: 14, y: 20 }, { x: 26, y: 20 }, 0.65, [wall], 48, 48, true);
+    assert.equal(flyingDist, 12);
+    assert.ok(walkingDist > 13, `Obejście ściany powinno być dłuższe niż 12" w linii prostej (wyszło ${walkingDist.toFixed(1)}")`);
   });
 });
 
@@ -185,11 +192,29 @@ describe('combat engine & AI', () => {
     const playerUnits = parseRosterToUnits(DEMO_SKIRMISH_PLAYER, 'player', 'skirmish', 48, 48);
     const aiUnits = parseRosterToUnits(DEMO_SKIRMISH_AI, 'ai', 'skirmish', 48, 48);
 
-    // Place a player unit right on objective #1
+    // Place a player unit right on objective #1 -> seized by player
     playerUnits[0].models[0].x = objectives[0].x;
     playerUnits[0].models[0].y = objectives[0].y;
     updateObjectiveOwnership(objectives, [...playerUnits, ...aiUnits]);
     assert.equal(objectives[0].owner, 'player');
+
+    // Sticky control: player leaves objective #1 -> remains player's!
+    playerUnits[0].models[0].x = 40;
+    playerUnits[0].models[0].y = 40;
+    updateObjectiveOwnership(objectives, [...playerUnits, ...aiUnits]);
+    assert.equal(objectives[0].owner, 'player');
+
+    // Contested: both player and AI within 3" -> becomes neutral!
+    playerUnits[0].models[0].x = objectives[0].x - 1;
+    playerUnits[0].models[0].y = objectives[0].y;
+    aiUnits[0].models[0].x = objectives[0].x + 1;
+    aiUnits[0].models[0].y = objectives[0].y;
+    updateObjectiveOwnership(objectives, [...playerUnits, ...aiUnits]);
+    assert.equal(objectives[0].owner, 'neutral');
+
+    // Move AI back out for the AI activation test
+    aiUnits[0].models[0].x = 10;
+    aiUnits[0].models[0].y = 6;
 
     const state: TabletopState = {
       phase: 'play',

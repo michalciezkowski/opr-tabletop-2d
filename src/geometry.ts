@@ -566,3 +566,40 @@ export function findPathAvoidingBlocking(
 
   return result;
 }
+
+/**
+ * Computes actual travel distance between two points:
+ * - Straight-line if Flying (ignoreBlocking) or if no Blocking terrain lies on the segment.
+ * - Shortest A* path length around Blocking obstacles otherwise.
+ */
+export function computePathDistance(
+  from: Vec2,
+  to: Vec2,
+  radius: number,
+  terrains: TerrainPiece[],
+  tableW: number,
+  tableH: number,
+  ignoreBlocking = false,
+): number {
+  const direct = distPoints(from, to);
+  if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
+  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
+    return direct;
+  }
+  const path = findPathAvoidingBlocking(
+    from,
+    to,
+    999,
+    radius,
+    terrains,
+    tableW,
+    tableH,
+    false,
+  );
+  let total = 0;
+  for (let i = 1; i < path.length; i++) {
+    total += distPoints(path[i - 1], path[i]);
+  }
+  return Math.max(direct, total);
+}

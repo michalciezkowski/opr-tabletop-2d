@@ -9,6 +9,7 @@ import {
 } from './combat.ts';
 import type { AttackResolution } from './combat.ts';
 import {
+  circleIntersectsTerrain,
   distBaseToBase,
   distPoints,
   evaluateUnitLOS,
@@ -48,12 +49,13 @@ export interface AiTurnResult {
   details?: string;
 }
 
-function pickBestAiUnit(state: TabletopState): TabletopUnit | null {
+function pickBestAiUnit(state: TabletopState, rng: () => number): TabletopUnit | null {
   const ready = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready');
   if (ready.length === 0) return null;
   const normal = ready.filter((u) => u.morale === 'normal');
   const pool = normal.length > 0 ? normal : ready;
-  return pool[0];
+  const idx = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
+  return pool[idx];
 }
 
 /**
@@ -274,7 +276,7 @@ export function runAiActivation(
   state: TabletopState,
   rng: () => number = Math.random,
 ): AiTurnResult | null {
-  const unit = pickBestAiUnit(state);
+  const unit = pickBestAiUnit(state, rng);
   if (!unit) return null;
 
   snapshotUnitStartPositions(unit);
@@ -353,12 +355,33 @@ export function runAiActivation(
     return total;
   };
 
+  // Helper: check if most living models of this unit are currently standing in Cover
+  const isUnitInCover = (): boolean => {
+    const alive = unit.models.filter((m) => m.alive);
+    if (alive.length === 0) return false;
+    const coverTerrains = state.terrains.filter((t) => t.kind === 'cover');
+    const inCov = alive.filter((m) =>
+      coverTerrains.some((ter) => circleIntersectsTerrain({ x: m.x, y: m.y }, m.radius * 0.5, ter)),
+    ).length;
+    return inCov > alive.length / 2;
+  };
+
+  // Helper: check if unit is already holding an AI-owned objective (within 3")
+  const isHoldingObjective = (): boolean =>
+    state.objectives.some(
+      (o) =>
+        o.owner === 'ai' &&
+        unit.models.some(
+          (m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.05,
+        ),
+    );
+
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
   let goalPoint: Vec2 | null = null;
   let goalLabel = '';
 
-  if (openObjectives.length > 0 && unit.role !== 'fire_support') {
+  if (openObjectives.length > 0) {
     const sortedObj = [...openObjectives].sort(
       (a, b) => distPoints(centroid, a) - distPoints(centroid, b),
     );
@@ -485,11 +508,16 @@ export function runAiActivation(
     }
   }
 
-  // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
-  // ONLY if advancing wouldn't bring additional shorter-range weapons into range!
+  // 2) HOLD & SHOOT only when unit is already in Cover (or holding an objective) AND Fire Support
+  //    AND advancing wouldn't bring additional shorter-range weapons into range.
+  //    If NOT in Cover and there is an uncaptured objective, prefer Advance toward the objective + shoot!
+  const shouldHoldPosition =
+    unit.role === 'fire_support' &&
+    (isUnitInCover() || isHoldingObjective() || openObjectives.length === 0);
+
   if (
     rangedWeapons.length > 0 &&
-    unit.role === 'fire_support' &&
+    shouldHoldPosition &&
     enemies.length > 0 &&
     !needsAdvanceToMaximizeShooting()
   ) {

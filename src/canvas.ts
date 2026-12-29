@@ -479,7 +479,9 @@ export function renderTabletopCanvas(
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
     const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 15;
-    const moved = isSelected ? getUnitMaxMovedDistance(unit) : 0;
+    const moved = isSelected
+      ? getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight)
+      : 0;
     const doneMark = unit.activity === 'activated' ? '✓ ' : '';
     const damagedModel = alive.find((m) => m.wounds > 0);
     let statusSuffix = `[${alive.length}/${unit.models.length}]`;

@@ -574,6 +574,43 @@ function findPathAvoidingBlocking(
   return result;
 }
 
+/**
+ * Computes actual travel distance between two points:
+ * - Straight-line if Flying (ignoreBlocking) or if no Blocking terrain lies on the segment.
+ * - Shortest A* path length around Blocking obstacles otherwise.
+ */
+function computePathDistance(
+  from      ,
+  to      ,
+  radius        ,
+  terrains                ,
+  tableW        ,
+  tableH        ,
+  ignoreBlocking = false,
+)         {
+  const direct = distPoints(from, to);
+  if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
+  const blockers = terrains.filter((t) => t.kind === 'blocking');
+  if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
+    return direct;
+  }
+  const path = findPathAvoidingBlocking(
+    from,
+    to,
+    999,
+    radius,
+    terrains,
+    tableW,
+    tableH,
+    false,
+  );
+  let total = 0;
+  for (let i = 1; i < path.length; i++) {
+    total += distPoints(path[i - 1], path[i]);
+  }
+  return Math.max(direct, total);
+}
+
 // === src/parser.ts ===
 function splitTopLevelComma(input        )           {
   const parts           = [];
@@ -1114,15 +1151,35 @@ function snapshotUnitStartPositions(unit              )       {
   }
 }
 
-function getModelMovedDistance(model            )         {
-  return distPoints({ x: model.startX, y: model.startY }, { x: model.x, y: model.y });
+function getModelMovedDistance(
+  model            ,
+  terrains                 = [],
+  tableW = 72,
+  tableH = 48,
+  ignoreBlocking = false,
+)         {
+  return computePathDistance(
+    { x: model.startX, y: model.startY },
+    { x: model.x, y: model.y },
+    model.radius,
+    terrains,
+    tableW,
+    tableH,
+    ignoreBlocking,
+  );
 }
 
-function getUnitMaxMovedDistance(unit              )         {
+function getUnitMaxMovedDistance(
+  unit              ,
+  terrains                 = [],
+  tableW = 72,
+  tableH = 48,
+)         {
+  const isFlying = unitHasRule(unit, /\bFlying\b/i);
   let maxD = 0;
   for (const m of unit.models) {
     if (!m.alive) continue;
-    const d = getModelMovedDistance(m);
+    const d = getModelMovedDistance(m, terrains, tableW, tableH, isFlying);
     if (d > maxD) maxD = d;
   }
   return maxD;
@@ -1366,10 +1423,20 @@ function moveUnitOrModel(
       tableH,
       isFlying,
     );
-    // Hard guarantee: cannot exceed movement cap or overlap another base
-    const exceedsCap =
-      maxMoveRadius !== undefined &&
-      Math.hypot(next.x - m.startX, next.y - m.startY) > maxMoveRadius + 0.08;
+    // Hard guarantee: cannot exceed movement cap (measured AROUND Blocking obstacles unless Flying!) or overlap another base
+    const pathDist =
+      maxMoveRadius !== undefined
+        ? computePathDistance(
+            { x: m.startX, y: m.startY },
+            next,
+            m.radius,
+            terrains,
+            tableW,
+            tableH,
+            isFlying,
+          )
+        : 0;
+    const exceedsCap = maxMoveRadius !== undefined && pathDist > maxMoveRadius + 0.08;
     const stillOverlaps =
       modelId !== null && hasAnyBaseOverlap(next, m, collisionPool);
     const finalPos = exceedsCap || stillOverlaps ? prev : next;
@@ -1462,8 +1529,10 @@ function evictUnitFromBlocking(
 function updateObjectiveOwnership(
   objectives                   ,
   units                ,
-)       {
+)           {
+  const changes           = [];
   for (const obj of objectives) {
+    const prev = obj.owner;
     let playerNear = false;
     let aiNear = false;
     for (const u of units) {
@@ -1478,12 +1547,16 @@ function updateObjectiveOwnership(
     }
     if (playerNear && aiNear) {
       obj.owner = 'neutral';
+      if (prev !== 'neutral') changes.push(`#${obj.id}: sporny (Contested → Neutralny)`);
     } else if (playerNear) {
       obj.owner = 'player';
+      if (prev !== 'player') changes.push(`#${obj.id}: przejęty przez 🔵 Gracza`);
     } else if (aiNear) {
       obj.owner = 'ai';
+      if (prev !== 'ai') changes.push(`#${obj.id}: przejęty przez 🔴 AI`);
     }
   }
+  return changes;
 }
 
 function getEffectiveMaxMove(
@@ -1511,9 +1584,11 @@ function canEndRound(state               )          {
 }
 
 function advanceToNextRound(state               )         {
-  updateObjectiveOwnership(state.objectives, state.units);
+  const changes = updateObjectiveOwnership(state.objectives, state.units);
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const finishedRound = state.round;
+  const changesText = changes.length > 0 ? ` Zmiany: ${changes.join(', ')}.` : '';
 
   for (const u of state.units) {
     if (u.activity === 'destroyed') continue;
@@ -1534,7 +1609,17 @@ function advanceToNextRound(state               )         {
   state.targetUnitId = null;
   state.selectedWeaponId = null;
 
-  return `Koniec Rundy ${state.round - 1}. Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
+  if (finishedRound >= state.maxRounds) {
+    const verdict =
+      playerObj > aiObj
+        ? '🏆 Zwycięstwo Gracza!'
+        : aiObj > playerObj
+          ? '🤖 Zwycięstwo AI!'
+          : '🤝 Remis!';
+    return `Koniec Rundy ${finishedRound} (koniec bitwy).${changesText} Wynik znaczników — Gracz: ${playerObj}, AI: ${aiObj}. ${verdict}`;
+  }
+
+  return `Koniec Rundy ${finishedRound}.${changesText} Znaczniki — Gracz: ${playerObj}, AI: ${aiObj}. Rozpoczyna się Runda ${state.round}.`;
 }
 
 // === src/combat.ts ===
@@ -1896,7 +1981,7 @@ function canUnitUseWeapon(
     if (unit.currentAction === 'charge') {
       return { ok: false, reason: 'Podczas szarży (Charge) można strzelać tylko bronią z cechą Assault' };
     }
-    const moved = getUnitMaxMovedDistance(unit);
+    const moved = getUnitMaxMovedDistance(unit, terrains);
     const maxAdvance = getEffectiveMaxMove(unit, 'advance', terrains);
     if (moved > maxAdvance + 0.15) {
       return {
@@ -2095,12 +2180,13 @@ function resolveManualAttack(
 }
 
 // === src/ai.ts ===
-function pickBestAiUnit(state               )                      {
+function pickBestAiUnit(state               , rng              )                      {
   const ready = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready');
   if (ready.length === 0) return null;
   const normal = ready.filter((u) => u.morale === 'normal');
   const pool = normal.length > 0 ? normal : ready;
-  return pool[0];
+  const idx = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
+  return pool[idx];
 }
 
 /**
@@ -2321,7 +2407,7 @@ function runAiActivation(
   state               ,
   rng               = Math.random,
 )                      {
-  const unit = pickBestAiUnit(state);
+  const unit = pickBestAiUnit(state, rng);
   if (!unit) return null;
 
   snapshotUnitStartPositions(unit);
@@ -2400,12 +2486,33 @@ function runAiActivation(
     return total;
   };
 
+  // Helper: check if most living models of this unit are currently standing in Cover
+  const isUnitInCover = ()          => {
+    const alive = unit.models.filter((m) => m.alive);
+    if (alive.length === 0) return false;
+    const coverTerrains = state.terrains.filter((t) => t.kind === 'cover');
+    const inCov = alive.filter((m) =>
+      coverTerrains.some((ter) => circleIntersectsTerrain({ x: m.x, y: m.y }, m.radius * 0.5, ter)),
+    ).length;
+    return inCov > alive.length / 2;
+  };
+
+  // Helper: check if unit is already holding an AI-owned objective (within 3")
+  const isHoldingObjective = ()          =>
+    state.objectives.some(
+      (o) =>
+        o.owner === 'ai' &&
+        unit.models.some(
+          (m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.05,
+        ),
+    );
+
   // Choose strategic destination: nearest non-AI objective, or nearest enemy
   const openObjectives = state.objectives.filter((o) => o.owner !== 'ai');
   let goalPoint              = null;
   let goalLabel = '';
 
-  if (openObjectives.length > 0 && unit.role !== 'fire_support') {
+  if (openObjectives.length > 0) {
     const sortedObj = [...openObjectives].sort(
       (a, b) => distPoints(centroid, a) - distPoints(centroid, b),
     );
@@ -2532,11 +2639,16 @@ function runAiActivation(
     }
   }
 
-  // 2) Fire Support with existing LOS & range -> HOLD & FIRE ALL RANGED WEAPONS
-  // ONLY if advancing wouldn't bring additional shorter-range weapons into range!
+  // 2) HOLD & SHOOT only when unit is already in Cover (or holding an objective) AND Fire Support
+  //    AND advancing wouldn't bring additional shorter-range weapons into range.
+  //    If NOT in Cover and there is an uncaptured objective, prefer Advance toward the objective + shoot!
+  const shouldHoldPosition =
+    unit.role === 'fire_support' &&
+    (isUnitInCover() || isHoldingObjective() || openObjectives.length === 0);
+
   if (
     rangedWeapons.length > 0 &&
-    unit.role === 'fire_support' &&
+    shouldHoldPosition &&
     enemies.length > 0 &&
     !needsAdvanceToMaximizeShooting()
   ) {
@@ -3145,7 +3257,9 @@ function renderTabletopCanvas(
     // Unit name plate above centroid
     const cent = worldToScreen(getUnitCentroid(unit), vp);
     const topY = Math.min(...alive.map((m) => worldToScreen(m, vp).y - Math.max(7, m.radius * vp.scale))) - 15;
-    const moved = isSelected ? getUnitMaxMovedDistance(unit) : 0;
+    const moved = isSelected
+      ? getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight)
+      : 0;
     const doneMark = unit.activity === 'activated' ? '✓ ' : '';
     const damagedModel = alive.find((m) => m.wounds > 0);
     let statusSuffix = `[${alive.length}/${unit.models.length}]`;
@@ -3736,7 +3850,7 @@ function renderTerrainSidebar()         {
 function renderSelectedUnitCard(unit              )         {
   const aliveModels = unit.models.filter((m) => m.alive);
   const alive = aliveModels.length;
-  const moved = getUnitMaxMovedDistance(unit);
+  const moved = getUnitMaxMovedDistance(unit, state.terrains, state.tableWidth, state.tableHeight);
   const coherency = checkUnitCoherency(unit);
   const isActivated = unit.activity === 'activated';
   const usedIds = unit.usedWeaponIds ?? [];
@@ -3873,12 +3987,22 @@ function renderSelectedUnitCard(unit              )         {
         ? `HP ${Math.max(0, target.models[0].maxWounds - target.models[0].wounds)}/${target.models[0].maxWounds}${target.models[0].wounds > 0 ? ` (-${target.models[0].wounds})` : ''}`
         : `${targetAlive.length}/${target.models.length} mod.${targetDamaged ? ` (-${targetDamaged.wounds} HP)` : ''}`;
 
+    const targetWeaponsText = target.weapons.map((w) => w.raw).join(', ');
+    const targetDetailsHtml = `
+      <div class="muted" style="border-top:1px solid rgba(148,163,184,0.2);padding-top:4px;margin-top:2px;">
+        <div><strong>Statystyki celu:</strong> Q${target.quality}+ D${target.defense}+${target.morale === 'shaken' ? ' • <span style="color:#f59e0b;">SHAKEN</span>' : ''}${target.fatigued ? ' • <span style="color:#f87171;">⚡ FATIGUED</span>' : ''}</div>
+        ${target.rawRules ? `<div><strong>Zasady:</strong> ${escapeHtml(target.rawRules)}</div>` : ''}
+        ${targetWeaponsText ? `<div><strong>Broń celu:</strong> ${escapeHtml(targetWeaponsText)}</div>` : ''}
+      </div>
+    `;
+
     combatHtml = `
       <div class="attack-box">
         <div class="row-between">
           <strong>Cel: ${escapeHtml(target.name)} <span class="pill ${targetDamaged ? 'pill-ai' : ''}">${targetHpSummary}</span></strong>
           <span class="small">${losLabel}</span>
         </div>
+        ${targetDetailsHtml}
         <div class="small">
           Ataki: <strong>${plan.totalAttacks}</strong> • Trafienie: <strong>${plan.hitTarget}+</strong> • Obrona celu: <strong>D${target.defense}+ → ${plan.defenseTarget}+</strong> (AP ${plan.ap}${plan.coverBonus ? ', Cover +1' : ''})
         </div>
@@ -3956,8 +4080,10 @@ function renderPlaySidebar()         {
   const committedUnit = getCommittedActiveUnit();
   const playerObj = state.objectives.filter((o) => o.owner === 'player').length;
   const aiObj = state.objectives.filter((o) => o.owner === 'ai').length;
+  const readyPlayer = state.units.filter((u) => u.side === 'player' && u.activity === 'ready').length;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   const roundDone = canEndRound(state);
+  const aiBtnLockedByTurn = state.turnSide === 'player' && readyPlayer > 0;
 
   const renderList = (side                 ) =>
     state.units
@@ -4022,8 +4148,13 @@ function renderPlaySidebar()         {
         <span class="pill pill-ai">🔴 AI: ${aiObj}</span>
       </div>
       <div class="row">
-        <button class="btn btn-primary" data-action="run-ai" ${readyAi === 0 || committedUnit ? 'disabled' : ''} title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : ''}">
-          🤖 Wykonaj Ruch AI (${readyAi})
+        <button
+          class="btn btn-primary"
+          data-action="run-ai"
+          ${readyAi === 0 || committedUnit || aiBtnLockedByTurn ? 'disabled' : ''}
+          title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : aiBtnLockedByTurn ? 'Najpierw wykonaj aktywację swojej jednostki (Gracza)' : ''}"
+        >
+          🤖 ${aiBtnLockedByTurn ? `Ruch AI (teraz tura Gracza)` : `Wykonaj Ruch AI (${readyAi})`}
         </button>
         <button class="btn ${roundDone ? 'btn-success' : ''}" data-action="end-round" ${committedUnit ? 'disabled' : ''}>
           ⏭️ Zakończ Rundę
@@ -4661,6 +4792,7 @@ function handleAction(action        , el             )       {
       u.morale = 'normal';
       u.activity = 'activated';
       u.currentAction = 'hold';
+      if (u.side === 'player') state.turnSide = 'ai';
       addLog(u.side, `${u.name} odpoczywa (Hold) — zdejmuje status SHAKEN i kończy aktywację.`);
       saveState();
       renderApp();
@@ -4671,6 +4803,7 @@ function handleAction(action        , el             )       {
       if (!u || u.activity === 'activated' || u.activity === 'destroyed') return;
       pushUndo();
       u.activity = 'activated';
+      if (u.side === 'player') state.turnSide = 'ai';
       addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
@@ -4857,6 +4990,7 @@ function handleAction(action        , el             )       {
         state.selectedWeaponId = nextWeapon.id;
       } else if (attacker.side === 'ai') {
         attacker.activity = 'activated';
+        state.turnSide = 'player';
       }
       addLog(
         attacker.side,
@@ -4877,6 +5011,9 @@ function handleAction(action        , el             )       {
             ? `Trafienia: [${result.autoResolution.hitRolls.join(', ')}]`
             : undefined);
         addLog('ai', result.summary, details);
+        if (!result.needsManualRoll) {
+          state.turnSide = 'player';
+        }
       }
       saveState();
       renderApp();
