@@ -5,8 +5,17 @@ import {
   renderTabletopCanvas,
   screenToWorld,
 } from './canvas.ts';
-import { isSfxMuted, playExplosionSfx, playWeaponSfx, toggleSfxMuted } from './sfx.ts';
-import type { WeaponSfxStyle } from './sfx.ts';
+import {
+  isSfxMuted,
+  playDangerSfx,
+  playExplosionSfx,
+  playMoveSfx,
+  playObjectiveCaptureSfx,
+  playTransportSfx,
+  playWeaponSfx,
+  toggleSfxMuted,
+} from './sfx.ts';
+import type { MoveSfxProfile, WeaponSfxStyle } from './sfx.ts';
 import {
   createBootcampState,
   evaluateBootcampStep,
@@ -303,6 +312,38 @@ function runEffectsAnimationLoop(): void {
     }
   };
   effectsRafId = requestAnimationFrame(tick);
+}
+
+function classifyUnitMoveSfxProfile(unit: TabletopUnit): MoveSfxProfile {
+  const n = unit.name.toLowerCase();
+  if (
+    unitHasRule(unit, /\b(Flying|Aircraft)\b/i) ||
+    /\b(jetbik\w*|hover ?biker|speeder|gunship|dropship|fighter|plane|aircraft|winged|fury|furies|rapacious|drake|drone|spore)\b/i.test(n)
+  ) {
+    return 'fly';
+  }
+  if (
+    unit.transportCapacity !== null ||
+    /\b(tank|apc|truck|hovercraft|hover-?bus|vehicle|wagon|grinder|cannon ?wagon|altar|organ|artillery)\b/i.test(n)
+  ) {
+    return 'tank';
+  }
+  if (
+    /\b(walker|dreadnought|mech|titan|exo-?suit|oni|carnivo|toxico|burrower|great ?beast|avatar|rhino|loader|spider|mortar ?beast)\b/i.test(n) ||
+    (unit.models.some((m) => m.maxWounds >= 6) && !unitHasRule(unit, /\bHero\b/i))
+  ) {
+    return 'walker';
+  }
+  if (/\b(bikers?|bikes?|quadbikes?|trikes?|buggy|buggies|outriders?|monowheel)\b/i.test(n)) {
+    return 'bike';
+  }
+  if (/\b(cavalry|rough ?riders?|riders?|juggernauts?|hounds?|kentaur\w*|beast|cerberus)\b/i.test(n)) {
+    return 'cavalry';
+  }
+  if (unitHasRule(unit, /\bSlow\b/i) || /\b(zombies?|ultra|destroyers?|terminators?)\b/i.test(n)) {
+    return 'slow';
+  }
+  return 'infantry';
 }
 
 function classifyWeaponEffectStyle(weapon: WeaponProfile | undefined, isMelee: boolean): WeaponSfxStyle {
@@ -1701,6 +1742,7 @@ function attachCanvasEvents(): void {
           false,
           world,
         );
+        playTransportSfx(false);
         state.selectedUnitId = p.id;
         state.selectedWeaponId = getSortedUnitWeapons(p)[0]?.id ?? null;
         addLog(
@@ -1945,14 +1987,17 @@ function attachGlobalDragListeners(): void {
             maxMove,
             state.units,
           );
+          const movedDist = getUnitMaxMovedDistance(
+            movedUnit,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+          );
+          if (state.phase === 'play' && movedDist > 0.6) {
+            playMoveSfx(classifyUnitMoveSfxProfile(movedUnit));
+          }
           // OPR v3.6: Automatic Dangerous Terrain Test (or Unstable if moved > 6")
           if (state.phase === 'play' && !movedUnit.dangerousTestedThisActivation) {
-            const movedDist = getUnitMaxMovedDistance(
-              movedUnit,
-              state.terrains,
-              state.tableWidth,
-              state.tableHeight,
-            );
             const inDangerous = unitIsInTerrainTrait(movedUnit, state.terrains, 'dangerous');
             const triggeredUnstable =
               movedDist > 6.05 && unitIsInTerrainTrait(movedUnit, state.terrains, 'unstable');
@@ -1961,7 +2006,10 @@ function attachGlobalDragListeners(): void {
                 movedUnit,
                 inDangerous ? 'Dangerous Terrain' : 'Unstable Terrain (>6")',
               );
-              if (dRes) addLog(movedUnit.side, dRes.summary);
+              if (dRes) {
+                addLog(movedUnit.side, dRes.summary);
+                if (dRes.wounds > 0) playDangerSfx();
+              }
               if (movedUnit.activity === 'destroyed') {
                 movedUnit.pendingMelee = undefined;
                 movedUnit.consolidatePending = false;
@@ -2180,6 +2228,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!p || !tr || !canUnitEmbarkIn(p, tr, state.units, false)) return;
       pushUndo();
       embarkUnitInTransport(p, tr);
+      playTransportSfx(true);
       saveState();
       renderApp();
       return;
@@ -2190,6 +2239,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!p || !tr) return;
       pushUndo();
       disembarkUnitFromTransport(p, tr, state.terrains, state.tableWidth, state.tableHeight, state.units, true);
+      playTransportSfx(false);
       p.disembarkLimit = undefined;
       saveState();
       renderApp();
@@ -2212,6 +2262,7 @@ function handleAction(action: string, el: HTMLElement): void {
       if (p.side === 'player' && isPlayerTurnLocked()) return;
       pushUndo();
       embarkUnitInTransport(p, tr);
+      playTransportSfx(true);
       p.activity = 'activated';
       state.turnSide = p.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
@@ -2944,11 +2995,12 @@ function handleAction(action: string, el: HTMLElement): void {
           };
 
           if (movedDist > 0.35 && animModels.length > 0) {
+            playMoveSfx(classifyUnitMoveSfxProfile(aiUnit));
             activeMoveAnim = {
               models: animModels,
               waypoints: result.movedPath.length >= 2 ? result.movedPath : [],
               createdAt: performance.now(),
-              durationMs: Math.min(720, Math.max(420, Math.round(movedDist * 55))),
+              durationMs: Math.min(920, Math.max(540, Math.round(movedDist * 65))),
               onComplete: fireAiCombatVfx,
             };
             runEffectsAnimationLoop();
@@ -3271,8 +3323,23 @@ function applyBootcampHighlights(): void {
   }
 }
 
+const prevObjectiveOwners = new Map<number, string>();
+
 function renderApp(): void {
   syncBootcampBeforeRender();
+  if (state.phase === 'play') {
+    let capturedBy: 'player' | 'ai' | null = null;
+    for (const o of state.objectives) {
+      const prev = prevObjectiveOwners.get(o.id);
+      if (prev && prev !== o.owner && (o.owner === 'player' || o.owner === 'ai')) {
+        capturedBy = o.owner;
+      }
+      prevObjectiveOwners.set(o.id, o.owner);
+    }
+    if (capturedBy) playObjectiveCaptureSfx(capturedBy === 'player');
+  } else {
+    prevObjectiveOwners.clear();
+  }
   const root = document.getElementById('app');
   if (!root) return;
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
