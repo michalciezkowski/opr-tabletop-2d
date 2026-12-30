@@ -113,6 +113,10 @@ html, body {
   height: 100%;
   display: block;
   cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 #tabletop-canvas.is-measuring { cursor: crosshair; }
 #tabletop-canvas:active { cursor: grabbing; }

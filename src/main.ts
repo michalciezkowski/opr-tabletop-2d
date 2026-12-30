@@ -1248,6 +1248,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
 function isPlayerTurnLocked(): boolean {
   if (state.phase !== 'play') return false;
   if (state.gameOver) return true;
+  if (getCommittedActiveUnit()) return false;
   const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
   return state.turnSide === 'ai' && readyAi > 0;
 }
@@ -1599,7 +1600,7 @@ function renderTabletopShell(): string {
           <span>${
             pendingDisembark
               ? '🚪 TRYB WYSIADANIA: Kliknij punkt na mapie w promieniu 6" od transportu, aby wysadzić oddział • Esc = Anuluj'
-              : 'LPM: przeciągnij oddział / teren • Shift+LPM: 1 model • PPM / Środkowy: przesuń kamerę • Kółko: zoom'
+              : 'LPM / 1 palec: przesuń oddział • Shift+LPM: 1 model • PPM / 2 palce: kamera i zoom • Kółko: zoom'
           }</span>
         </div>
       </div>
@@ -1786,6 +1787,106 @@ function attachCanvasEvents(): void {
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     zoom = Math.max(0.6, Math.min(3.5, zoom * factor));
     redrawCanvas();
+  });
+
+  // Full Touch / iPadOS support: 1 finger = drag/tap, 2 fingers = pinch-to-zoom + camera pan
+  let pinchLastDist = 0;
+  let pinchLastMid: Vec2 | null = null;
+  let touchDraggingSingle = false;
+
+  canvas.addEventListener(
+    'touchstart',
+    (e) => {
+      e.preventDefault();
+      if (e.touches.length === 2) {
+        if (touchDraggingSingle) {
+          touchDraggingSingle = false;
+          dragKind = 'none';
+        }
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        pinchLastDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        pinchLastMid = { x: (t0.clientX + t1.clientX) / 2, y: (t0.clientY + t1.clientY) / 2 };
+        return;
+      }
+      if (e.touches.length === 1) {
+        pinchLastDist = 0;
+        pinchLastMid = null;
+        touchDraggingSingle = true;
+        const t = e.touches[0];
+        canvas.dispatchEvent(
+          new MouseEvent('mousedown', {
+            clientX: t.clientX,
+            clientY: t.clientY,
+            button: 0,
+            bubbles: true,
+          }),
+        );
+      }
+    },
+    { passive: false },
+  );
+
+  canvas.addEventListener(
+    'touchmove',
+    (e) => {
+      e.preventDefault();
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const mid = { x: (t0.clientX + t1.clientX) / 2, y: (t0.clientY + t1.clientY) / 2 };
+        if (pinchLastDist > 8 && dist > 8) {
+          const factor = dist / pinchLastDist;
+          zoom = Math.max(0.6, Math.min(3.5, zoom * factor));
+        }
+        if (pinchLastMid) {
+          panX += mid.x - pinchLastMid.x;
+          panY += mid.y - pinchLastMid.y;
+        }
+        pinchLastDist = dist;
+        pinchLastMid = mid;
+        redrawCanvas();
+        return;
+      }
+      if (e.touches.length === 1 && touchDraggingSingle) {
+        const t = e.touches[0];
+        canvas.dispatchEvent(
+          new MouseEvent('mousemove', {
+            clientX: t.clientX,
+            clientY: t.clientY,
+            button: 0,
+            bubbles: true,
+          }),
+        );
+      }
+    },
+    { passive: false },
+  );
+
+  canvas.addEventListener(
+    'touchend',
+    (e) => {
+      e.preventDefault();
+      if (e.touches.length < 2) {
+        pinchLastDist = 0;
+        pinchLastMid = null;
+      }
+      if (e.touches.length === 0 && touchDraggingSingle) {
+        touchDraggingSingle = false;
+        window.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
+      }
+    },
+    { passive: false },
+  );
+
+  canvas.addEventListener('touchcancel', () => {
+    pinchLastDist = 0;
+    pinchLastMid = null;
+    if (touchDraggingSingle) {
+      touchDraggingSingle = false;
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
+    }
   });
 
   canvas.addEventListener('mousedown', (e) => {
@@ -2795,6 +2896,7 @@ function handleAction(action: string, el: HTMLElement): void {
       u.usedWeaponIds = [];
       u.attackKindUsed = null;
       u.pendingMelee = undefined;
+      state.turnSide = u.side;
       addLog('system', `Odblokowano ${u.name} (korekcja ręczna).`);
       saveState();
       renderApp();
