@@ -125,6 +125,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'dark_drop_pod',
   'dark_fighter',
   'dark_gunship',
+  // 10A: Daemons of War — Infantry, Hounds, Furies, Cavalry, Spawn & Harbingers
+  'daemon_harbinger',
+  'daemon_ascended',
+  'daemon_warrior',
+  'daemon_whip',
+  'daemon_fury',
+  'daemon_hound',
+  'daemon_juggernaut',
+  'daemon_spawn',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

@@ -82,7 +82,15 @@ export type MiniatureSpriteKey =
   | 'dark_heavy_tank'
   | 'dark_drop_pod'
   | 'dark_fighter'
-  | 'dark_gunship';
+  | 'dark_gunship'
+  | 'daemon_harbinger'
+  | 'daemon_ascended'
+  | 'daemon_warrior'
+  | 'daemon_whip'
+  | 'daemon_fury'
+  | 'daemon_hound'
+  | 'daemon_juggernaut'
+  | 'daemon_spawn';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -243,6 +251,23 @@ export function classifyMiniatureSpriteKey(
     return 'dark_brother';
   }
 
+  // Faction-specific sprites: Daemons of War (Blood / War Daemons)
+  const isDaemonWar =
+    /\b(daemons?|war ?warriors?|war ?harbingers?|ascended|bloodletters?|blood ?riders?|juggernauts?|war ?hounds?|flesh ?hounds?|war ?furies|furies|war ?spawn|chaos ?spawn|bloodthirster|skull ?cannon|blood ?throne|soul ?grinder|khorne|hellhound)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Warbound|Daemon)\b/i);
+  if (isDaemonWar) {
+    if (/\b(ascended|daemon ?prince|avatar|greater ?daemon|bloodthirster)\b/i.test(n)) return 'daemon_ascended';
+    if (/\b(spawn|beast|fiend|mutant)\b/i.test(n)) return 'daemon_spawn';
+    if (/\b(juggernauts?|blood ?riders?|crushers?|chariot|cavalry|riders?)\b/i.test(n) || isBiker) {
+      return 'daemon_juggernaut';
+    }
+    if (/\b(hounds?|dogs?|beasts?)\b/i.test(n)) return 'daemon_hound';
+    if (/\b(furies|harpies|winged)\b/i.test(n) || isFlying) return 'daemon_fury';
+    if (/\b(whip|lash|herald|champion|executioner|slayer)\b/i.test(n)) return 'daemon_whip';
+    if (isHero || /\b(harbinger|lord|master|chosen)\b/i.test(n)) return 'daemon_harbinger';
+    return 'daemon_warrior';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -325,7 +350,9 @@ export function drawStandeeMiniature25d(
     key === 'dark_assault' ||
     key === 'dark_speeder' ||
     key === 'dark_fighter' ||
-    key === 'dark_gunship';
+    key === 'dark_gunship' ||
+    key === 'daemon_ascended' ||
+    key === 'daemon_fury';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -361,7 +388,8 @@ export function drawStandeeMiniature25d(
     key === 'dark_heavy_tank' ||
     key === 'dark_drop_pod' ||
     key === 'dark_fighter' ||
-    key === 'dark_gunship';
+    key === 'dark_gunship' ||
+    key === 'daemon_juggernaut';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -394,6 +422,9 @@ export function drawStandeeMiniature25d(
     key === 'dark_drop_pod' ||
     key === 'dark_fighter' ||
     key === 'dark_gunship' ||
+    key === 'daemon_ascended' ||
+    key === 'daemon_juggernaut' ||
+    key === 'daemon_spawn' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -410,7 +441,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger'
         ? 2.75
         : isVehicle
           ? 2.25
