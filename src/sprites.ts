@@ -218,7 +218,15 @@ export type MiniatureSpriteKey =
   | 'hive_shooter_grunt'
   | 'hive_spores'
   | 'hive_swarm'
-  | 'hive_warrior';
+  | 'hive_warrior'
+  | 'hive_synapse'
+  | 'hive_leaper'
+  | 'hive_carrier'
+  | 'hive_mortar_beast'
+  | 'hive_carnivorex'
+  | 'hive_burrower'
+  | 'hive_titan'
+  | 'hive_rapacious';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -593,6 +601,14 @@ export function classifyMiniatureSpriteKey(
     /\b(hive ?lord|prime ?warrior|snatcher ?lord|assault ?grunts?|shooter ?grunts?|grunts?|spores?|hive ?swarms?|hive ?warriors?|hive ?guardians?|tyranids?|termagants?|hormagaunts?|carnivo-?rex|toxico-?rex|burrower|hive ?titan|synapse ?beast|venom ?beast|shadow ?leaper|mortar ?beast|flamer ?beast|rapacious ?beast|carrier ?spore|alien ?hive)\b/i.test(n) ||
     unitHasRule(unit, /\b(Hive Mind|No Retreat)\b/i);
   if (isAlienHive) {
+    if (/\b(hive ?titan|bio-?titan|hierophant|titan)\b/i.test(n)) return 'hive_titan';
+    if (/\b(rapacious|dragon|harpy|crone|aircraft|flyer)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'hive_rapacious';
+    if (/\b(burrower|trygon|mawloc|worm|serpent)\b/i.test(n)) return 'hive_burrower';
+    if (/\b(carnivo-?rex|toxico-?rex|carnifex|rex|juggernaut)\b/i.test(n)) return 'hive_carnivorex';
+    if (/\b(mortar ?beast|flamer ?beast|biovore|exocrine|pyrovore|artillery)\b/i.test(n)) return 'hive_mortar_beast';
+    if (/\b(carrier ?spore|invasion ?carrier|tyrannocyte|drop ?pod)\b/i.test(n) || unit.transportCapacity !== null) return 'hive_carrier';
+    if (/\b(synapse|venom ?beast|zoanthrope|venomthrope|psychic|brain)\b/i.test(n)) return 'hive_synapse';
+    if (/\b(shadow ?leaper|leaper|hunter|lictor|mantis)\b/i.test(n)) return 'hive_leaper';
     if (/\b(hive ?lord|tyrant|swarmlord)\b/i.test(n)) return 'hive_lord';
     if (/\b(snatcher ?lord|broodlord|stalker)\b/i.test(n)) return 'hive_snatcher_lord';
     if (/\b(prime|alpha)\b/i.test(n) || isHero) return 'hive_prime';
@@ -709,7 +725,9 @@ export function drawStandeeMiniature25d(
     key === 'bro_fighter' ||
     key === 'bro_gunship' ||
     key === 'hive_lord' ||
-    key === 'hive_spores';
+    key === 'hive_spores' ||
+    key === 'hive_synapse' ||
+    key === 'hive_rapacious';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -786,7 +804,9 @@ export function drawStandeeMiniature25d(
     key === 'bro_fighter' ||
     key === 'bro_gunship' ||
     key === 'hive_lord' ||
-    key === 'hive_spores';
+    key === 'hive_spores' ||
+    key === 'hive_synapse' ||
+    key === 'hive_rapacious';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -885,6 +905,13 @@ export function drawStandeeMiniature25d(
     key === 'hive_prime' ||
     key === 'hive_snatcher_lord' ||
     key === 'hive_warrior' ||
+    key === 'hive_synapse' ||
+    key === 'hive_leaper' ||
+    key === 'hive_carrier' ||
+    key === 'hive_mortar_beast' ||
+    key === 'hive_carnivorex' ||
+    key === 'hive_burrower' ||
+    key === 'hive_rapacious' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -901,7 +928,8 @@ export function drawStandeeMiniature25d(
     key === 'daemon_titan' ||
     key === 'daemon_avatar' ||
     key === 'dynasty_titan' ||
-    key === 'inf_great_beast';
+    key === 'inf_great_beast' ||
+    key === 'hive_titan';
 
   // Scale standee height cleanly relative to base radius
   const heightMult = isTitan

@@ -428,6 +428,48 @@ Hydraulic Fists (A6, AP(3))
 Anti-Grav Battle Tank [1] Q3+ D2+ | 210pts | Fast, Impact(6), Tough(12)
 Turret Battle Cannon (36", A2, AP(2), Blast(3)), Twin Hull Shredders (18", A4, Rending)`,
   },
+  {
+    id: 'alien_hives',
+    name: 'Alien Hives',
+    skirmish: `++ Alien Hives - Firefight Demo [GFF 300pts] [6 Units] ++
+
+Prime Warrior [1] Q3+ D3+ | 75pts | Hero, Tough(3), Strider
+Twin Rending Claws (A4, AP(2), Rending)
+
+Shooter Grunts [3] Q5+ D5+ | 40pts | Strider
+3x Spine-Rifle (18", A2), 3x Claws (A1)
+
+Assault Grunts [3] Q5+ D5+ | 40pts | Fast, Strider
+3x Scythe Talons (A2, AP(1))
+
+Hive Warrior [1] Q4+ D3+ | 55pts | Tough(3), Strider
+Bio-Cannon (24", A2, AP(1), Poison), Shield Bash (A2)
+
+Shadow Leaper [1] Q3+ D4+ | 55pts | Fast, Scout, Stealth, Strider
+Mantis Scything Blades (A4, AP(2))
+
+Synapse Beast [1] Q4+ D4+ | 35pts | Flying, Caster(2)
+Psychic Blast (18", A1, AP(2), Blast(3)), Toxin Whips (A2, Poison)`,
+    full: `++ Alien Hives - Full Scale Demo [GF 1000pts] [6 Units] ++
+
+Assault Grunts [5] Q5+ D5+ | 95pts | Fast, Strider
+5x Scythe Talons (A2, AP(1))
+
+Hive Warriors [3] Q4+ D3+ | 155pts | Tough(3), Strider
+3x Bio-Cannon (24", A2, AP(1), Poison), 3x Claws (A2, AP(1))
+
+Hive Lord [1] Q3+ D2+ | 195pts | Hero, Flying, Fear(2), Tough(9)
+Four Bone Swords (A6, AP(2), Rending), Bio-Plasma Scream (12", A2, AP(2))
+
+Mortar Beast [1] Q4+ D2+ | 165pts | Tough(9), Relentless
+Dorsal Bio-Mortar (36", A2, AP(2), Blast(3), Indirect), Claws (A2)
+
+Carnivo-Rex [1] Q3+ D2+ | 190pts | Fear(2), Impact(6), Tough(12)
+Colossal Smashing Claws (A6, AP(3))
+
+Rapacious Beast [1] Q3+ D3+ | 200pts | Flying, Fast, Fear(2), Tough(9)
+Toxic Dragon Breath (18", A2, AP(2), Blast(3), Poison), Swooping Talons (A4, AP(2))`,
+  },
 ];
 
 export interface RandomDemoPair {

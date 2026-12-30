@@ -278,6 +278,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'hive_spores',
   'hive_swarm',
   'hive_warrior',
+  // 11B: Alien Hives — Synapse, Leaper, Carrier Spore, Mortar Beast, Carnivo-Rex, Burrower, Titan & Rapacious Beast
+  'hive_synapse',
+  'hive_leaper',
+  'hive_carrier',
+  'hive_mortar_beast',
+  'hive_carnivorex',
+  'hive_burrower',
+  'hive_titan',
+  'hive_rapacious',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
