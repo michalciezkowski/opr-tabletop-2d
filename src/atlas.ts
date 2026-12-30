@@ -215,6 +215,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'inf_buggy',
   'inf_tank',
   'inf_gunship',
+  // 8A: Rebel Guerrillas — Multi-Species Heroes, Ursid, Locust, Iguanoid, Kentaur & Simians
+  'rebel_squamatian',
+  'rebel_simian_champ',
+  'rebel_leader',
+  'rebel_ursid',
+  'rebel_locust',
+  'rebel_iguanoid',
+  'rebel_kentaur',
+  'rebel_simian_shock',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

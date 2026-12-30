@@ -162,7 +162,15 @@ export type MiniatureSpriteKey =
   | 'inf_great_beast'
   | 'inf_buggy'
   | 'inf_tank'
-  | 'inf_gunship';
+  | 'inf_gunship'
+  | 'rebel_squamatian'
+  | 'rebel_simian_champ'
+  | 'rebel_leader'
+  | 'rebel_ursid'
+  | 'rebel_locust'
+  | 'rebel_iguanoid'
+  | 'rebel_kentaur'
+  | 'rebel_simian_shock';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -448,6 +456,20 @@ export function classifyMiniatureSpriteKey(
     return 'inf_zombie';
   }
 
+  // Faction-specific sprites: Rebel Guerrillas (Multi-Species Alien Freedom Fighters)
+  const isRebel =
+    /\b(rebel|guerrilla|squamatian|simian|ursid|locust|iguanoid|kentaur\w*|rhinoker\w*|rebel ?leader|rebel ?dropship|transport ?hovercraft|anti-?grav ?battle ?tank)\b/i.test(n);
+  if (isRebel) {
+    if (/\b(simian.*champ\w*|simian.*hero|gorilla.*champ)\b/i.test(n) || (isHero && /\bsimian\b/i.test(n))) return 'rebel_simian_champ';
+    if (/\b(simian|ape|gorilla)\b/i.test(n)) return 'rebel_simian_shock';
+    if (/\b(squamatian|lizard|reptil\w*)\b/i.test(n)) return 'rebel_squamatian';
+    if (/\b(kentaur\w*|centaur|cavalry)\b/i.test(n)) return 'rebel_kentaur';
+    if (/\b(iguanoid|chameleon|sniper|marksman)\b/i.test(n)) return 'rebel_iguanoid';
+    if (/\b(locust|striker|insect\w*|winged)\b/i.test(n) || isFlying) return 'rebel_locust';
+    if (isHero || /\b(leader|commander|veteran|hero)\b/i.test(n)) return 'rebel_leader';
+    return 'rebel_ursid';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -541,7 +563,8 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_fighter' ||
     key === 'inq_psyker' ||
     key === 'inf_gunship' ||
-    key === 'inf_swarm';
+    key === 'inf_swarm' ||
+    key === 'rebel_locust';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -594,7 +617,8 @@ export function drawStandeeMiniature25d(
     key === 'cult_tank' ||
     key === 'inf_buggy' ||
     key === 'inf_tank' ||
-    key === 'inf_gunship';
+    key === 'inf_gunship' ||
+    key === 'rebel_kentaur';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -664,6 +688,9 @@ export function drawStandeeMiniature25d(
     key === 'inf_buggy' ||
     key === 'inf_tank' ||
     key === 'inf_gunship' ||
+    key === 'rebel_simian_champ' ||
+    key === 'rebel_simian_shock' ||
+    key === 'rebel_kentaur' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -687,7 +714,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader' || key === 'rebel_leader' || key === 'rebel_squamatian'
         ? 2.75
         : isVehicle
           ? 2.25
