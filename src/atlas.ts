@@ -224,6 +224,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'rebel_iguanoid',
   'rebel_kentaur',
   'rebel_simian_shock',
+  // 8B: Rebel Guerrillas — Bikes, Guard, Jetbiker, Rhino Brute, Hovercraft, Tank & Dropship
+  'rebel_simian_biker',
+  'rebel_squamatian_guard',
+  'rebel_jetbiker',
+  'rebel_rhino',
+  'rebel_attack_bike',
+  'rebel_hovercraft',
+  'rebel_tank',
+  'rebel_dropship',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

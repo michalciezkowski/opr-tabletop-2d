@@ -170,7 +170,15 @@ export type MiniatureSpriteKey =
   | 'rebel_locust'
   | 'rebel_iguanoid'
   | 'rebel_kentaur'
-  | 'rebel_simian_shock';
+  | 'rebel_simian_shock'
+  | 'rebel_simian_biker'
+  | 'rebel_squamatian_guard'
+  | 'rebel_jetbiker'
+  | 'rebel_rhino'
+  | 'rebel_attack_bike'
+  | 'rebel_hovercraft'
+  | 'rebel_tank'
+  | 'rebel_dropship';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -460,8 +468,16 @@ export function classifyMiniatureSpriteKey(
   const isRebel =
     /\b(rebel|guerrilla|squamatian|simian|ursid|locust|iguanoid|kentaur\w*|rhinoker\w*|rebel ?leader|rebel ?dropship|transport ?hovercraft|anti-?grav ?battle ?tank)\b/i.test(n);
   if (isRebel) {
+    if (/\b(dropship|gunship|aircraft|flyer|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'rebel_dropship';
+    if (/\b(hovercraft|apc|transport)\b/i.test(n) || unit.transportCapacity !== null) return 'rebel_hovercraft';
+    if (isTank || /\b(battle ?tank|anti-?grav.*tank|tank)\b/i.test(n)) return 'rebel_tank';
+    if (/\b(rhinoker\w*|rhino|juggernaut|brute)\b/i.test(n) || isWalker) return 'rebel_rhino';
+    if (/\b(attack ?bike|trike|scythe)\b/i.test(n)) return 'rebel_attack_bike';
+    if (/\b(jetbik\w*|hover ?bike|speeder)\b/i.test(n)) return 'rebel_jetbiker';
+    if (isBiker || /\b(simian.*biker|bikers?)\b/i.test(n)) return 'rebel_simian_biker';
     if (/\b(simian.*champ\w*|simian.*hero|gorilla.*champ)\b/i.test(n) || (isHero && /\bsimian\b/i.test(n))) return 'rebel_simian_champ';
     if (/\b(simian|ape|gorilla)\b/i.test(n)) return 'rebel_simian_shock';
+    if (/\b(squamatian.*guard|royal ?guard|bodyguard)\b/i.test(n)) return 'rebel_squamatian_guard';
     if (/\b(squamatian|lizard|reptil\w*)\b/i.test(n)) return 'rebel_squamatian';
     if (/\b(kentaur\w*|centaur|cavalry)\b/i.test(n)) return 'rebel_kentaur';
     if (/\b(iguanoid|chameleon|sniper|marksman)\b/i.test(n)) return 'rebel_iguanoid';
@@ -564,7 +580,9 @@ export function drawStandeeMiniature25d(
     key === 'inq_psyker' ||
     key === 'inf_gunship' ||
     key === 'inf_swarm' ||
-    key === 'rebel_locust';
+    key === 'rebel_locust' ||
+    key === 'rebel_jetbiker' ||
+    key === 'rebel_dropship';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -618,7 +636,13 @@ export function drawStandeeMiniature25d(
     key === 'inf_buggy' ||
     key === 'inf_tank' ||
     key === 'inf_gunship' ||
-    key === 'rebel_kentaur';
+    key === 'rebel_kentaur' ||
+    key === 'rebel_simian_biker' ||
+    key === 'rebel_jetbiker' ||
+    key === 'rebel_attack_bike' ||
+    key === 'rebel_hovercraft' ||
+    key === 'rebel_tank' ||
+    key === 'rebel_dropship';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -691,6 +715,11 @@ export function drawStandeeMiniature25d(
     key === 'rebel_simian_champ' ||
     key === 'rebel_simian_shock' ||
     key === 'rebel_kentaur' ||
+    key === 'rebel_rhino' ||
+    key === 'rebel_attack_bike' ||
+    key === 'rebel_hovercraft' ||
+    key === 'rebel_tank' ||
+    key === 'rebel_dropship' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
