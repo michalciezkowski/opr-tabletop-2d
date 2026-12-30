@@ -302,7 +302,8 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Human Defense Force (HDF / Imperial Guard)
   const isHdf =
-    /\b(company leader|commissar|infantry squad|conscripts?|storm ?troopers?|kasrkin|weapon teams?|heavy weapons?|ogres?|ogryns?|bullgryns?|rough riders?|field artillery|field gun|guardsm[ae]n|hdf|light walker|sentinel|chimera|taurox|valkyrie|leman russ|baneblade|basilisk|hellhound|artillery tank|super-?heavy tank|support vehicle|light gunship|heavy gunship)\b/i.test(n) ||
+    (!/\binfected\b/i.test(n) &&
+      /\b(company leader|commissar|infantry squad|conscripts?|storm ?troopers?|sniper ?troopers?|kasrkin|weapon teams?|heavy weapons?|ogres?|ogryns?|bullgryns?|rough riders?|field artillery|field gun|guardsm[ae]n|hdf|light walker|sentinel|chimera|taurox|valkyrie|leman russ|baneblade|basilisk|hellhound|military ?apc|attack ?flame ?tank|main ?battle ?tank|artillery tank|super-?heavy tank|support vehicle|light gunship|heavy gunship)\b/i.test(n)) ||
     unitHasRule(unit, /\b(Hold the Line|Take Aim|Double Time|Get Back in the Fight)\b/i);
   if (isHdf) {
     if (/\b(super-?heavy|baneblade|shadowsword|titan)\b/i.test(n)) return 'hdf_superheavy_tank';
@@ -319,7 +320,7 @@ export function classifyMiniatureSpriteKey(
     if (/\b(field artillery|field gun|howitzer|ordnance|mortar team|artillery)\b/i.test(n) || unitHasRule(unit, /\bArtillery\b/i)) {
       return 'hdf_artillery';
     }
-    if (/\b(support vehicle|flamer tank|hellhound|inferno)\b/i.test(n)) return 'hdf_flamer_tank';
+    if (/\b(support vehicle|flamer? tank|hellhound|inferno)\b/i.test(n)) return 'hdf_flamer_tank';
     if (/\b(apc|chimera|taurox|truck)\b/i.test(n) || unit.transportCapacity !== null) return 'hdf_apc';
     if (isTank || /\b(battle tank|leman russ|tank)\b/i.test(n)) return 'hdf_battle_tank';
     if (isWalker || /\b(light walker|sentinel|walker)\b/i.test(n)) return 'hdf_walker';
@@ -386,12 +387,12 @@ export function classifyMiniatureSpriteKey(
     if (/\b(brute|golem|giant|hulk|crusher ?beast)\b/i.test(n)) return 'daemon_brute';
     if (/\b(ascended|daemon ?prince)\b/i.test(n)) return 'daemon_ascended';
     if (/\b(spawn|mutant)\b/i.test(n)) return 'daemon_spawn';
+    if (/\b(hounds?|dogs?|beasts?)\b/i.test(n)) return 'daemon_hound';
     if (/\b(juggernauts?|blood ?riders?|crushers?|cavalry|riders?)\b/i.test(n) || isBiker) {
       return 'daemon_juggernaut';
     }
-    if (/\b(hounds?|dogs?|beasts?)\b/i.test(n)) return 'daemon_hound';
     if (/\b(furies|harpies|winged)\b/i.test(n) || isFlying) return 'daemon_fury';
-    if (/\b(whip|lash|herald|champion|executioner|slayer)\b/i.test(n)) return 'daemon_whip';
+    if (/\b(whip\w*|lash\w*|herald|champion|executioner|slayer)\b/i.test(n)) return 'daemon_whip';
     if (isHero || /\b(harbinger|lord|master|chosen)\b/i.test(n)) return 'daemon_harbinger';
     return 'daemon_warrior';
   }
@@ -423,7 +424,7 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Human Inquisition (Inquisitors, Enforcers, Assassins, Retinue & Vehicles)
   const isInquisition =
-    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?|flagellants?|arco-?flagellants?|servitors?|preachers?|confessors?|chem-?tank)\b/i.test(n);
+    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|sanctioned ?psyker|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?|flagellants?|arco-?flagellants?|servitors?|preachers?|confessors?|chem-?tank)\b/i.test(n);
   if (isInquisition) {
     if (/\b(chem-?tank|battle ?tank|tank)\b/i.test(n) || (isTank && unit.transportCapacity === null)) return 'inq_chem_tank';
     if (/\b(apc|transport|immolator|chimera)\b/i.test(n) || unit.transportCapacity !== null) return 'inq_apc';
@@ -452,15 +453,15 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Soul-Snatcher Cults (Underground Alien-Hybrid Mining Cult)
   const isSoulSnatcher =
-    /\b(soul-?snatch\w*|neophytes?|cult ?leader|cult ?hitman|supreme ?leader|patriarch|magus|primus|kelermorph|sanctus|aberrants?|abominant|acolytes? ?hybrid|hybrid ?acolytes?|metamorphs?|jackals?|mining ?cult|mutant ?brute|brute ?champion|minions?|grinder ?truck|goliath|rockgrinder|ridgerunner)\b/i.test(n) ||
+    /\b(soul-?snatch\w*|neophytes?|cult ?leader|cult ?hitman|cult ?apc|cult ?battle ?tank|supreme ?leader|patriarch|magus|primus|kelermorph|sanctus|aberrants?|abominant|acolytes? ?hybrid|hybrid ?acolytes?|metamorphs?|jackals?|mining ?cult|mining ?walker|mining ?truck|mutant ?brute|brute ?champion|minions?|grinder|goliath|rockgrinder|ridgerunner)\b/i.test(n) ||
     unitHasRule(unit, /\b(Cult Ambush|Tunneling)\b/i);
   if (isSoulSnatcher) {
     if (/\b(grinder|mining ?truck|rockgrinder|goliath|drill)\b/i.test(n)) return 'cult_grinder';
     if (/\b(support ?vehicle|ridgerunner|survey|radar|mortar ?truck)\b/i.test(n)) return 'cult_support_truck';
     if (/\b(apc|transport)\b/i.test(n) || unit.transportCapacity !== null) return 'cult_apc';
     if (isTank || /\b(battle ?tank|tank)\b/i.test(n)) return 'cult_tank';
-    if (isWalker || /\b(light ?walker|walker|sentinel)\b/i.test(n)) return 'cult_walker';
-    if (/\b(quadbike|quad|wolfquad|atv|trike)\b/i.test(n)) return 'cult_quadbike';
+    if (isWalker || /\b(light ?walker|mining ?walker|walker|sentinel)\b/i.test(n)) return 'cult_walker';
+    if (/\b(quadbikes?|quads?|wolfquads?|atv|trikes?)\b/i.test(n)) return 'cult_quadbike';
     if (/\b(weapon ?team|heavy ?weapon|laser ?team|mining ?laser)\b/i.test(n)) return 'cult_weapon_team';
     if (/\b(supreme ?leader|patriarch|broodlord|alpha)\b/i.test(n)) return 'cult_patriarch';
     if (/\b(brute ?champion|abominant|overseer)\b/i.test(n)) return 'cult_champion';
@@ -475,7 +476,7 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Infected Colonies (Parasitic Bio-Horror Mutants)
   const isInfected =
-    /\b(infected|zombies?|runners?|bug-?hounds?|bug-?swarms?|ravens?|hybrid ?elites?|hybrid ?warriors?|superior ?infected|colon\w* ?infected|plague ?colonists?|harvester ?walker)\b/i.test(n) ||
+    /\b(infected|zombies?|runners?|bug-?hounds?|bug-?swarms?|ravens?|hybrid ?elites?|hybrid ?warriors?|superior ?infected|colon\w* ?infected|plague ?colonists?|harvester ?walker|recon ?buggy|destroyer ?tank)\b/i.test(n) ||
     unitHasRule(unit, /\b(Undead|Infection|Infected)\b/i);
   if (isInfected) {
     if (/\b(gunship|skimmer|harvester|aircraft|flyer|dropship)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'inf_gunship';
@@ -502,8 +503,9 @@ export function classifyMiniatureSpriteKey(
   if (isRebel) {
     if (/\b(dropship|gunship|aircraft|flyer|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'rebel_dropship';
     if (/\b(hovercraft|apc|transport)\b/i.test(n) || unit.transportCapacity !== null) return 'rebel_hovercraft';
-    if (isTank || /\b(battle ?tank|anti-?grav.*tank|tank)\b/i.test(n)) return 'rebel_tank';
     if (/\b(rhinoker\w*|rhino|juggernaut|brute)\b/i.test(n) || isWalker) return 'rebel_rhino';
+    if (isTank || /\b(battle ?tank|anti-?grav.*tank|tank)\b/i.test(n)) return 'rebel_tank';
+    if (/\b(kentaur\w*|centaur|cavalry)\b/i.test(n)) return 'rebel_kentaur';
     if (/\b(attack ?bike|trike|scythe)\b/i.test(n)) return 'rebel_attack_bike';
     if (/\b(jetbik\w*|hover ?bike|speeder)\b/i.test(n)) return 'rebel_jetbiker';
     if (isBiker || /\b(simian.*biker|bikers?)\b/i.test(n)) return 'rebel_simian_biker';
@@ -511,7 +513,6 @@ export function classifyMiniatureSpriteKey(
     if (/\b(simian|ape|gorilla)\b/i.test(n)) return 'rebel_simian_shock';
     if (/\b(squamatian.*guard|royal ?guard|bodyguard)\b/i.test(n)) return 'rebel_squamatian_guard';
     if (/\b(squamatian|lizard|reptil\w*)\b/i.test(n)) return 'rebel_squamatian';
-    if (/\b(kentaur\w*|centaur|cavalry)\b/i.test(n)) return 'rebel_kentaur';
     if (/\b(iguanoid|chameleon|sniper|marksman)\b/i.test(n)) return 'rebel_iguanoid';
     if (/\b(locust|striker|insect\w*|winged)\b/i.test(n) || isFlying) return 'rebel_locust';
     if (isHero || /\b(leader|commander|veteran|hero)\b/i.test(n)) return 'rebel_leader';

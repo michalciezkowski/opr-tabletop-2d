@@ -71,6 +71,7 @@ import {
   DEMO_FULL_PLAYER,
   DEMO_SKIRMISH_AI,
   DEMO_SKIRMISH_PLAYER,
+  pickRandomDemoPair,
 } from './presets.ts';
 import { APP_STYLES } from './styles.ts';
 import {
@@ -1991,18 +1992,30 @@ function syncSetupTextareas(): void {
   if (aEl) state.aiRosterRaw = aEl.value;
 }
 
+let lastDemoPairKey = '';
+
 function handleAction(action: string, el: HTMLElement): void {
   switch (action) {
     case 'load-demo-skirmish': {
+      const pair = pickRandomDemoPair('skirmish', lastDemoPairKey);
+      lastDemoPairKey = pair.pairKey;
       state = createInitialState('skirmish');
+      state.playerRosterRaw = pair.playerRoster;
+      state.aiRosterRaw = pair.aiRoster;
       saveState();
       renderApp();
+      showToast(`🎲 Demo Skirmish (300 pts): ${pair.playerName} vs ${pair.aiName}`);
       return;
     }
     case 'load-demo-full': {
+      const pair = pickRandomDemoPair('full', lastDemoPairKey);
+      lastDemoPairKey = pair.pairKey;
       state = createInitialState('full');
+      state.playerRosterRaw = pair.playerRoster;
+      state.aiRosterRaw = pair.aiRoster;
       saveState();
       renderApp();
+      showToast(`🎲 Demo Pełna Skala (1000 pts): ${pair.playerName} vs ${pair.aiName}`);
       return;
     }
     case 'set-scale': {
