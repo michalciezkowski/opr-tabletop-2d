@@ -170,6 +170,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'inq_sniper',
   'inq_assassin',
   'inq_trooper',
+  // 3B: Human Inquisition — Preacher, Gunner, Flagellant, Servitor, Blade Assassin, Walker & Tanks
+  'inq_preacher',
+  'inq_gunner',
+  'inq_flagellant',
+  'inq_servitor',
+  'inq_blade_assassin',
+  'inq_walker',
+  'inq_apc',
+  'inq_chem_tank',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

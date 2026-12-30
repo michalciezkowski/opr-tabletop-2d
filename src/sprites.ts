@@ -122,7 +122,15 @@ export type MiniatureSpriteKey =
   | 'inq_acolyte'
   | 'inq_sniper'
   | 'inq_assassin'
-  | 'inq_trooper';
+  | 'inq_trooper'
+  | 'inq_preacher'
+  | 'inq_gunner'
+  | 'inq_flagellant'
+  | 'inq_servitor'
+  | 'inq_blade_assassin'
+  | 'inq_walker'
+  | 'inq_apc'
+  | 'inq_chem_tank';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -333,21 +341,32 @@ export function classifyMiniatureSpriteKey(
     return 'dynasty_warrior';
   }
 
-  // Faction-specific sprites: Human Inquisition (Inquisitors, Enforcers, Assassins & Retinue)
+  // Faction-specific sprites: Human Inquisition (Inquisitors, Enforcers, Assassins, Retinue & Vehicles)
   const isInquisition =
-    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?)\b/i.test(n);
+    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?|flagellants?|arco-?flagellants?|servitors?|preachers?|confessors?|chem-?tank)\b/i.test(n);
   if (isInquisition) {
-    if (isTank) return 'tank';
-    if (isWalker) return 'walker';
+    if (/\b(chem-?tank|battle ?tank|tank)\b/i.test(n) || (isTank && unit.transportCapacity === null)) return 'inq_chem_tank';
+    if (/\b(apc|transport|immolator|chimera)\b/i.test(n) || unit.transportCapacity !== null) return 'inq_apc';
+    if (isWalker || /\b(walker|sentinel|karamazov)\b/i.test(n)) return 'inq_walker';
+    if (/\b(servitors?|brute|cyborg)\b/i.test(n)) return 'inq_servitor';
+    if (/\b(flagellants?|penitents?|whips?)\b/i.test(n)) return 'inq_flagellant';
+    if (/\b(preachers?|priests?|confessors?|missionar\w*)\b/i.test(n)) return 'inq_preacher';
     if (/\b(psykers?|mystics?|daemonhost|sanctioned|caster)\b/i.test(n) || unitHasRule(unit, /\bCaster\s*\(/i)) {
       return 'inq_psyker';
     }
     if (/\b(snipers?|vindicare|marksmen)\b/i.test(n)) return 'inq_sniper';
-    if (/\b(assassins?|callidus|eversor|culexus|death ?cult)\b/i.test(n)) return 'inq_assassin';
+    if (/\b(death ?cult|callidus|blade ?assassin)\b/i.test(n)) return 'inq_blade_assassin';
+    if (/\b(assassins?|eversor|culexus)\b/i.test(n)) return 'inq_assassin';
     if (/\b(crusaders?|paladins?|templar|zealot)\b/i.test(n)) return 'inq_crusader';
     if (/\b(enforcers?|arbites|riot|subjugator)\b/i.test(n)) return 'inq_enforcer';
     if (/\b(acolytes?|henchm[ae]n|retinue|agents?)\b/i.test(n)) return 'inq_acolyte';
     if (isHero || /\b(inquisitor|lord|interrogator|master)\b/i.test(n)) return 'inq_lord';
+    if (
+      /\b(gunners?|veterans?|heavy|support)\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(heavy|plasma|melta|flamer|bolter)\b/i.test(w.name))
+    ) {
+      return 'inq_gunner';
+    }
     return 'inq_trooper';
   }
 
@@ -484,7 +503,9 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_jetbike' ||
     key === 'dynasty_apc' ||
     key === 'dynasty_tank' ||
-    key === 'dynasty_fighter';
+    key === 'dynasty_fighter' ||
+    key === 'inq_apc' ||
+    key === 'inq_chem_tank';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -533,6 +554,10 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_spider' ||
     key === 'dynasty_fighter' ||
     key === 'dynasty_mech' ||
+    key === 'inq_servitor' ||
+    key === 'inq_walker' ||
+    key === 'inq_apc' ||
+    key === 'inq_chem_tank' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
