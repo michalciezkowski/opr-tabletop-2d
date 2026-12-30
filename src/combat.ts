@@ -92,7 +92,7 @@ export function buildAttackPlan(
       if (best < minDistance) minDistance = best;
       if (best <= 3.05) eligibleShooters++;
     }
-    if (eligibleShooters === 0 && aliveAttackers.length > 0 && minDistance <= 3.6) {
+    if (eligibleShooters === 0 && aliveAttackers.length > 0 && (isCounterAttack || minDistance <= 3.6)) {
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {

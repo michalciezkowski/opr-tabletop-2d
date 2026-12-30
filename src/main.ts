@@ -105,6 +105,35 @@ let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
 let bootcampStep: number | null = null;
+let canvasToastText: string | null = null;
+let canvasToastTimer: number | null = null;
+
+function showCanvasToast(msg: string, durationMs = 2300): void {
+  canvasToastText = msg;
+  if (canvasToastTimer !== null) {
+    window.clearTimeout(canvasToastTimer);
+  }
+  const existing = document.getElementById('canvas-toast-el');
+  if (existing) {
+    existing.textContent = msg;
+    existing.style.display = 'block';
+  } else {
+    const pane = document.querySelector('.canvas-pane');
+    if (pane) {
+      const div = document.createElement('div');
+      div.id = 'canvas-toast-el';
+      div.className = 'canvas-toast';
+      div.textContent = msg;
+      pane.appendChild(div);
+    }
+  }
+  canvasToastTimer = window.setTimeout(() => {
+    canvasToastText = null;
+    canvasToastTimer = null;
+    const el = document.getElementById('canvas-toast-el');
+    if (el) el.remove();
+  }, durationMs);
+}
 let pendingFocusUnitId: string | null = null;
 let gameOverModalOpen = false;
 let pendingDisembark: { passengerId: string; transportId: string } | null = null;
@@ -1286,7 +1315,7 @@ function renderPlaySidebar(): string {
           : `
             <div class="row">
               <button
-                class="btn btn-primary"
+                class="btn btn-primary ${isPlayerTurnLocked() && readyAi > 0 && !committedUnit ? 'btn-ai-pulse' : ''}"
                 data-action="run-ai"
                 ${readyAi === 0 || committedUnit || aiBtnLockedByTurn ? 'disabled' : ''}
                 title="${committedUnit ? `Najpierw zakończ aktywację ${escapeHtml(committedUnit.name)} (lub Cofnij)` : aiBtnLockedByTurn ? 'Najpierw wykonaj aktywację swojej jednostki (Gracza)' : ''}"
@@ -1351,6 +1380,40 @@ function renderBootcampBannerHtml(): string {
   `;
 }
 
+function renderFloatingTurnBannerHtml(): string {
+  if (state.phase !== 'play' || state.gameOver || bootcampStep !== null) return '';
+  const roundDone = canEndRound(state);
+  const committed = getCommittedActiveUnit();
+  const readyAi = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready').length;
+
+  if (roundDone && !committed) {
+    return `
+      <button type="button" class="turn-float-banner turn-float-round" data-action="end-round">
+        ${state.round >= state.maxRounds ? '🏁 Koniec Bitwy — kliknij, aby podsumować (R4)' : `✓ Koniec Rundy ${state.round} — kliknij, aby zacząć Rundę ${state.round + 1}`}
+      </button>
+    `;
+  }
+  if (isPlayerTurnLocked() && readyAi > 0 && !committed) {
+    return `
+      <button type="button" class="turn-float-banner turn-float-ai" data-action="run-ai">
+        🔴 TURA AI — kliknij tutaj, aby AI wykonało ruch (${readyAi})
+      </button>
+    `;
+  }
+  if (committed) {
+    return `
+      <div class="turn-float-banner turn-float-player">
+        🔒 Aktywna: ${escapeHtml(committed.name)} — zakończ aktywację po prawej
+      </div>
+    `;
+  }
+  return `
+    <div class="turn-float-banner turn-float-player">
+      🔵 TWOJA TURA (Runda ${state.round}/${state.maxRounds}) — wybierz i przesuń jednostkę
+    </div>
+  `;
+}
+
 function renderTabletopShell(): string {
   const isTerrain = state.phase === 'terrain';
   const isDeploy = state.phase === 'deploy';
@@ -1408,8 +1471,10 @@ function renderTabletopShell(): string {
     </header>
     ${renderBootcampBannerHtml()}
     <div class="workspace">
-      <div class="canvas-pane">
+      <div class="canvas-pane ${state.phase === 'play' && !state.gameOver && isPlayerTurnLocked() && !canEndRound(state) ? 'is-ai-turn' : ''}">
+        ${renderFloatingTurnBannerHtml()}
         <canvas id="tabletop-canvas" class="${state.measureMode || pendingDisembark ? 'is-measuring' : ''}"></canvas>
+        ${canvasToastText ? `<div id="canvas-toast-el" class="canvas-toast">${escapeHtml(canvasToastText)}</div>` : ''}
         <div class="canvas-hud">
           <span>${
             pendingDisembark
@@ -1723,6 +1788,9 @@ function attachCanvasEvents(): void {
           hitModel.unit.morale === 'shaken' ||
           (hitModel.unit.side === 'player' && isPlayerTurnLocked()))
       ) {
+        if (hitModel.unit.side === 'player' && isPlayerTurnLocked()) {
+          showCanvasToast('🔴 Teraz jest TURA AI — najpierw kliknij „Wykonaj Ruch AI”!');
+        }
         saveState();
         renderApp();
         return;
@@ -2843,6 +2911,20 @@ function handleAction(action: string, el: HTMLElement): void {
               const atkU = state.units.find((u) => u.id === bootcampCounterKill?.attackerId);
               if (defU && atkU) {
                 spawnCombatEffects(defU, atkU, true, bootcampCounterKill.wounds, false, defU.weapons[1], 360);
+              }
+            } else if ('counterAttack' in result && result.counterAttack) {
+              const defU = state.units.find((u) => u.id === result.counterAttack?.defenderId);
+              if (defU) {
+                const meleeW = defU.weapons.find((w) => w.range === 0);
+                spawnCombatEffects(
+                  defU,
+                  aiUnit,
+                  true,
+                  result.counterAttack.woundsDealt,
+                  aiUnit.morale === 'shaken',
+                  meleeW,
+                  380,
+                );
               }
             }
           };

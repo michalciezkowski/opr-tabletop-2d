@@ -460,6 +460,77 @@ button.bootcamp-highlight {
   font-weight: 900 !important;
 }
 
+/* Turn status UX: floating tabletop turn banner, red AI border glow, pulsing AI button & toast */
+.canvas-pane.is-ai-turn {
+  box-shadow:
+    inset 0 0 0 2.5px rgba(239, 68, 68, 0.82),
+    inset 0 0 26px rgba(239, 68, 68, 0.18);
+}
+.turn-float-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.55);
+  white-space: nowrap;
+}
+.turn-float-player {
+  background: rgba(15, 23, 42, 0.84);
+  border: 1.5px solid rgba(56, 189, 248, 0.7);
+  color: #bae6fd;
+  pointer-events: none;
+}
+.turn-float-ai {
+  background: linear-gradient(135deg, #dc2626 0%, #ea580c 100%);
+  border: 2px solid #fecaca;
+  color: #ffffff;
+  cursor: pointer;
+  animation: aiTurnPulse 1.3s infinite;
+}
+.turn-float-ai:hover {
+  filter: brightness(1.08);
+}
+.turn-float-round {
+  background: linear-gradient(135deg, #16a34a 0%, #0d9488 100%);
+  border: 2px solid #bbf7d0;
+  color: #ffffff;
+  cursor: pointer;
+}
+@keyframes aiTurnPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.85), 0 8px 20px rgba(220, 38, 38, 0.45); }
+  50% { box-shadow: 0 0 0 7px rgba(239, 68, 68, 0), 0 10px 26px rgba(239, 68, 68, 0.75); }
+}
+.btn-ai-pulse {
+  animation: aiTurnPulse 1.35s infinite;
+  border-color: #fca5a5 !important;
+}
+.canvas-toast {
+  position: absolute;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  background: rgba(127, 29, 29, 0.96);
+  border: 2px solid #fca5a5;
+  color: #fef2f2;
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
 @media (max-width: 900px) {
   .workspace { flex-direction: column; }
   .sidebar { width: 100%; max-width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }

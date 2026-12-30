@@ -49,6 +49,10 @@ export interface AiTurnResult {
   weaponId: string | null;
   attackPlan: AttackPlan | null;
   autoResolution: AttackResolution | null;
+  counterAttack?: {
+    defenderId: string;
+    woundsDealt: number;
+  };
   needsManualRoll: boolean;
   summary: string;
   details?: string;
@@ -905,6 +909,12 @@ export function runAiActivation(
         weaponId: chargeWeapons[0].id,
         attackPlan: lastPlan,
         autoResolution: lastRes,
+        counterAttack: counter
+          ? {
+              defenderId: nearest.enemy.id,
+              woundsDealt: defenderWoundsDealt,
+            }
+          : undefined,
         needsManualRoll: false,
         summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
