@@ -1187,6 +1187,7 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       <div class="row-between small" style="margin-bottom:6px;">
         <span>
           Ruch: <strong>${moved.toFixed(1)}" / ${maxRush}"</strong>
+          ${isShaken ? ' <span class="pill pill-ai" style="padding:1px 6px;font-size:10.5px;">⚠️ SHAKEN</span>' : ''}
           ${isRushing ? ' <span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">RUSH (brak strzału)</span>' : ''}
           ${unit.fatigued ? ' <span class="pill pill-ai" style="padding:1px 6px;font-size:10.5px;">⚡ FATIGUED (melee 6+)</span>' : ''}
           ${unit.hasAttacked && !isActivated ? ' <span class="pill" style="padding:1px 6px;font-size:10.5px;">🔒 Po ataku (brak ruchu)</span>' : ''}
@@ -1198,12 +1199,6 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
         }
       </div>
       <div class="row" style="margin-bottom:8px;">
-        <button class="btn btn-sm ${unit.morale === 'shaken' ? 'btn-danger' : ''}" data-action="toggle-morale" data-unit-id="${escapeHtml(unit.id)}">
-          Morale: ${unit.morale === 'shaken' ? 'SHAKEN' : 'Normal'}
-        </button>
-        <button class="btn btn-sm" data-action="roll-morale" data-unit-id="${escapeHtml(unit.id)}">🎲 Test Morale</button>
-        <button class="btn btn-sm" data-action="add-wound" data-unit-id="${escapeHtml(unit.id)}" title="Zadaj 1 ranę ręcznie">+1 Rana</button>
-        <button class="btn btn-sm" data-action="heal-wound" data-unit-id="${escapeHtml(unit.id)}" title="Cofnij 1 ranę ręcznie">-1 Rana</button>
         ${
           isEmbarked && !isActivated && !playerLockedByAiTurn && unit.side === 'player'
             ? `<button class="btn btn-sm btn-primary" data-action="play-disembark" data-unit-id="${escapeHtml(unit.id)}">🚪 Wysiądź (6")</button>`

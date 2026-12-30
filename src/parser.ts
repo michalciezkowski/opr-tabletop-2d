@@ -26,7 +26,9 @@ export function splitTopLevelComma(input: string): string[] {
 }
 
 export function detectScaleFromRoster(rawText: string): GameScale | null {
-  if (/\[(GFF|AOFS)\b/i.test(rawText)) return 'skirmish';
+  if (/\[(GFF|AOFS)\b/i.test(rawText) || /\bDemo Skirmish\b/i.test(rawText)) return 'skirmish';
+  const ptsMatch = rawText.match(/\[(?:GF|AOF)\s+(\d+)\s*pts\]/i);
+  if (ptsMatch && parseInt(ptsMatch[1], 10) <= 750) return 'skirmish';
   if (/\[(GF|AOF)\b/i.test(rawText)) return 'full';
   return null;
 }

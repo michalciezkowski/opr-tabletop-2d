@@ -167,7 +167,7 @@ Breacher Guard [10] Q5+ D5+ | 210pts | 10x Inquisitorial Agent
 
   it('tworzy spojna formacje modeli i przesuwa caly oddzial razem lub 1 model osobno', () => {
     const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
-    const sisters = units[0];
+    const sisters = units.find((u) => u.name === 'Warrior Sisters')!;
     assert.equal(sisters.models.length, 5);
     assert.equal(checkUnitCoherency(sisters).coherent, true);
 
@@ -203,12 +203,16 @@ describe('combat engine & AI', () => {
   it('uwzglednia Cover (+1 Def), AP oraz obsluguje rzuty Auto i Reczne (Manual)', () => {
     const playerUnits = parseRosterToUnits(DEMO_SKIRMISH_PLAYER, 'player', 'skirmish', 48, 48);
     const aiUnits = parseRosterToUnits(DEMO_SKIRMISH_AI, 'ai', 'skirmish', 48, 48);
-    const shooter = playerUnits[1]; // Warrior Sister with 24" Battle Rifle
-    const target = aiUnits[1]; // Orc Boy D5+
-    shooter.models[0].x = 10;
-    shooter.models[0].y = 24;
-    target.models[0].x = 24;
-    target.models[0].y = 24;
+    const shooter = playerUnits.find((u) => u.name === 'Warrior Sister')!; // 1x 24" Battle Rifle (A2), Devout
+    const target = aiUnits.find((u) => u.name === 'Jump Pack Orc')!; // 1x D5+ Tough(3)
+    for (const m of shooter.models) {
+      m.x = 10;
+      m.y = 24;
+    }
+    for (const m of target.models) {
+      m.x = 24;
+      m.y = 24;
+    }
 
     const coverTerrain: TerrainPiece = {
       id: 'cov',
@@ -225,14 +229,15 @@ describe('combat engine & AI', () => {
     assert.equal(plan.coverBonus, true);
     assert.equal(plan.defenseTarget, 4); // D5+ improved by Cover to 4+
 
-    // Deterministic auto roll: rolls 6 for hit (+1 extra hit from Devout = 2 hits) and 1 for saves
+    // Deterministic auto roll: rolls 6 for first hit (+1 extra hit from Devout = 2 hits) and 1 for remaining/saves
     let call = 0;
     const riggedRng = () => (call++ === 0 ? 0.99 : 0.01);
     const autoRes = resolveAutoAttack(plan, target, riggedRng);
     assert.equal(autoRes.hits, 2);
-    assert.equal(autoRes.modelsKilled, 1);
+    assert.equal(target.models[0].wounds, 2);
+    assert.equal(autoRes.modelsKilled, 0); // Jump Pack Orc has Tough(3) in GFF v3.6.1
 
-    // Manual roll on Orc Boss (Tough 3)
+    // Manual roll on Orc Leader (Tough 9)
     const boss = aiUnits[0];
     const bossPlan = buildAttackPlan(shooter, boss, shooter.weapons[0], []);
     const manRes = resolveManualAttack(bossPlan, boss, 2, 2, 0);
@@ -309,40 +314,40 @@ describe('combat engine & AI', () => {
 
   it('pozwala uzyc wielu broni tego samego typu w aktywacji, ale blokuje powtorke, mieszanie typow i activated', () => {
     const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
-    const sisters = units[0]; // Battle Rifle + Heavy Flamer + Strike
-    const [rifle, flamer, strike] = sisters.weapons;
+    const tank = units.find((u) => u.name === 'Battle Tank')!; // Battle Cannon + Hull Heavy Flamer + Sponson Heavy Flamers + Overrun
+    const [rifle, flamer, , strike] = tank.weapons;
 
-    assert.equal(canUnitUseWeapon(sisters, rifle).ok, true);
-    sisters.usedWeaponIds.push(rifle.id);
-    sisters.attackKindUsed = 'ranged';
+    assert.equal(canUnitUseWeapon(tank, rifle).ok, true);
+    tank.usedWeaponIds.push(rifle.id);
+    tank.attackKindUsed = 'ranged';
 
-    assert.equal(canUnitUseWeapon(sisters, rifle).ok, false); // already used
-    assert.equal(canUnitUseWeapon(sisters, flamer).ok, true); // second ranged weapon allowed
-    assert.equal(canUnitUseWeapon(sisters, strike).ok, false); // melee blocked after shooting
+    assert.equal(canUnitUseWeapon(tank, rifle).ok, false); // already used
+    assert.equal(canUnitUseWeapon(tank, flamer).ok, true); // second ranged weapon allowed
+    assert.equal(canUnitUseWeapon(tank, strike).ok, false); // melee blocked after shooting
 
-    sisters.activity = 'activated';
-    assert.equal(canUnitUseWeapon(sisters, flamer).ok, false); // hard lock after activation
+    tank.activity = 'activated';
+    assert.equal(canUnitUseWeapon(tank, flamer).ok, false); // hard lock after activation
 
-    // Rush (> 6" Advance) blocks shooting, but allows melee (Charge)
-    sisters.activity = 'active';
-    sisters.usedWeaponIds = [];
-    sisters.attackKindUsed = null;
-    moveUnitOrModel(sisters, null, 0, -9, [], 72, 48, 12);
-    assert.equal(canUnitUseWeapon(sisters, rifle, []).ok, false);
-    assert.equal(canUnitUseWeapon(sisters, strike, []).ok, true);
+    // Rush (> 8" Fast Advance) blocks shooting, but allows melee (Charge)
+    tank.activity = 'active';
+    tank.usedWeaponIds = [];
+    tank.attackKindUsed = null;
+    moveUnitOrModel(tank, null, 0, -11, [], 72, 48, 16);
+    assert.equal(canUnitUseWeapon(tank, rifle, []).ok, false);
+    assert.equal(canUnitUseWeapon(tank, strike, []).ok, true);
 
     // Hard movement cap: trying to drag 30" further still clamps at 12" from start
-    moveUnitOrModel(sisters, null, 0, -30, [], 72, 48, 12);
+    moveUnitOrModel(tank, null, 0, -30, [], 72, 48, 12);
     const maxMoved = Math.max(
-      ...sisters.models.map((m) => Math.hypot(m.x - m.startX, m.y - m.startY)),
+      ...tank.models.map((m) => Math.hypot(m.x - m.startX, m.y - m.startY)),
     );
     assert.ok(maxMoved <= 12.05, `Expected <= 12", got ${maxMoved}`);
   });
 
   it('priorytet celow AI: AP/Deadly celuje w Tough/ciężki pancerz, a Blast w liczny oddzial', () => {
     const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
-    const sisters10 = units[0]; // 10 models, D4+, Tough 1
-    const walker = units[2]; // 1 model, D2+, Tough 12
+    const sisters5 = units.find((u) => u.name === 'Warrior Sisters')!; // 5 models, D4+, Tough 1
+    const walker = units.find((u) => u.name === 'Battle Tank')!; // 1 model, D2+, Tough 12
     const clearLos = {
       status: 'clear' as const,
       minDistance: 18,
@@ -355,12 +360,12 @@ describe('combat engine & AI', () => {
     const rocket = parseWeaponsLine('1x Rocket Launcher (24", A1, AP(2), Deadly(3))', 'x')[0];
     assert.ok(
       scoreTargetForWeapon(walker, rocket, clearLos, []) >
-        scoreTargetForWeapon(sisters10, rocket, clearLos, []),
+        scoreTargetForWeapon(sisters5, rocket, clearLos, []),
     );
 
     const flamer = parseWeaponsLine('1x Heavy Flamer (12", A1, Blast(3))', 'x')[0];
     assert.ok(
-      scoreTargetForWeapon(sisters10, flamer, clearLos, []) >
+      scoreTargetForWeapon(sisters5, flamer, clearLos, []) >
         scoreTargetForWeapon(walker, flamer, clearLos, []),
     );
 

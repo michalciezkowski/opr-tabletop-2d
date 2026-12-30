@@ -440,18 +440,19 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Human Inquisition (Inquisitors, Enforcers, Assassins, Retinue & Vehicles)
   const isInquisition =
-    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|sanctioned ?psyker|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?|flagellants?|arco-?flagellants?|servitors?|preachers?|confessors?|chem-?tank)\b/i.test(n);
+    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|sanctioned ?psyker|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?|flagellants?|arco-?flagellants?|servitors?|preachers?|confessors?|chem-?tank)\b/i.test(n) ||
+    unitHasRule(unit, /\bInquisitorial Agent\b/i);
   if (isInquisition) {
-    if (/\b(chem-?tank|battle ?tank|tank)\b/i.test(n) || (isTank && unit.transportCapacity === null)) return 'inq_chem_tank';
+    if (/\b(chem-?tank|battle ?tank|combat ?vehicle|tank)\b/i.test(n) || (isTank && unit.transportCapacity === null)) return 'inq_chem_tank';
     if (/\b(apc|transport|immolator|chimera)\b/i.test(n) || unit.transportCapacity !== null) return 'inq_apc';
     if (isWalker || /\b(walker|sentinel|karamazov)\b/i.test(n)) return 'inq_walker';
     if (/\b(servitors?|brute|cyborg)\b/i.test(n)) return 'inq_servitor';
     if (/\b(flagellants?|penitents?|whips?)\b/i.test(n)) return 'inq_flagellant';
     if (/\b(preachers?|priests?|confessors?|missionar\w*)\b/i.test(n)) return 'inq_preacher';
-    if (/\b(psykers?|mystics?|daemonhost|sanctioned|caster)\b/i.test(n) || unitHasRule(unit, /\bCaster\s*\(/i)) {
+    if (/\b(psykers?|psychic|mystics?|daemonhost|sanctioned|caster)\b/i.test(n) || unitHasRule(unit, /\bCaster(\s*\(|\s+Group)/i)) {
       return 'inq_psyker';
     }
-    if (/\b(snipers?|vindicare|marksmen)\b/i.test(n)) return 'inq_sniper';
+    if (/\b(snipers?|vindicare|surveillance|marksmen)\b/i.test(n)) return 'inq_sniper';
     if (/\b(death ?cult|callidus|blade ?assassin)\b/i.test(n)) return 'inq_blade_assassin';
     if (/\b(assassins?|eversor|culexus)\b/i.test(n)) return 'inq_assassin';
     if (/\b(crusaders?|paladins?|templar|zealot)\b/i.test(n)) return 'inq_crusader';
@@ -470,7 +471,7 @@ export function classifyMiniatureSpriteKey(
   // Faction-specific sprites: Soul-Snatcher Cults (Underground Alien-Hybrid Mining Cult)
   const isSoulSnatcher =
     /\b(soul-?snatch\w*|neophytes?|cult ?leader|cult ?hitman|cult ?apc|cult ?battle ?tank|supreme ?leader|patriarch|magus|primus|kelermorph|sanctus|aberrants?|abominant|acolytes? ?hybrid|hybrid ?acolytes?|metamorphs?|jackals?|mining ?cult|mining ?walker|mining ?truck|mutant ?brute|brute ?champion|minions?|grinder|goliath|rockgrinder|ridgerunner)\b/i.test(n) ||
-    unitHasRule(unit, /\b(Cult Ambush|Tunneling)\b/i);
+    unitHasRule(unit, /\b(Cult Ambush|Tunneling|Fanatic)\b/i);
   if (isSoulSnatcher) {
     if (/\b(grinder|mining ?truck|rockgrinder|goliath|drill)\b/i.test(n)) return 'cult_grinder';
     if (/\b(support ?vehicle|ridgerunner|survey|radar|mortar ?truck)\b/i.test(n)) return 'cult_support_truck';
@@ -598,11 +599,11 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Alien Hives (Biomechanical Insectoid Space Monsters)
   const isAlienHive =
-    /\b(hive ?lord|prime ?warrior|snatcher ?lord|assault ?grunts?|shooter ?grunts?|grunts?|spores?|hive ?swarms?|hive ?warriors?|hive ?guardians?|tyranids?|termagants?|hormagaunts?|carnivo-?rex|toxico-?rex|burrower|hive ?titan|synapse ?beast|venom ?beast|shadow ?leaper|mortar ?beast|flamer ?beast|rapacious ?beast|carrier ?spore|alien ?hive)\b/i.test(n) ||
-    unitHasRule(unit, /\b(Hive Mind|No Retreat)\b/i);
+    /\b(hive ?lord|prime ?warrior|snatcher ?lord|assault ?grunts?|shooter ?grunts?|grunts?|spores?|hive ?swarms?|hive ?warriors?|hive ?guardians?|tyranids?|termagants?|hormagaunts?|carnivo-?rex|toxico-?rex|burrower|hive ?titan|synapse ?beasts?|venom ?beasts?|shadow ?leapers?|mortar ?beast|flamer ?beast|rapacious ?beast|swarm-?bringer|carrier ?spore|alien ?hive)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Hive Mind|Hive Bond|No Retreat)\b/i);
   if (isAlienHive) {
     if (/\b(hive ?titan|bio-?titan|hierophant|titan)\b/i.test(n)) return 'hive_titan';
-    if (/\b(rapacious|dragon|harpy|crone|aircraft|flyer)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'hive_rapacious';
+    if (/\b(rapacious|swarm-?bringer|dragon|harpy|crone|aircraft|flyer)\b/i.test(n) || unitHasRule(unit, /\b(Aircraft|Flying)\b/i)) return 'hive_rapacious';
     if (/\b(burrower|trygon|mawloc|worm|serpent)\b/i.test(n)) return 'hive_burrower';
     if (/\b(carnivo-?rex|toxico-?rex|carnifex|rex|juggernaut)\b/i.test(n)) return 'hive_carnivorex';
     if (/\b(mortar ?beast|flamer ?beast|biovore|exocrine|pyrovore|artillery)\b/i.test(n)) return 'hive_mortar_beast';
