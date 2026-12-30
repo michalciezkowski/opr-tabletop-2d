@@ -197,6 +197,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'cult_support_truck',
   'cult_grinder',
   'cult_tank',
+  // 7A: Infected Colonies — Superior, Hybrid Leader, Runner, Zombie, Hound, Soldier & Hybrids
+  'inf_superior',
+  'inf_hybrid_leader',
+  'inf_runner',
+  'inf_zombie',
+  'inf_hound',
+  'inf_soldier',
+  'inf_hybrid',
+  'inf_hybrid_elite',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

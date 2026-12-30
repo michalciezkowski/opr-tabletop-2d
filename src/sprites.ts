@@ -146,7 +146,15 @@ export type MiniatureSpriteKey =
   | 'cult_apc'
   | 'cult_support_truck'
   | 'cult_grinder'
-  | 'cult_tank';
+  | 'cult_tank'
+  | 'inf_superior'
+  | 'inf_hybrid_leader'
+  | 'inf_runner'
+  | 'inf_zombie'
+  | 'inf_hound'
+  | 'inf_soldier'
+  | 'inf_hybrid'
+  | 'inf_hybrid_elite';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -409,6 +417,21 @@ export function classifyMiniatureSpriteKey(
     return 'cult_neophyte';
   }
 
+  // Faction-specific sprites: Infected Colonies (Parasitic Bio-Horror Mutants)
+  const isInfected =
+    /\b(infected|zombies?|runners?|bug-?hounds?|bug-?swarms?|ravens?|hybrid ?elites?|hybrid ?warriors?|superior ?infected|colon\w* ?infected|plague ?colonists?|harvester ?walker)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Undead|Infection|Infected)\b/i);
+  if (isInfected) {
+    if (/\b(superior|abomination|tentacle|overlord)\b/i.test(n) || (isHero && /\bbrute\b/i.test(n))) return 'inf_superior';
+    if (/\b(hybrid.*leader|elite.*leader|commander|alpha)\b/i.test(n) || isHero) return 'inf_hybrid_leader';
+    if (/\b(bug-?hounds?|hounds?|dogs?)\b/i.test(n)) return 'inf_hound';
+    if (/\b(hybrid.*elite|elites?|commando|sniper)\b/i.test(n)) return 'inf_hybrid_elite';
+    if (/\b(hybrid|claw)\b/i.test(n)) return 'inf_hybrid';
+    if (/\b(soldiers?|troopers?|hazmat|guards?)\b/i.test(n)) return 'inf_soldier';
+    if (/\b(runners?|feral|fast)\b/i.test(n)) return 'inf_runner';
+    return 'inf_zombie';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -613,6 +636,8 @@ export function drawStandeeMiniature25d(
     key === 'cult_support_truck' ||
     key === 'cult_grinder' ||
     key === 'cult_tank' ||
+    key === 'inf_superior' ||
+    key === 'inf_hybrid_leader' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -635,7 +660,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader'
         ? 2.75
         : isVehicle
           ? 2.25
