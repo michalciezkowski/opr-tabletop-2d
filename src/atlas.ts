@@ -98,6 +98,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'hdf_ogre',
   'hdf_cavalry',
   'hdf_artillery',
+  // 4B: Human Defense Force — Vehicles, Tanks, Walkers & Aircraft
+  'hdf_flamer_tank',
+  'hdf_battle_tank',
+  'hdf_artillery_tank',
+  'hdf_superheavy_tank',
+  'hdf_gunship',
+  'hdf_fighter',
+  'hdf_apc',
+  'hdf_walker',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

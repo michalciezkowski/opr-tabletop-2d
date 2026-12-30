@@ -58,7 +58,15 @@ export type MiniatureSpriteKey =
   | 'hdf_weapon_team'
   | 'hdf_ogre'
   | 'hdf_cavalry'
-  | 'hdf_artillery';
+  | 'hdf_artillery'
+  | 'hdf_flamer_tank'
+  | 'hdf_battle_tank'
+  | 'hdf_artillery_tank'
+  | 'hdf_superheavy_tank'
+  | 'hdf_gunship'
+  | 'hdf_fighter'
+  | 'hdf_apc'
+  | 'hdf_walker';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -150,19 +158,32 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Human Defense Force (HDF / Imperial Guard)
   const isHdf =
-    /\b(company leader|commissar|infantry squad|conscripts?|storm ?troopers?|kasrkin|weapon teams?|heavy weapons?|ogres?|ogryns?|bullgryns?|rough riders?|field artillery|field gun|guardsm[ae]n|hdf)\b/i.test(n) ||
+    /\b(company leader|commissar|infantry squad|conscripts?|storm ?troopers?|kasrkin|weapon teams?|heavy weapons?|ogres?|ogryns?|bullgryns?|rough riders?|field artillery|field gun|guardsm[ae]n|hdf|light walker|sentinel|chimera|taurox|valkyrie|leman russ|baneblade|basilisk|hellhound|artillery tank|super-?heavy tank|support vehicle|light gunship|heavy gunship)\b/i.test(n) ||
     unitHasRule(unit, /\b(Hold the Line|Take Aim|Double Time|Get Back in the Fight)\b/i);
   if (isHdf) {
+    if (/\b(super-?heavy|baneblade|shadowsword|titan)\b/i.test(n)) return 'hdf_superheavy_tank';
+    if (
+      /\b(light gunship|valkyrie|dropship)\b/i.test(n) ||
+      (unitHasRule(unit, /\bAircraft\b/i) && unit.transportCapacity !== null)
+    ) {
+      return 'hdf_gunship';
+    }
+    if (/\b(heavy gunship|gunship|aircraft|fighter|bomber|thunderbolt|jet|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) {
+      return 'hdf_fighter';
+    }
+    if (/\b(artillery tank|basilisk|manticore|wyvern|self-propelled)\b/i.test(n)) return 'hdf_artillery_tank';
     if (/\b(field artillery|field gun|howitzer|ordnance|mortar team|artillery)\b/i.test(n) || unitHasRule(unit, /\bArtillery\b/i)) {
       return 'hdf_artillery';
     }
+    if (/\b(support vehicle|flamer tank|hellhound|inferno)\b/i.test(n)) return 'hdf_flamer_tank';
+    if (/\b(apc|chimera|taurox|truck)\b/i.test(n) || unit.transportCapacity !== null) return 'hdf_apc';
+    if (isTank || /\b(battle tank|leman russ|tank)\b/i.test(n)) return 'hdf_battle_tank';
+    if (isWalker || /\b(light walker|sentinel|walker)\b/i.test(n)) return 'hdf_walker';
     if (/\b(cavalry|rough riders?|lancers?|horse)\b/i.test(n) || isBiker) return 'hdf_cavalry';
     if (/\b(ogres?|ogryns?|bullgryns?|bodyguard)\b/i.test(n)) return 'hdf_ogre';
     if (/\b(weapon teams?|heavy weapons?|support squad)\b/i.test(n)) return 'hdf_weapon_team';
     if (/\b(snipers?|ratlings?|marksmen|recon)\b/i.test(n)) return 'hdf_sniper';
     if (/\b(storm ?troopers?|special weapons?|kasrkin|scion|veterans?|grenadiers?)\b/i.test(n)) return 'hdf_stormtrooper';
-    if (isTank) return 'tank';
-    if (isWalker) return 'walker';
     if (isHero || /\b(company leader|commander|commissar|officer|lord)\b/i.test(n)) return 'hdf_commander';
     return 'hdf_infantry';
   }
@@ -243,7 +264,9 @@ export function drawStandeeMiniature25d(
     key === 'sister_assault' ||
     key === 'orc_jump' ||
     key === 'orc_hover_biker' ||
-    key === 'orc_aircraft';
+    key === 'orc_aircraft' ||
+    key === 'hdf_gunship' ||
+    key === 'hdf_fighter';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -264,7 +287,14 @@ export function drawStandeeMiniature25d(
     key === 'orc_battle_rig' ||
     key === 'orc_aircraft' ||
     key === 'hdf_cavalry' ||
-    key === 'hdf_artillery';
+    key === 'hdf_artillery' ||
+    key === 'hdf_flamer_tank' ||
+    key === 'hdf_battle_tank' ||
+    key === 'hdf_artillery_tank' ||
+    key === 'hdf_superheavy_tank' ||
+    key === 'hdf_gunship' ||
+    key === 'hdf_fighter' ||
+    key === 'hdf_apc';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -280,6 +310,13 @@ export function drawStandeeMiniature25d(
     key === 'hdf_ogre' ||
     key === 'hdf_artillery' ||
     key === 'hdf_weapon_team' ||
+    key === 'hdf_flamer_tank' ||
+    key === 'hdf_battle_tank' ||
+    key === 'hdf_artillery_tank' ||
+    key === 'hdf_gunship' ||
+    key === 'hdf_fighter' ||
+    key === 'hdf_apc' ||
+    key === 'hdf_walker' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -289,7 +326,7 @@ export function drawStandeeMiniature25d(
     key === 'sister_infernal' ||
     key === 'sister_organ_tank' ||
     key === 'sister_battle_tank';
-  const isTitan = key === 'sister_titan' || key === 'orc_titan_beast';
+  const isTitan = key === 'sister_titan' || key === 'orc_titan_beast' || key === 'hdf_superheavy_tank';
 
   // Scale standee height cleanly relative to base radius
   const heightMult = isTitan
