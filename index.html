@@ -6699,6 +6699,104 @@ function drawOrientedTerrainSprite25d(
   ctx.restore();
 }
 
+function drawLabelPill(
+  ctx                          ,
+  text        ,
+  cx        ,
+  cy        ,
+  fontPx        ,
+  isDangerous         ,
+)       {
+  ctx.save();
+  ctx.font = `700 ${fontPx}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (isDangerous) {
+    const padX = 6;
+    const padY = 3;
+    const tw = ctx.measureText(text).width;
+    const bw = tw + padX * 2;
+    const bh = fontPx + padY * 2;
+    const bx = cx - bw / 2;
+    const by = cy - bh / 2;
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+    ctx.strokeStyle = '#f87171';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fef2f2';
+    ctx.fillText(text, cx, cy + 0.5);
+  } else {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(text, cx, cy);
+  }
+  ctx.restore();
+}
+
+function drawDangerousBorder25d(
+  ctx                          ,
+  terrain              ,
+  vp                   ,
+  isSelected         ,
+  drawLabel = false,
+)       {
+  if (!terrainHasTrait(terrain, 'dangerous')) return;
+  const isCircle = terrain.shape === 'circle';
+  ctx.save();
+  let labelX = 0;
+  let labelY = 0;
+
+  const tracePath = () => {
+    if (isCircle) {
+      const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
+      const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
+      const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
+      labelX = c.x;
+      labelY = c.y + ry * 0.62;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
+    } else {
+      const corners = getTerrainScreenCorners(terrain, vp);
+      labelX = (corners[0].x + corners[2].x) / 2;
+      labelY = Math.max(...corners.map((p) => p.y)) - 8;
+      ctx.beginPath();
+      ctx.moveTo(corners[0].x, corners[0].y);
+      for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i].x, corners[i].y);
+      ctx.closePath();
+    }
+  };
+
+  // Subtle red warning wash inside multi-trait non-dangerous-kind terrain
+  if (terrain.kind !== 'dangerous') {
+    tracePath();
+    ctx.fillStyle = 'rgba(220, 38, 38, 0.16)';
+    ctx.fill();
+  }
+
+  // Outer red warning halo
+  tracePath();
+  ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.5)' : 'rgba(239, 68, 68, 0.48)';
+  ctx.lineWidth = isSelected ? 7.5 : 6.5;
+  ctx.setLineDash([]);
+  ctx.stroke();
+
+  // Crisp bright red dashed perimeter
+  tracePath();
+  ctx.strokeStyle = isSelected ? '#38bdf8' : '#ff3b3b';
+  ctx.lineWidth = isSelected ? 3.2 : 2.8;
+  ctx.setLineDash([9, 5]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (drawLabel) {
+    const fontPx = Math.max(9.5, Math.min(12, vp.scale * 0.58));
+    drawLabelPill(ctx, formatTerrainBadgeLabel(terrain), labelX, labelY, fontPx, true);
+  }
+  ctx.restore();
+}
+
 function drawTerrain25d(
   ctx                          ,
   terrain              ,
@@ -7142,28 +7240,31 @@ function drawTerrain25d(
   }
 
   // 5) Flat terrain in 2.5D (ruin footprints, dangerous zones, rubble, swamps)
+  const hasDangerous = terrainHasTrait(terrain, 'dangerous');
   if (isCircle) {
     const c = worldToScreen({ x: terrain.x, y: terrain.y }, vp);
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
     ctx.beginPath();
     ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2);
-    if (terrain.kind === 'dangerous') {
+    if (hasDangerous) {
       const g = ctx.createRadialGradient(c.x, c.y, rx * 0.1, c.x, c.y, rx);
-      g.addColorStop(0, 'rgba(239, 68, 68, 0.45)');
-      g.addColorStop(0.7, 'rgba(185, 28, 28, 0.28)');
-      g.addColorStop(1, 'rgba(127, 29, 29, 0.10)');
+      g.addColorStop(0, 'rgba(239, 68, 68, 0.48)');
+      g.addColorStop(0.7, 'rgba(185, 28, 28, 0.30)');
+      g.addColorStop(1, 'rgba(127, 29, 29, 0.14)');
       ctx.fillStyle = g;
     } else {
       ctx.fillStyle = meta.fill;
     }
     ctx.fill();
-    ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
-    ctx.lineWidth = isSelected ? 3 : 1.6;
-    ctx.setLineDash([5, 4]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (terrain.kind === 'dangerous') {
+    if (!hasDangerous) {
+      ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+      ctx.lineWidth = isSelected ? 3 : 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (hasDangerous) {
       const dangerKey = /plazm|reaktor/i.test(terrain.name)
         ? 'terrain_plasma'
         : /bagn|bajor|toksycz|kwaśn/i.test(terrain.name)
@@ -7175,12 +7276,10 @@ function drawTerrain25d(
         const drawH = drawW * (dangerImg.naturalHeight / Math.max(1, dangerImg.naturalWidth));
         ctx.drawImage(dangerImg, c.x - drawW / 2, c.y + ry * 0.68 - drawH, drawW, drawH);
       }
+      drawDangerousBorder25d(ctx, terrain, vp, isSelected, true);
+    } else {
+      drawLabelPill(ctx, label, c.x, c.y + ry * 0.62, Math.max(9.5, Math.min(12, vp.scale * 0.56)), false);
     }
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, c.x, c.y + ry * 0.62);
   } else {
     const corners = getTerrainScreenCorners(terrain, vp);
     const traceFlat = () => {
@@ -7230,7 +7329,7 @@ function drawTerrain25d(
       }
     } else if (flatSprite) {
       traceFlat();
-      ctx.fillStyle = terrain.kind === 'dangerous' ? 'rgba(185, 28, 28, 0.16)' : 'rgba(22, 163, 74, 0.16)';
+      ctx.fillStyle = hasDangerous ? 'rgba(220, 38, 38, 0.24)' : 'rgba(22, 163, 74, 0.16)';
       ctx.fill();
       if (isRazorwire) {
         drawOrientedTerrainSprite25d(ctx, flatSprite, corners, -28, 1.14, 0.54);
@@ -7243,11 +7342,11 @@ function drawTerrain25d(
       ctx.fill();
 
       // Hazard diagonal caution stripes inside Dangerous rectangles (fallback)
-      if (terrain.kind === 'dangerous') {
+      if (hasDangerous) {
         ctx.save();
         traceFlat();
         ctx.clip();
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.28)';
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.32)';
         ctx.lineWidth = 4;
         for (let sx = minX - (maxY - minY); sx < maxX + (maxY - minY); sx += 14) {
           ctx.beginPath();
@@ -7259,17 +7358,17 @@ function drawTerrain25d(
       }
     }
 
-    traceFlat();
-    ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
-    ctx.lineWidth = isSelected ? 3 : 1.5;
-    if (terrain.kind === 'difficult' || terrain.kind === 'dangerous') ctx.setLineDash([5, 4]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = `600 ${Math.max(9.5, Math.min(12, vp.scale * 0.56))}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, cx, flatSprite ? maxY - 6 : cy);
+    if (hasDangerous) {
+      drawDangerousBorder25d(ctx, terrain, vp, isSelected, true);
+    } else {
+      traceFlat();
+      ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+      ctx.lineWidth = isSelected ? 3 : 1.5;
+      if (terrain.kind === 'difficult') ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawLabelPill(ctx, label, cx, flatSprite ? maxY - 6 : cy, Math.max(9.5, Math.min(12, vp.scale * 0.56)), false);
+    }
   }
   ctx.restore();
 }
@@ -7331,15 +7430,36 @@ function drawTerrainPiece(
   }
   ctx.restore();
 
-  // Border
-  defineShapePath();
-  ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
-  ctx.lineWidth = isSelected ? 3 : 1.75;
-  if (terrain.kind === 'difficult' || terrain.kind === 'dangerous' || terrainHasTrait(terrain, 'cover_inside')) {
-    ctx.setLineDash([5, 4]);
+  // Border (2D mode: make Dangerous trait unmistakably clear even on multi-trait terrain)
+  const hasDangerous = terrainHasTrait(terrain, 'dangerous');
+  if (hasDangerous) {
+    if (terrain.kind !== 'dangerous') {
+      defineShapePath();
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.22)';
+      ctx.fill();
+    }
+    defineShapePath();
+    ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.5)' : 'rgba(239, 68, 68, 0.48)';
+    ctx.lineWidth = isSelected ? 7.5 : 6.5;
+    ctx.setLineDash([]);
+    ctx.stroke();
+
+    defineShapePath();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : '#ff3b3b';
+    ctx.lineWidth = isSelected ? 3.2 : 2.8;
+    ctx.setLineDash([8, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    defineShapePath();
+    ctx.strokeStyle = isSelected ? '#38bdf8' : meta.stroke;
+    ctx.lineWidth = isSelected ? 3 : 1.75;
+    if (terrain.kind === 'difficult' || terrainHasTrait(terrain, 'cover_inside')) {
+      ctx.setLineDash([5, 4]);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
-  ctx.stroke();
-  ctx.setLineDash([]);
 
   // Compact trait icons + name label
   const icons           = [];
@@ -7348,15 +7468,18 @@ function drawTerrainPiece(
   if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
   else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
   if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
-  if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
+  if (hasDangerous) icons.push('☢️');
   if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
   const prefix = icons.length > 0 ? icons.join('') : meta.badge;
 
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = `600 ${Math.max(9.5, Math.min(12.5, vp.scale * 0.62))}px system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`${prefix} ${terrain.name}`, 0, 0);
+  drawLabelPill(
+    ctx,
+    `${prefix} ${terrain.name}`,
+    0,
+    0,
+    Math.max(9.5, Math.min(12.5, vp.scale * 0.62)),
+    hasDangerous,
+  );
 
   ctx.restore();
 }
@@ -7535,6 +7658,9 @@ function renderTabletopCanvas(
       elevatedTerrains25d.push(terrain);
     } else {
       drawTerrain25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, false, triggerRedrawOnLoad);
+      if (terrainHasTrait(terrain, 'dangerous') && getTerrainHeightInches(terrain) > 0) {
+        drawDangerousBorder25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, true);
+      }
     }
   }
   ctx.restore();
@@ -8071,7 +8197,7 @@ function renderTabletopCanvas(
       const occludes = terrainOccludesAnyModel(terrain, hPx, vp, livingModelsScreen);
       depthQueue.push({
         sortY: getTerrainSortY(terrain),
-        draw: () =>
+        draw: () => {
           drawTerrain25d(
             ctx,
             terrain,
@@ -8079,7 +8205,11 @@ function renderTabletopCanvas(
             state.selectedTerrainId === terrain.id,
             occludes,
             triggerRedrawOnLoad,
-          ),
+          );
+          if (terrainHasTrait(terrain, 'dangerous')) {
+            drawDangerousBorder25d(ctx, terrain, vp, state.selectedTerrainId === terrain.id, true);
+          }
+        },
       });
     }
     depthQueue.sort((a, b) => a.sortY - b.sortY);
