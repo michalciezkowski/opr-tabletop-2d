@@ -66,7 +66,15 @@ export type MiniatureSpriteKey =
   | 'hdf_gunship'
   | 'hdf_fighter'
   | 'hdf_apc'
-  | 'hdf_walker';
+  | 'hdf_walker'
+  | 'dark_master'
+  | 'dark_brother'
+  | 'dark_assault'
+  | 'dark_destroyer'
+  | 'dark_pathfinder'
+  | 'dark_support'
+  | 'dark_biker'
+  | 'dark_speeder';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -188,6 +196,32 @@ export function classifyMiniatureSpriteKey(
     return 'hdf_infantry';
   }
 
+  // Faction-specific sprites: Dark Brothers / Battle Brothers (Carcharodons / Space Sharks)
+  const isDarkBrother =
+    /\b(dark ?brothers?|battle ?brothers?|master ?brothers?|carcharodons?|space ?sharks?|shark|pathfinders?|destroyers?|dark ?bikers?|hover ?speeders?|attack ?speeders?|land ?speeders?|terminators?|space ?marines?|intercessors?|tactical|devastators?)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Grim|Darkborn|Born in Darkness|Veteran Infantry)\b/i);
+  if (isDarkBrother) {
+    if (/\b(speeders?|hover ?speeders?|attack ?speeders?|land ?speeders?)\b/i.test(n)) return 'dark_speeder';
+    if (isBiker) return 'dark_biker';
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (isHero || /\b(master|captain|commander|chapter master|tyberos|lord|chaplain|librarian)\b/i.test(n)) {
+      return 'dark_master';
+    }
+    if (/\b(destroyers?|terminators?|guard|veterans?|knights?)\b/i.test(n) || model.maxWounds >= 3) {
+      return 'dark_destroyer';
+    }
+    if (/\b(assault|jump|vanguard|inceptor)\b/i.test(n) || isFlying) return 'dark_assault';
+    if (/\b(pathfinders?|scouts?|snipers?|eliminators?|infiltrators?|recon)\b/i.test(n)) return 'dark_pathfinder';
+    if (
+      /\b(support|devastators?|hellblasters?|heavy|eradicators?)\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(plasma cannon|heavy|lascannon|missile|grav|melta)\b/i.test(w.name))
+    ) {
+      return 'dark_support';
+    }
+    return 'dark_brother';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -266,7 +300,9 @@ export function drawStandeeMiniature25d(
     key === 'orc_hover_biker' ||
     key === 'orc_aircraft' ||
     key === 'hdf_gunship' ||
-    key === 'hdf_fighter';
+    key === 'hdf_fighter' ||
+    key === 'dark_assault' ||
+    key === 'dark_speeder';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -294,7 +330,9 @@ export function drawStandeeMiniature25d(
     key === 'hdf_superheavy_tank' ||
     key === 'hdf_gunship' ||
     key === 'hdf_fighter' ||
-    key === 'hdf_apc';
+    key === 'hdf_apc' ||
+    key === 'dark_biker' ||
+    key === 'dark_speeder';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -317,6 +355,8 @@ export function drawStandeeMiniature25d(
     key === 'hdf_fighter' ||
     key === 'hdf_apc' ||
     key === 'hdf_walker' ||
+    key === 'dark_destroyer' ||
+    key === 'dark_speeder' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -333,7 +373,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master'
         ? 2.75
         : isVehicle
           ? 2.25

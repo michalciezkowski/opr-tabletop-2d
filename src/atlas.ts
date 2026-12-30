@@ -107,6 +107,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'hdf_fighter',
   'hdf_apc',
   'hdf_walker',
+  // 5A: Dark Brothers / Battle Brothers (Carcharodons) — Infantry, Elites, Bikers & Speeder
+  'dark_master',
+  'dark_brother',
+  'dark_assault',
+  'dark_destroyer',
+  'dark_pathfinder',
+  'dark_support',
+  'dark_biker',
+  'dark_speeder',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
