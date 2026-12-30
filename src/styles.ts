@@ -445,6 +445,144 @@ select { width: 100%; }
   border-radius: 4px;
   font-size: 11.5px;
 }
+.bootcamp-dice-box {
+  margin-top: 8px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12.5px;
+  color: #e2e8f0;
+}
+.bootcamp-dice-title {
+  font-weight: 800;
+  color: #fde047;
+  margin-bottom: 5px;
+}
+.bootcamp-dice-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.bootcamp-dice-step {
+  line-height: 1.4;
+}
+.bootcamp-dice-note {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+/* Bootcamp Step 0 Intro Modal ("O co w tym w ogóle chodzi?") */
+.bootcamp-intro-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  z-index: 1200;
+}
+.bootcamp-intro-card {
+  width: 100%;
+  max-width: 680px;
+  background: linear-gradient(180deg, #0f172a 0%, #111827 100%);
+  border: 2px solid #facc15;
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75), 0 0 36px rgba(250, 204, 21, 0.18);
+  padding: 22px 24px;
+  color: #f8fafc;
+}
+.bootcamp-intro-kicker {
+  display: inline-block;
+  background: #facc15;
+  color: #090d16;
+  font-weight: 900;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 999px;
+  margin-bottom: 10px;
+}
+.bootcamp-intro-card h2 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  line-height: 1.25;
+  color: #fefce8;
+}
+.bootcamp-intro-sub {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  color: #cbd5e1;
+}
+.bootcamp-intro-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.bootcamp-intro-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 11px;
+  padding: 12px 14px;
+}
+.bootcamp-intro-icon {
+  font-size: 26px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.bootcamp-intro-item h3 {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+  color: #fde047;
+}
+.bootcamp-intro-item p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.48;
+  color: #e2e8f0;
+}
+.bootcamp-intro-reassure {
+  background: rgba(250, 204, 21, 0.1);
+  border: 1px dashed rgba(250, 204, 21, 0.45);
+  border-radius: 9px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  color: #fef08a;
+  margin-bottom: 16px;
+  line-height: 1.45;
+}
+.bootcamp-intro-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bootcamp-intro-cta {
+  background: linear-gradient(135deg, #facc15 0%, #eab308 100%);
+  color: #090d16;
+  border: 2px solid #090d16;
+  border-radius: 10px;
+  font-weight: 900;
+  font-size: 15px;
+  padding: 11px 22px;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(250, 204, 21, 0.35);
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+.bootcamp-intro-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
 @keyframes bootcampPulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.95), 0 0 16px rgba(250, 204, 21, 0.7); }
   50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0), 0 0 26px rgba(250, 204, 21, 1); }

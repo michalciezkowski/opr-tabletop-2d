@@ -115,6 +115,7 @@ let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
 let bootcampStep: number | null = null;
+let bootcampIntroOpen = false;
 let canvasToastText: string | null = null;
 let canvasToastTimer: number | null = null;
 
@@ -1410,14 +1411,59 @@ function renderBootcampBannerHtml(): string {
       <span class="bootcamp-badge">🎓 OPR DLA OPORNYCH • Krok ${info.index + 1}/${info.total}</span>
       <div class="bootcamp-text">
         <strong>${escapeHtml(info.title)}:</strong> ${info.body}
+        ${info.extraHtml ?? ''}
       </div>
       <div class="row" style="flex-shrink:0;">
+        <button class="btn btn-sm" data-action="open-bootcamp-intro" title="Przypomnij 3 podstawowe zasady gry">💡 O co chodzi?</button>
         ${
           isDone
             ? `<button class="btn btn-sm" style="background:#facc15;color:#090d16;font-weight:800;border-color:#090d16;" data-action="exit-bootcamp-play">⚔️ Przejdź do prawdziwej bitwy!</button>`
             : `<button class="btn btn-sm" data-action="bootcamp-next" title="Przejdź ręcznie do kolejnego kroku">Pomiń →</button>`
         }
         <button class="btn btn-sm" data-action="exit-bootcamp">✕ Wyjdź</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderBootcampIntroModalHtml(): string {
+  if (bootcampStep === null || !bootcampIntroOpen) return '';
+  return `
+    <div class="bootcamp-intro-backdrop">
+      <div class="bootcamp-intro-card">
+        <span class="bootcamp-intro-kicker">🎓 OPR dla Opornych • Krok 0 (30 sekund)</span>
+        <h2>Zanim klikniesz — o co w tym w ogóle chodzi?</h2>
+        <p class="bootcamp-intro-sub">Nie musisz znać żadnych gier bitewnych. Cała idea gry mieści się w 3 prostych punktach:</p>
+        <div class="bootcamp-intro-grid">
+          <div class="bootcamp-intro-item">
+            <div class="bootcamp-intro-icon">♟️</div>
+            <div>
+              <h3>1. Co to za gra?</h3>
+              <p>To cyfrowa planszówka taktyczna — trochę jak <strong>szachy</strong> albo <strong>XCOM</strong>, tylko bez kratek na podłodze. Zamiast nich <strong>kolorowe koła</strong> wokół Twojej figurki pokazują, jak daleko może pójść i strzelić.</p>
+            </div>
+          </div>
+          <div class="bootcamp-intro-item">
+            <div class="bootcamp-intro-icon">🚩</div>
+            <div>
+              <h3>2. Jak się wygrywa?</h3>
+              <p>Gra trwa <strong>4 rundy</strong>. Wygrywa ten, kto na koniec rund kontroluje więcej <strong>żółtych punktów (flag)</strong> na mapie — za każdy dostajesz punkt zwycięstwa. Strzelanie i walka służą temu, by przegonić wroga z tych miejsc.</p>
+            </div>
+          </div>
+          <div class="bootcamp-intro-item">
+            <div class="bootcamp-intro-icon">🔄</div>
+            <div>
+              <h3>3. Jak wygląda tura?</h3>
+              <p>Gracie <strong>na zmianę</strong>: Ty wybierasz <strong>1 niebieską figurkę</strong> (ruszasz nią i atakujesz) → potem komputer rusza <strong>1 czerwoną figurką</strong>. Gdy wszystkie figurki wykonają ruch, liczymy punkty i zaczyna się kolejna runda!</p>
+            </div>
+          </div>
+        </div>
+        <div class="bootcamp-intro-reassure">
+          💡 <strong>Nic tu nie zepsujesz:</strong> w tym samouczku na planszy i przyciskach zawsze pulsuje dokładnie to, w co masz kliknąć. Wszystkie rzuty kostką komputer liczy za Ciebie.
+        </div>
+        <div class="bootcamp-intro-actions">
+          <button class="btn btn-sm" data-action="exit-bootcamp">← Wróć do menu</button>
+          <button class="bootcamp-intro-cta" data-action="close-bootcamp-intro">🚀 Rozumiem, pokaż na żywo! →</button>
+        </div>
       </div>
     </div>
   `;
@@ -2119,6 +2165,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'go-setup': {
       const wasBootcamp = bootcampStep !== null || state.tableWidth === 32;
       bootcampStep = null;
+      bootcampIntroOpen = false;
       overlay.bootcampHint = null;
       overlay.bootcampMode = false;
       setScriptedD6Rolls(null);
@@ -2143,11 +2190,24 @@ function handleAction(action: string, el: HTMLElement): void {
       undoStack = [];
       state = createBootcampState();
       bootcampStep = 0;
+      bootcampIntroOpen = true;
       zoom = 1;
       panX = 0;
       panY = 0;
       overlay.aiPath = [];
       overlay.effects = [];
+      renderApp();
+      return;
+    }
+    case 'open-bootcamp-intro': {
+      if (bootcampStep !== null) {
+        bootcampIntroOpen = true;
+        renderApp();
+      }
+      return;
+    }
+    case 'close-bootcamp-intro': {
+      bootcampIntroOpen = false;
       renderApp();
       return;
     }
@@ -2160,6 +2220,7 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'exit-bootcamp': {
       bootcampStep = null;
+      bootcampIntroOpen = false;
       overlay.bootcampHint = null;
       setScriptedD6Rolls(null);
       state = createInitialState('skirmish');
@@ -2169,6 +2230,7 @@ function handleAction(action: string, el: HTMLElement): void {
     }
     case 'exit-bootcamp-play': {
       bootcampStep = null;
+      bootcampIntroOpen = false;
       overlay.bootcampHint = null;
       setScriptedD6Rolls(null);
       state = createInitialState('skirmish');
@@ -3345,9 +3407,10 @@ function renderApp(): void {
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
   const guideHtml = guideOpen ? renderGuideModalHtml(guideTab) : '';
   const tourHtml = tourStep !== null ? renderTourOverlayHtml(tourStep) : '';
+  const bootcampIntroHtml = renderBootcampIntroModalHtml();
   const gameOverHtml =
     state.phase === 'play' && state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
-  root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
+  root.innerHTML = baseHtml + guideHtml + tourHtml + bootcampIntroHtml + gameOverHtml;
   applyBootcampHighlights();
 
   const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;

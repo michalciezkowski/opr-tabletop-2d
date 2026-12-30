@@ -31,6 +31,7 @@ export interface BootcampStepInfo {
   id: BootcampStepId;
   title: string;
   body: string;
+  extraHtml?: string;
   highlightAction?: string; // data-action attribute to pulse in UI
   highlightSelector?: string; // optional element id to pulse (e.g. #tour-ai-panel)
 }
@@ -42,89 +43,100 @@ const BOOTCAMP_STEPS: Array<{
   id: BootcampStepId;
   title: string;
   body: string;
+  extraHtml?: string;
   highlightAction?: string;
   highlightSelector?: string;
 }> = [
   {
     id: 'select_shooter',
-    title: 'Poznaj swoją jednostkę i 3 kręgi',
-    body: 'Kliknij niebieską <strong>Siostrę Strzelczynię</strong> na mapie. Zobaczysz 3 kręgi: 🟢 <strong>6"</strong> (ruch + strzał), 🟠 <strong>12"</strong> (bieg lub szarża), 🔵 <strong>18"</strong> (zasięg karabinu).',
+    title: 'Wybierz swoją pierwszą figurkę',
+    body: 'Kliknij niebieską <strong>Siostrę Strzelczynię</strong> na planszy. Zobaczysz wokół niej <strong>3 kolorowe koła</strong>: 🟢 <strong>zielone</strong> (podejście + strzał), 🟠 <strong>pomarańczowe</strong> (szybki bieg lub szarża) i 🔵 <strong>niebieskie</strong> (jak daleko dolatują kule z jej karabinu).',
   },
   {
     id: 'move_shooter',
-    title: 'Ruch Advance (do 6") na znacznik VP',
-    body: 'Przeciągnij <strong>Siostrę Strzelczynię</strong> na pulsujący <strong>zielony punkt</strong> (wewnątrz zielonego kręgu 6"). Dzięki temu przejmiesz żółty znacznik #1 i wciąż będziesz mógł strzelić!',
+    title: 'Podejdź do żółtego punktu (flagi)',
+    body: 'Złap <strong>Siostrę Strzelczynię</strong> myszką i przeciągnij na pulsujący <strong>zielony punkt</strong> (wewnątrz 🟢 zielonego koła). Staniesz obok <strong>żółtego znacznika #1</strong>, żeby go przejąć, i nadal będziesz mógł strzelić!',
   },
   {
     id: 'shoot_scout',
-    title: 'Wyceluj, wybierz broń i strzel',
-    body: 'Kliknij wrogiego <strong>Orka Zwiadowcę</strong> (zobaczysz zieloną linię <code>CLEAR</code>). Następnie w panelu po prawej sprawdź listę broni (<strong>Battle Rifle 18"</strong>) i kliknij podświetlony przycisk <strong>⚔️ Atakuj</strong>!',
+    title: 'Wyceluj w czerwonego wroga i strzel',
+    body: 'Kliknij czerwonego <strong>Orka Zwiadowcę</strong> — pojawi się zielona linia (czysty strzał, nic go nie zasłania). Teraz spójrz w panel po prawej i kliknij pulsujący przycisk <strong>⚔️ Atakuj</strong>!',
     highlightAction: 'execute-auto-attack',
   },
   {
     id: 'inspect_log_finish',
-    title: 'Gdzie są rzuty kośćmi? (Dziennik)',
-    body: 'Wróg padł! Aplikacja rzuciła za Ciebie kostkami D6 — wynik widzisz w <strong>📜 Ostatnim wpisie</strong> (u góry po prawej) oraz w pełnym <strong>Dzienniku Bitwy</strong> na dole. Teraz kliknij <strong>✓ Zakończ aktywację</strong>.',
+    title: 'Wróg padł! Zobacz dlaczego i oddaj turę',
+    body: 'Świetnie! Teraz kliknij <strong>✓ Zakończ aktywację</strong> (po prawej) — to oznacza „ta figurka już skończyła swój ruch, teraz kolej komputera”.',
+    extraHtml: `
+      <div class="bootcamp-dice-box">
+        <div class="bootcamp-dice-title">🎲 Jak działają ataki? (zawsze 2 rzuty kostką — komputer robi je za Ciebie)</div>
+        <div class="bootcamp-dice-steps">
+          <div class="bootcamp-dice-step"><strong>1. 🎯 Trafienie:</strong> Twoja figurka rzuciła 4 kostki <code>[6, 5, 4, 2]</code> → wynik <code>4+</code> to trafienie (<strong>3 trafienia</strong>).</div>
+          <div class="bootcamp-dice-step"><strong>2. 🛡️ Obrona wroga:</strong> Ork rzucił za pancerz <code>[2, 1, 2]</code> → nic nie odbił i odpadł z gry!</div>
+        </div>
+        <div class="bootcamp-dice-note">Zapis każdego rzutu zawsze znajdziesz w okienku <strong>📜 Ostatni wpis</strong> po prawej oraz w Dzienniku na dole.</div>
+      </div>
+    `,
     highlightAction: 'finish-unit-activation',
     highlightSelector: '#tour-ai-panel',
   },
   {
     id: 'run_ai_1',
-    title: 'Tura przeciwnika (naprzemienne aktywacje)',
-    body: 'W OPR ruszamy się <strong>na zmianę</strong>. Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — zobaczysz jak drugi (żywy!) <strong>Ork Wojownik</strong> biegnie w Twoją stronę.',
+    title: 'Kolej komputera (ruch na zmianę)',
+    body: 'W tej grze ruszacie się <strong>po jednej figurce na zmianę</strong>. Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — zobaczysz jak czerwony <strong>Ork Wojownik</strong> biegnie w stronę Twojej drugiej figurki.',
     highlightAction: 'run-ai',
   },
   {
     id: 'charge_warrior',
-    title: 'Szarża (Charge do 12") z mieczem',
-    body: 'Kliknij <strong>Siostrę z Mieczem</strong>. Jej pistolet ma tylko <code>9"</code> (za krótko!), ale mając <strong>miecz</strong> możesz zaszarżować aż w 🟠 pomarańczowym kręgu <code>12"</code>! Przeciągnij ją na pulsujący punkt obok <strong>Orka Wojownika</strong>.',
+    title: 'Szarża wręcz (atak z bliska)',
+    body: 'Twoja kolej! Kliknij drugą niebieską figurkę — <strong>Siostrę z Mieczem</strong>. Jej pistolet nie sięga wroga, ale z mieczem może <strong>zaszarżować</strong> aż do 🟠 pomarańczowego koła! Przeciągnij ją na pulsujący punkt tuż obok <strong>Orka Wojownika</strong>.',
   },
   {
     id: 'melee_attack',
-    title: 'Walka wręcz i Kontratak',
-    body: 'Kliknij <strong>Orka Wojownika</strong>, w panelu po prawej wybierz z listy broni <strong>Power Sword</strong> i kliknij <strong>⚔️ Atakuj</strong>. Potem kliknij <strong>✓ Zakończ aktywację</strong> — zobaczysz <strong>kontratak</strong> Orka i odsunięcie o <code>1"</code>!',
+    title: 'Cios mieczem i kontratak wroga',
+    body: 'Kliknij <strong>Orka Wojownika</strong>, a w panelu po prawej kliknij <strong>⚔️ Atakuj</strong> (miecz <em>Power Sword</em> jest już wybrany). Potem kliknij <strong>✓ Zakończ aktywację</strong> — w walce z bliska wróg zawsze <strong>oddaje cios (kontratak)</strong>, jeśli przeżyje!',
     highlightAction: 'execute-auto-attack',
   },
   {
     id: 'run_ai_2',
-    title: 'Powolny wróg (cecha Slow)',
-    body: 'Został jeszcze <strong>Ork Pancerny</strong> z cechą <code>Slow</code> (rusza się wolniej). Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — w tej rundzie nie zdąży do Ciebie dobiec, ale schowa się za barykadą!',
+    title: 'Powolny przeciwnik (cecha Slow)',
+    body: 'Komputerowi został jeszcze gruby <strong>Ork Pancerny</strong> — ma ciężką zbroję, więc porusza się powoli (<em>Slow</em>). Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — nie zdąży zaatakować, ale schowa się za barykadą!',
     highlightAction: 'run-ai',
   },
   {
     id: 'end_round_1',
-    title: 'Zdobywanie punktów (VP) i nowa runda',
-    body: 'Wszyscy się ruszyli! Twoja Strzelczyni stoi w <code>3"</code> od <strong>znacznika #1</strong> (stał się niebieski). Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby zgarnąć <strong>+1 VP</strong> i zacząć Rundę 2!',
+    title: 'Koniec Rundy 1 — zgarniasz punkt!',
+    body: 'Wszystkie figurki na planszy już się ruszyły! Twoja Strzelczyni stoi przy <strong>znaczniku #1</strong> (zmienił kolor na niebieski = jest Twój). Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby zgarnąć <strong>+1 punkt zwycięstwa (VP)</strong> i zacząć Rundę 2!',
     highlightAction: 'end-round',
   },
   {
     id: 'shoot_in_cover',
-    title: 'Runda 2: Strzał przez Osłonę (Cover +1)',
-    body: 'W Rundzie 2 jednostki są znów gotowe! Kliknij <strong>Siostrę Strzelczynię</strong>, wyceluj w <strong>Orka Pancernego</strong> za barykadą — linia jest <strong>żółta (<code>COVER +1</code>)</strong>! Kliknij <strong>⚔️ Atakuj</strong> (zobaczysz <code>-1 Cover</code> w dzienniku), a potem <strong>✓ Zakończ aktywację</strong>.',
+    title: 'Runda 2: Strzał do wroga za murkiem (Osłona)',
+    body: 'Nowa runda = wszystkie figurki znów mogą działać! Kliknij <strong>Siostrę Strzelczynię</strong> i wyceluj w <strong>Orka Pancernego</strong> za barykadą. Zobaczysz <strong>żółtą linię</strong> — murek daje mu <strong>osłonę (Cover)</strong>, więc łatwiej mu się obronić. Kliknij <strong>⚔️ Atakuj</strong>, a potem <strong>✓ Zakończ aktywację</strong>.',
     highlightAction: 'execute-auto-attack',
   },
   {
     id: 'run_ai_r2_charge',
-    title: 'Atak wroga wręcz i Twój Kontratak!',
-    body: 'Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — <strong>Ork Wojownik</strong> szarżuje z powrotem na Twoją <strong>Protector Sister</strong>! Jego ciosy odbijają się od tarczy, a Twoja Siostra <strong>kontratakuje i go zabija</strong>!',
+    title: 'Wróg atakuje — ale Twoja figurka oddaje!',
+    body: 'Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — ranny <strong>Ork Wojownik</strong> rzuca się z powrotem na Twoją <strong>Siostrę z Mieczem</strong>. Jego ciosy pudłują, a Twoja figurka <strong>kontratakuje i go pokonuje</strong>!',
     highlightAction: 'run-ai',
   },
   {
     id: 'finish_slow_r2',
-    title: 'Dobicie ostatniego wroga!',
-    body: 'Został tylko ranny <strong>Ork Pancerny</strong> (<code>1/3 HP</code>)! Kliknij <strong>Protector Sister (Miecz)</strong>, wyceluj w niego (sięga nawet krótki pistolet <code>9"</code> albo szarża mieczem!), kliknij <strong>⚔️ Atakuj</strong> i zakończ aktywację.',
+    title: 'Dobicie ostatniego przeciwnika!',
+    body: 'Został tylko ranny <strong>Ork Pancerny</strong> (ma już tylko <code>1/3</code> życia)! Kliknij swoją <strong>Siostrę z Mieczem</strong>, wyceluj w niego (sięga już pistoletem albo mieczem!), kliknij <strong>⚔️ Atakuj</strong> i zakończ aktywację.',
     highlightAction: 'execute-auto-attack',
   },
   {
     id: 'end_round_2',
-    title: 'Zakończ Rundę 2 i zbierz +1 VP',
-    body: 'Wszyscy wrogowie pokonani, a znacznik #1 jest Twój! Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby zgarnąć kolejny punkt zwycięstwa (<code>2 VP</code>)!',
+    title: 'Zakończ Rundę 2 i odbierz kolejny punkt',
+    body: 'Wszyscy wrogowie pokonani, a znacznik #1 należy do Ciebie! Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby dopisać drugi punkt zwycięstwa (<code>2 VP</code>).',
     highlightAction: 'end-round',
   },
   {
     id: 'complete',
-    title: '🎉 Gratulacje! Znasz już całe OPR!',
-    body: 'Opanowałeś 3 kręgi, ruch <code>Advance</code>, strzelanie, dziennik kości, tury AI, szarżę <code>Charge 12"</code> z kontratakiem, cechę <code>Slow</code>, osłonę <code>Cover +1</code> i zdobywanie <code>VP</code>. Możesz zaczynać prawdziwą bitwę!',
+    title: '🎉 Brawo! Rozumiesz już całą grę!',
+    body: 'Właśnie rozegrałeś swoją pierwszą bitwę: wiesz już jak działają <strong>kolorowe koła ruchu i zasięgu</strong>, <strong>strzelanie</strong>, <strong>2 rzuty kostką</strong>, <strong>szarża i kontratak</strong>, <strong>osłona za murkiem</strong> oraz <strong>przejmowanie punktów (flag)</strong>. Czas na prawdziwą bitwę!',
   },
 ];
 
@@ -592,7 +604,7 @@ export function getBootcampCanvasHint(
       point: { x: shooter.models[0].x, y: shooter.models[0].y },
       radiusIn: 1.5,
       color: '#facc15',
-      label: '👆 Kliknij tę figurkę',
+      label: '👆 Kliknij niebieską figurkę',
       kind: 'click_unit',
     };
   }
@@ -601,7 +613,7 @@ export function getBootcampCanvasHint(
       point: BOOTCAMP_SHOOT_SPOT,
       radiusIn: 1.6,
       color: '#4ade80',
-      label: '⬇️ Przeciągnij tutaj (≤ 6")',
+      label: '⬇️ Przeciągnij tutaj (obok flagi)',
       kind: 'move_here',
     };
   }
@@ -611,7 +623,7 @@ export function getBootcampCanvasHint(
         point: { x: scout.models[0].x, y: scout.models[0].y },
         radiusIn: 1.5,
         color: '#f87171',
-        label: '🎯 Kliknij wroga (Cel)',
+        label: '🎯 Kliknij czerwonego wroga',
         kind: 'click_enemy',
       };
     }
@@ -631,7 +643,7 @@ export function getBootcampCanvasHint(
       point: BOOTCAMP_CHARGE_SPOT,
       radiusIn: 1.5,
       color: '#fb923c',
-      label: '⚔️ Szarżuj tutaj (≤ 12")',
+      label: '⚔️ Przeciągnij tutaj (Szarża)',
       kind: 'move_here',
     };
   }
