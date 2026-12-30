@@ -310,14 +310,14 @@ function classifyWeaponEffectStyle(weapon: WeaponProfile | undefined, isMelee: b
   if (!weapon) return 'salvo';
   const wn = weapon.name.toLowerCase();
   const rulesText = weapon.rules.join(' ').toLowerCase();
+  if (/\b(flamer|flame|inferno|burna|pyre|torch|incinerator|chem-?cannon|acid|hellfire|breath|spore)\b/i.test(wn)) {
+    return 'flamer';
+  }
   if (
     /\bblast\s*\(/i.test(rulesText) ||
-    /\b(rocket|missile|mortar|grenade|artillery|bomb|launcher|battle cannon|demolisher)\b/i.test(wn)
+    /\b(rocket|missile|mortar|grenade|artillery|bomb|launcher|battle cannon|demolisher|seismic)\b/i.test(wn)
   ) {
     return 'blast';
-  }
-  if (/\b(flamer|flame|inferno|burna|pyre|torch|incinerator)\b/i.test(wn)) {
-    return 'flamer';
   }
   if (
     /\b(plasma|laser|las|melta|rail|sniper|fusion|ion|beam|zap|tesla|lance|psy)\b/i.test(wn) ||
@@ -462,10 +462,11 @@ function spawnCombatEffects(
     durationMs: 1680,
   });
 
+  const sfxShotCount = Math.max(origins.length, weapon?.attacks ?? 1);
   if (delayMs > 0) {
-    window.setTimeout(() => playWeaponSfx(style, origins.length), delayMs);
+    window.setTimeout(() => playWeaponSfx(style, sfxShotCount), delayMs);
   } else {
-    playWeaponSfx(style, origins.length);
+    playWeaponSfx(style, sfxShotCount);
   }
 
   overlay.effects = next;
