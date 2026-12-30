@@ -233,6 +233,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'rebel_hovercraft',
   'rebel_tank',
   'rebel_dropship',
+  // Gangs of Eden A — Gang Leader, Veteran, Brute, Trooper, Shield, Sniper, Tech & Outrider
+  'gang_leader',
+  'gang_veteran',
+  'gang_brute',
+  'gang_trooper',
+  'gang_shield',
+  'gang_sniper',
+  'gang_tech',
+  'gang_outrider',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

@@ -178,7 +178,15 @@ export type MiniatureSpriteKey =
   | 'rebel_attack_bike'
   | 'rebel_hovercraft'
   | 'rebel_tank'
-  | 'rebel_dropship';
+  | 'rebel_dropship'
+  | 'gang_leader'
+  | 'gang_veteran'
+  | 'gang_brute'
+  | 'gang_trooper'
+  | 'gang_shield'
+  | 'gang_sniper'
+  | 'gang_tech'
+  | 'gang_outrider';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -486,6 +494,20 @@ export function classifyMiniatureSpriteKey(
     return 'rebel_ursid';
   }
 
+  // Faction-specific sprites: Gangs of Eden / Hive City Gangs
+  const isGang =
+    /\b(gangs?|gangers?|eden|hive ?city|juves?|outlaws?|scavengers?|punks?|outriders?|scum|underhive|goliath ?gang|escher|orlock|van ?saar|cawdor|delaque|nomads?|raiders?|bruisers?)\b/i.test(n);
+  if (isGang) {
+    if (/\b(outriders?|lancers?|monowheel|cavalry)\b/i.test(n) || isBiker) return 'gang_outrider';
+    if (/\b(brutes?|bruisers?|ogres?|enforcers?|heavy ?champ\w*|juggernaut)\b/i.test(n) || model.maxWounds >= 3) return 'gang_brute';
+    if (/\b(snipers?|scouts?|marksmen|hunters?)\b/i.test(n)) return 'gang_sniper';
+    if (/\b(shields?|breachers?|riot|strikers?)\b/i.test(n)) return 'gang_shield';
+    if (/\b(techs?|mechanics?|welders?|shock|specialists?|gunners?|heavy)\b/i.test(n)) return 'gang_tech';
+    if (/\b(veterans?|boss|champions?|lieutenants?)\b/i.test(n)) return 'gang_veteran';
+    if (isHero || /\b(leaders?|commanders?|captains?|hero)\b/i.test(n)) return 'gang_leader';
+    return 'gang_trooper';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -642,7 +664,8 @@ export function drawStandeeMiniature25d(
     key === 'rebel_attack_bike' ||
     key === 'rebel_hovercraft' ||
     key === 'rebel_tank' ||
-    key === 'rebel_dropship';
+    key === 'rebel_dropship' ||
+    key === 'gang_outrider';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -720,6 +743,8 @@ export function drawStandeeMiniature25d(
     key === 'rebel_hovercraft' ||
     key === 'rebel_tank' ||
     key === 'rebel_dropship' ||
+    key === 'gang_brute' ||
+    key === 'gang_outrider' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -743,7 +768,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader' || key === 'rebel_leader' || key === 'rebel_squamatian'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader' || key === 'rebel_leader' || key === 'rebel_squamatian' || key === 'gang_leader' || key === 'gang_veteran'
         ? 2.75
         : isVehicle
           ? 2.25
