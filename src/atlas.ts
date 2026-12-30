@@ -179,6 +179,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'inq_walker',
   'inq_apc',
   'inq_chem_tank',
+  // 9A: Soul-Snatcher Cults — Patriarch, Champion, Hitman, Leader, Neophyte, Biker, Acolyte & Mutant
+  'cult_patriarch',
+  'cult_champion',
+  'cult_hitman',
+  'cult_leader',
+  'cult_neophyte',
+  'cult_biker',
+  'cult_acolyte',
+  'cult_mutant',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

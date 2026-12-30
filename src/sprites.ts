@@ -130,7 +130,15 @@ export type MiniatureSpriteKey =
   | 'inq_blade_assassin'
   | 'inq_walker'
   | 'inq_apc'
-  | 'inq_chem_tank';
+  | 'inq_chem_tank'
+  | 'cult_patriarch'
+  | 'cult_champion'
+  | 'cult_hitman'
+  | 'cult_leader'
+  | 'cult_neophyte'
+  | 'cult_biker'
+  | 'cult_acolyte'
+  | 'cult_mutant';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -370,6 +378,21 @@ export function classifyMiniatureSpriteKey(
     return 'inq_trooper';
   }
 
+  // Faction-specific sprites: Soul-Snatcher Cults (Underground Alien-Hybrid Mining Cult)
+  const isSoulSnatcher =
+    /\b(soul-?snatch\w*|neophytes?|cult ?leader|cult ?hitman|supreme ?leader|patriarch|magus|primus|kelermorph|sanctus|aberrants?|abominant|acolytes? ?hybrid|hybrid ?acolytes?|metamorphs?|jackals?|mining ?cult|mutant ?brute|brute ?champion|minions?|grinder ?truck|goliath|rockgrinder|ridgerunner)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Cult Ambush|Tunneling)\b/i);
+  if (isSoulSnatcher) {
+    if (/\b(supreme ?leader|patriarch|broodlord|alpha)\b/i.test(n)) return 'cult_patriarch';
+    if (/\b(brute ?champion|abominant|overseer)\b/i.test(n)) return 'cult_champion';
+    if (/\b(hitman|kelermorph|sanctus|assassin|gunslinger|sniper)\b/i.test(n)) return 'cult_hitman';
+    if (/\b(cult ?leader|magus|primus|preacher|psyker|iconward)\b/i.test(n) || isHero) return 'cult_leader';
+    if (isBiker || /\b(jackals?|dirt-?bike|bikers?)\b/i.test(n)) return 'cult_biker';
+    if (/\b(mutant|aberrants?|brute|pick)\b/i.test(n) || model.maxWounds >= 3) return 'cult_mutant';
+    if (/\b(acolyte|hybrid|metamorph|snatcher|claw)\b/i.test(n)) return 'cult_acolyte';
+    return 'cult_neophyte';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -505,7 +528,8 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_tank' ||
     key === 'dynasty_fighter' ||
     key === 'inq_apc' ||
-    key === 'inq_chem_tank';
+    key === 'inq_chem_tank' ||
+    key === 'cult_biker';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -558,6 +582,9 @@ export function drawStandeeMiniature25d(
     key === 'inq_walker' ||
     key === 'inq_apc' ||
     key === 'inq_chem_tank' ||
+    key === 'cult_patriarch' ||
+    key === 'cult_champion' ||
+    key === 'cult_mutant' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -580,7 +607,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader'
         ? 2.75
         : isVehicle
           ? 2.25
