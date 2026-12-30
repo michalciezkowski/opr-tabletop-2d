@@ -5281,6 +5281,15 @@ const EXTERNAL_SPRITE_KEYS = new Set        ([
   'gang_sniper',
   'gang_tech',
   'gang_outrider',
+  // Gangs of Eden B — Biker, Jetbiker, Duelist, Loader, Attack Bike, Hovercraft, Tank & Dropship
+  'gang_biker',
+  'gang_jetbiker',
+  'gang_duelist',
+  'gang_loader',
+  'gang_attack_bike',
+  'gang_hovercraft',
+  'gang_tank',
+  'gang_dropship',
 ]);
 
 const imageCache = new Map                          ();
@@ -5611,8 +5620,16 @@ function classifyMiniatureSpriteKey(
   const isGang =
     /\b(gangs?|gangers?|eden|hive ?city|juves?|outlaws?|scavengers?|punks?|outriders?|scum|underhive|goliath ?gang|escher|orlock|van ?saar|cawdor|delaque|nomads?|raiders?|bruisers?)\b/i.test(n);
   if (isGang) {
-    if (/\b(outriders?|lancers?|monowheel|cavalry)\b/i.test(n) || isBiker) return 'gang_outrider';
+    if (/\b(dropship|gunship|aircraft|flyer|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'gang_dropship';
+    if (/\b(hovercraft|hover-?bus|bus|apc|transport|truck)\b/i.test(n) || unit.transportCapacity !== null) return 'gang_hovercraft';
+    if (isTank || /\b(battle ?tank|tank)\b/i.test(n)) return 'gang_tank';
+    if (/\b(attack ?bike|trike|buggy|scythe)\b/i.test(n)) return 'gang_attack_bike';
+    if (/\b(jetbik\w*|hover ?bike|speeder)\b/i.test(n)) return 'gang_jetbiker';
+    if (/\b(outriders?|lancers?|monowheel|cavalry)\b/i.test(n)) return 'gang_outrider';
+    if (isBiker || /\b(bikers?|bikes?)\b/i.test(n)) return 'gang_biker';
+    if (/\b(loader|power-?loader|walker|exo-?suit|mech|clamp)\b/i.test(n) || isWalker) return 'gang_loader';
     if (/\b(brutes?|bruisers?|ogres?|enforcers?|heavy ?champ\w*|juggernaut)\b/i.test(n) || model.maxWounds >= 3) return 'gang_brute';
+    if (/\b(duelists?|assassins?|blades?|guard|bodyguard|melee)\b/i.test(n)) return 'gang_duelist';
     if (/\b(snipers?|scouts?|marksmen|hunters?)\b/i.test(n)) return 'gang_sniper';
     if (/\b(shields?|breachers?|riot|strikers?)\b/i.test(n)) return 'gang_shield';
     if (/\b(techs?|mechanics?|welders?|shock|specialists?|gunners?|heavy)\b/i.test(n)) return 'gang_tech';
@@ -5717,7 +5734,9 @@ function drawStandeeMiniature25d(
     key === 'inf_swarm' ||
     key === 'rebel_locust' ||
     key === 'rebel_jetbiker' ||
-    key === 'rebel_dropship';
+    key === 'rebel_dropship' ||
+    key === 'gang_jetbiker' ||
+    key === 'gang_dropship';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -5778,7 +5797,13 @@ function drawStandeeMiniature25d(
     key === 'rebel_hovercraft' ||
     key === 'rebel_tank' ||
     key === 'rebel_dropship' ||
-    key === 'gang_outrider';
+    key === 'gang_outrider' ||
+    key === 'gang_biker' ||
+    key === 'gang_jetbiker' ||
+    key === 'gang_attack_bike' ||
+    key === 'gang_hovercraft' ||
+    key === 'gang_tank' ||
+    key === 'gang_dropship';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -5858,6 +5883,11 @@ function drawStandeeMiniature25d(
     key === 'rebel_dropship' ||
     key === 'gang_brute' ||
     key === 'gang_outrider' ||
+    key === 'gang_loader' ||
+    key === 'gang_attack_bike' ||
+    key === 'gang_hovercraft' ||
+    key === 'gang_tank' ||
+    key === 'gang_dropship' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
