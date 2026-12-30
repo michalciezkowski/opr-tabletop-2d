@@ -98,7 +98,15 @@ export type MiniatureSpriteKey =
   | 'daemon_avatar'
   | 'daemon_serpent'
   | 'daemon_cerberus'
-  | 'daemon_brute';
+  | 'daemon_brute'
+  | 'dynasty_leader'
+  | 'dynasty_royal_guard'
+  | 'dynasty_warrior'
+  | 'dynasty_ninja'
+  | 'dynasty_sniper'
+  | 'dynasty_oni'
+  | 'dynasty_jetbike'
+  | 'dynasty_winged';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -284,6 +292,23 @@ export function classifyMiniatureSpriteKey(
     return 'daemon_warrior';
   }
 
+  // Faction-specific sprites: Eternal Dynasty (Cyber-Samurai)
+  const isDynasty =
+    /\b(dynasty|eternal ?dynasty|royal ?guard|samurai|ninjas?|shinobi|oni|shogun|daimyo|tengu|winged ?guard|cyber-?samurai|dragon ?bike|attack ?jetbike)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Clan Warrior|Dynasty)\b/i);
+  if (isDynasty) {
+    if (/\b(jetbikes?|riders?|bikes?|cavalry|hover ?bike)\b/i.test(n) || isBiker) return 'dynasty_jetbike';
+    if (/\b(oni|battlesuit|exo-?suit|heavy ?suit)\b/i.test(n) || (isWalker && model.maxWounds <= 6)) return 'dynasty_oni';
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (/\b(winged|tengu|jump|sky)\b/i.test(n) || isFlying) return 'dynasty_winged';
+    if (/\b(ninjas?|shinobi|assassins?|shadow)\b/i.test(n)) return 'dynasty_ninja';
+    if (/\b(snipers?|scouts?|marksmen|hunters?)\b/i.test(n)) return 'dynasty_sniper';
+    if (/\b(royal ?guard|honour ?guard|honor ?guard|bodyguard|spear|halberd)\b/i.test(n)) return 'dynasty_royal_guard';
+    if (isHero || /\b(leader|shogun|daimyo|commander|lord|champion)\b/i.test(n)) return 'dynasty_leader';
+    return 'dynasty_warrior';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -370,7 +395,9 @@ export function drawStandeeMiniature25d(
     key === 'daemon_ascended' ||
     key === 'daemon_fury' ||
     key === 'daemon_drake' ||
-    key === 'daemon_avatar';
+    key === 'daemon_avatar' ||
+    key === 'dynasty_jetbike' ||
+    key === 'dynasty_winged';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -408,7 +435,8 @@ export function drawStandeeMiniature25d(
     key === 'dark_fighter' ||
     key === 'dark_gunship' ||
     key === 'daemon_juggernaut' ||
-    key === 'daemon_cannon';
+    key === 'daemon_cannon' ||
+    key === 'dynasty_jetbike';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -450,6 +478,7 @@ export function drawStandeeMiniature25d(
     key === 'daemon_serpent' ||
     key === 'daemon_cerberus' ||
     key === 'daemon_brute' ||
+    key === 'dynasty_oni' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -471,7 +500,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader'
         ? 2.75
         : isVehicle
           ? 2.25

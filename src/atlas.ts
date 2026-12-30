@@ -143,6 +143,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'daemon_serpent',
   'daemon_cerberus',
   'daemon_brute',
+  // 6A: Eternal Dynasty — Cyber-Samurai Infantry, Ninjas, ONI, Jetbike & Leader
+  'dynasty_leader',
+  'dynasty_royal_guard',
+  'dynasty_warrior',
+  'dynasty_ninja',
+  'dynasty_sniper',
+  'dynasty_oni',
+  'dynasty_jetbike',
+  'dynasty_winged',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
