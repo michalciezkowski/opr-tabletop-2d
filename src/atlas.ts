@@ -206,6 +206,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'inf_soldier',
   'inf_hybrid',
   'inf_hybrid_elite',
+  // 7B: Infected Colonies — Swarm, Brute, Gunner, Walker, Great Beast, Buggy, Tank & Gunship
+  'inf_swarm',
+  'inf_brute',
+  'inf_gunner',
+  'inf_walker',
+  'inf_great_beast',
+  'inf_buggy',
+  'inf_tank',
+  'inf_gunship',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

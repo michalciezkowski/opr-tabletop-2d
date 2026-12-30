@@ -154,7 +154,15 @@ export type MiniatureSpriteKey =
   | 'inf_hound'
   | 'inf_soldier'
   | 'inf_hybrid'
-  | 'inf_hybrid_elite';
+  | 'inf_hybrid_elite'
+  | 'inf_swarm'
+  | 'inf_brute'
+  | 'inf_gunner'
+  | 'inf_walker'
+  | 'inf_great_beast'
+  | 'inf_buggy'
+  | 'inf_tank'
+  | 'inf_gunship';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -422,8 +430,16 @@ export function classifyMiniatureSpriteKey(
     /\b(infected|zombies?|runners?|bug-?hounds?|bug-?swarms?|ravens?|hybrid ?elites?|hybrid ?warriors?|superior ?infected|colon\w* ?infected|plague ?colonists?|harvester ?walker)\b/i.test(n) ||
     unitHasRule(unit, /\b(Undead|Infection|Infected)\b/i);
   if (isInfected) {
+    if (/\b(gunship|skimmer|harvester|aircraft|flyer|dropship)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'inf_gunship';
+    if (/\b(great ?combat ?beast|great ?beast|monstrosity|titan|behemoth)\b/i.test(n) || (model.maxWounds >= 12 && !isTank)) return 'inf_great_beast';
+    if (/\b(buggy|recon ?buggy|truck|apc|jeep)\b/i.test(n)) return 'inf_buggy';
+    if (isTank || /\b(destroyer ?tank|tank)\b/i.test(n)) return 'inf_tank';
+    if (isWalker || /\b(sentinel|walker|mech)\b/i.test(n)) return 'inf_walker';
+    if (/\b(swarms?|ravens?|grubs?|bugs?|bats?)\b/i.test(n)) return 'inf_swarm';
     if (/\b(superior|abomination|tentacle|overlord)\b/i.test(n) || (isHero && /\bbrute\b/i.test(n))) return 'inf_superior';
+    if (/\b(brute|ogre|hulk)\b/i.test(n) || model.maxWounds >= 3) return 'inf_brute';
     if (/\b(hybrid.*leader|elite.*leader|commander|alpha)\b/i.test(n) || isHero) return 'inf_hybrid_leader';
+    if (/\b(gunners?|heavy ?weapon|weapon ?team|support)\b/i.test(n)) return 'inf_gunner';
     if (/\b(bug-?hounds?|hounds?|dogs?)\b/i.test(n)) return 'inf_hound';
     if (/\b(hybrid.*elite|elites?|commando|sniper)\b/i.test(n)) return 'inf_hybrid_elite';
     if (/\b(hybrid|claw)\b/i.test(n)) return 'inf_hybrid';
@@ -523,7 +539,9 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_winged' ||
     key === 'dynasty_drones' ||
     key === 'dynasty_fighter' ||
-    key === 'inq_psyker';
+    key === 'inq_psyker' ||
+    key === 'inf_gunship' ||
+    key === 'inf_swarm';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -573,7 +591,10 @@ export function drawStandeeMiniature25d(
     key === 'cult_apc' ||
     key === 'cult_support_truck' ||
     key === 'cult_grinder' ||
-    key === 'cult_tank';
+    key === 'cult_tank' ||
+    key === 'inf_buggy' ||
+    key === 'inf_tank' ||
+    key === 'inf_gunship';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -638,6 +659,11 @@ export function drawStandeeMiniature25d(
     key === 'cult_tank' ||
     key === 'inf_superior' ||
     key === 'inf_hybrid_leader' ||
+    key === 'inf_brute' ||
+    key === 'inf_walker' ||
+    key === 'inf_buggy' ||
+    key === 'inf_tank' ||
+    key === 'inf_gunship' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -653,7 +679,8 @@ export function drawStandeeMiniature25d(
     key === 'hdf_superheavy_tank' ||
     key === 'daemon_titan' ||
     key === 'daemon_avatar' ||
-    key === 'dynasty_titan';
+    key === 'dynasty_titan' ||
+    key === 'inf_great_beast';
 
   // Scale standee height cleanly relative to base radius
   const heightMult = isTitan
