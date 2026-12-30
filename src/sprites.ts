@@ -202,7 +202,15 @@ export type MiniatureSpriteKey =
   | 'bro_pathfinder'
   | 'bro_support'
   | 'bro_biker'
-  | 'bro_speeder';
+  | 'bro_speeder'
+  | 'bro_walker'
+  | 'bro_heavy_walker'
+  | 'bro_apc'
+  | 'bro_battle_tank'
+  | 'bro_heavy_tank'
+  | 'bro_drop_pod'
+  | 'bro_fighter'
+  | 'bro_gunship';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -537,6 +545,21 @@ export function classifyMiniatureSpriteKey(
     /\b(battle ?brothers?|prime ?brothers?|havoc ?brothers?|blood ?brothers?|wolf ?brothers?|knight ?brothers?|watch ?brothers?|master ?brothers?|brothers?|space ?marines?|marines?|intercessors?|tactical|devastators?|terminators?|destroyers?|pathfinders?|assault ?brothers?|support ?brothers?|hover ?speeders?|attack ?speeders?|land ?speeders?|drop ?pod|land ?raider|predator|rhino|dreadnought|attack ?walker|heavy ?walker)\b/i.test(n) ||
     unitHasRule(unit, /\b(Veteran Infantry|Battleborn|Prime|Havoc)\b/i);
   if (isBattleBrother) {
+    if (/\b(drop ?pod|orbital ?pod)\b/i.test(n)) return 'bro_drop_pod';
+    if (
+      /\b(gunship|stormraven|dropship)\b/i.test(n) ||
+      (unitHasRule(unit, /\bAircraft\b/i) && unit.transportCapacity !== null)
+    ) {
+      return 'bro_gunship';
+    }
+    if (/\b(attack ?fighter|fighter|stormtalon|aircraft|jet|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) {
+      return 'bro_fighter';
+    }
+    if (/\b(heavy.*tank|assault.*tank|land ?raider|repulsor)\b/i.test(n)) return 'bro_heavy_tank';
+    if (/\b(apc|rhino|impulsor|razorback)\b/i.test(n) || unit.transportCapacity !== null) return 'bro_apc';
+    if (isTank || /\b(battle ?tank|predator|gladiator|tank)\b/i.test(n)) return 'bro_battle_tank';
+    if (/\b(heavy.*walker|siege|leviathan|redemptor|brutalis|ballistus)\b/i.test(n)) return 'bro_heavy_walker';
+    if (isWalker || /\b(walker|dreadnought|dread)\b/i.test(n)) return 'bro_walker';
     if (/\b(speeders?|hover ?speeders?|attack ?speeders?|land ?speeders?)\b/i.test(n)) return 'bro_speeder';
     if (isBiker) return 'bro_biker';
     if (isHero || /\b(master|captain|commander|chapter master|lord|chaplain|librarian|champion)\b/i.test(n)) {
@@ -656,7 +679,9 @@ export function drawStandeeMiniature25d(
     key === 'gang_jetbiker' ||
     key === 'gang_dropship' ||
     key === 'bro_assault' ||
-    key === 'bro_speeder';
+    key === 'bro_speeder' ||
+    key === 'bro_fighter' ||
+    key === 'bro_gunship';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -725,7 +750,13 @@ export function drawStandeeMiniature25d(
     key === 'gang_tank' ||
     key === 'gang_dropship' ||
     key === 'bro_biker' ||
-    key === 'bro_speeder';
+    key === 'bro_speeder' ||
+    key === 'bro_apc' ||
+    key === 'bro_battle_tank' ||
+    key === 'bro_heavy_tank' ||
+    key === 'bro_drop_pod' ||
+    key === 'bro_fighter' ||
+    key === 'bro_gunship';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -812,6 +843,14 @@ export function drawStandeeMiniature25d(
     key === 'gang_dropship' ||
     key === 'bro_destroyer' ||
     key === 'bro_speeder' ||
+    key === 'bro_walker' ||
+    key === 'bro_heavy_walker' ||
+    key === 'bro_apc' ||
+    key === 'bro_battle_tank' ||
+    key === 'bro_heavy_tank' ||
+    key === 'bro_drop_pod' ||
+    key === 'bro_fighter' ||
+    key === 'bro_gunship' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
