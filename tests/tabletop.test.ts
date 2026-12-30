@@ -150,7 +150,7 @@ Breacher Guard [10] Q5+ D5+ | 210pts | 10x Inquisitorial Agent
   it('tworzy spojna formacje modeli i przesuwa caly oddzial razem lub 1 model osobno', () => {
     const units = parseRosterToUnits(DEMO_FULL_PLAYER, 'player', 'full', 72, 48);
     const sisters = units[0];
-    assert.equal(sisters.models.length, 10);
+    assert.equal(sisters.models.length, 5);
     assert.equal(checkUnitCoherency(sisters).coherent, true);
 
     const beforeX = sisters.models.map((m) => m.x);

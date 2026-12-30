@@ -73,7 +73,7 @@ export function classifyMiniatureSpriteKey(
   const isWalker =
     /\b(walker|exo-suit|dreadnought|mech|titan|oni|suit|golem|giant|monster|dread)\b/i.test(n) ||
     (model.maxWounds >= 6 && unit.models.length <= 3 && !unitHasRule(unit, /\bHero\b/i) && !isTank);
-  const isBiker = /\b(biker|bike|cavalry|rider|speeder|jetbike|steed|hound|buggy)\b/i.test(n);
+  const isBiker = /\b(bikers?|bikes?|cavalry|riders?|speeders?|jetbikes?|steeds?|hounds?|buggy|buggies)\b/i.test(n);
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
   const isHero = model.label === 'H' || (unit.models.length === 1 && unitHasRule(unit, /\bHero\b/i));
 
@@ -123,13 +123,13 @@ export function classifyMiniatureSpriteKey(
     if (/\btrike\b/i.test(n)) return 'orc_trike';
     if (/\b(truck|trukk)\b/i.test(n) || unit.transportCapacity !== null) return 'orc_truck';
     if (isTank || /\btank\b/i.test(n)) return 'orc_tank';
-    if (/\b(hover[- ]?biker|jetbike|kopter|deffkopta)\b/i.test(n)) return 'orc_hover_biker';
-    if (/\b(beast rider|boar|squig|cavalry)\b/i.test(n)) return 'orc_beast_rider';
+    if (/\b(hover[- ]?bikers?|jetbikes?|kopters?|deffkoptas?)\b/i.test(n)) return 'orc_hover_biker';
+    if (/\b(beast riders?|boars?|squigs?|cavalry)\b/i.test(n)) return 'orc_beast_rider';
     if (isBiker) return 'orc_biker';
-    if (/\b(ultra veteran|ultra boss|mega|meganob)\b/i.test(n)) return 'orc_ultra';
-    if (/\b(jump pack|stormboy)\b/i.test(n) || isFlying) return 'orc_jump';
-    if (/\b(infiltrator|sniper|commando|kommando)\b/i.test(n)) return 'orc_sniper';
-    if (/\b(berserker|savage)\b/i.test(n)) return 'orc_berserker';
+    if (/\b(ultra veterans?|ultra boss|mega|meganobs?)\b/i.test(n)) return 'orc_ultra';
+    if (/\b(jump pack|stormboys?|stormboyz)\b/i.test(n) || isFlying) return 'orc_jump';
+    if (/\b(infiltrators?|snipers?|commandos?|kommandos?)\b/i.test(n)) return 'orc_sniper';
+    if (/\b(berserkers?|savages?)\b/i.test(n)) return 'orc_berserker';
     if (isHero || /\bboss\b/i.test(n)) return 'orc_boss';
     if (
       /\b(loota|flash|gunner)\b/i.test(n) ||
