@@ -74,7 +74,15 @@ export type MiniatureSpriteKey =
   | 'dark_pathfinder'
   | 'dark_support'
   | 'dark_biker'
-  | 'dark_speeder';
+  | 'dark_speeder'
+  | 'dark_walker'
+  | 'dark_heavy_walker'
+  | 'dark_apc'
+  | 'dark_battle_tank'
+  | 'dark_heavy_tank'
+  | 'dark_drop_pod'
+  | 'dark_fighter'
+  | 'dark_gunship';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -198,13 +206,26 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Dark Brothers / Battle Brothers (Carcharodons / Space Sharks)
   const isDarkBrother =
-    /\b(dark ?brothers?|battle ?brothers?|master ?brothers?|carcharodons?|space ?sharks?|shark|pathfinders?|destroyers?|dark ?bikers?|hover ?speeders?|attack ?speeders?|land ?speeders?|terminators?|space ?marines?|intercessors?|tactical|devastators?)\b/i.test(n) ||
+    /\b(dark ?brothers?|battle ?brothers?|master ?brothers?|carcharodons?|space ?sharks?|shark|pathfinders?|destroyers?|dark ?bikers?|hover ?speeders?|attack ?speeders?|land ?speeders?|terminators?|space ?marines?|intercessors?|tactical|devastators?|drop ?pod|land ?raider|predator|rhino|dreadnought|attack ?walker|heavy ?walker)\b/i.test(n) ||
     unitHasRule(unit, /\b(Grim|Darkborn|Born in Darkness|Veteran Infantry)\b/i);
   if (isDarkBrother) {
+    if (/\b(drop ?pod|orbital ?pod)\b/i.test(n)) return 'dark_drop_pod';
+    if (
+      /\b(gunship|stormraven|dropship)\b/i.test(n) ||
+      (unitHasRule(unit, /\bAircraft\b/i) && unit.transportCapacity !== null)
+    ) {
+      return 'dark_gunship';
+    }
+    if (/\b(attack ?fighter|fighter|stormtalon|aircraft|jet|plane)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) {
+      return 'dark_fighter';
+    }
+    if (/\b(heavy.*tank|assault.*tank|land ?raider|repulsor)\b/i.test(n)) return 'dark_heavy_tank';
+    if (/\b(apc|rhino|impulsor|razorback)\b/i.test(n) || unit.transportCapacity !== null) return 'dark_apc';
+    if (isTank || /\b(battle ?tank|predator|gladiator|tank)\b/i.test(n)) return 'dark_battle_tank';
+    if (/\b(heavy.*walker|siege|leviathan|redemptor|brutalis|ballistus)\b/i.test(n)) return 'dark_heavy_walker';
+    if (isWalker || /\b(walker|dreadnought|dread)\b/i.test(n)) return 'dark_walker';
     if (/\b(speeders?|hover ?speeders?|attack ?speeders?|land ?speeders?)\b/i.test(n)) return 'dark_speeder';
     if (isBiker) return 'dark_biker';
-    if (isTank) return 'tank';
-    if (isWalker) return 'walker';
     if (isHero || /\b(master|captain|commander|chapter master|tyberos|lord|chaplain|librarian)\b/i.test(n)) {
       return 'dark_master';
     }
@@ -302,7 +323,9 @@ export function drawStandeeMiniature25d(
     key === 'hdf_gunship' ||
     key === 'hdf_fighter' ||
     key === 'dark_assault' ||
-    key === 'dark_speeder';
+    key === 'dark_speeder' ||
+    key === 'dark_fighter' ||
+    key === 'dark_gunship';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -332,7 +355,13 @@ export function drawStandeeMiniature25d(
     key === 'hdf_fighter' ||
     key === 'hdf_apc' ||
     key === 'dark_biker' ||
-    key === 'dark_speeder';
+    key === 'dark_speeder' ||
+    key === 'dark_apc' ||
+    key === 'dark_battle_tank' ||
+    key === 'dark_heavy_tank' ||
+    key === 'dark_drop_pod' ||
+    key === 'dark_fighter' ||
+    key === 'dark_gunship';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -357,6 +386,14 @@ export function drawStandeeMiniature25d(
     key === 'hdf_walker' ||
     key === 'dark_destroyer' ||
     key === 'dark_speeder' ||
+    key === 'dark_walker' ||
+    key === 'dark_heavy_walker' ||
+    key === 'dark_apc' ||
+    key === 'dark_battle_tank' ||
+    key === 'dark_heavy_tank' ||
+    key === 'dark_drop_pod' ||
+    key === 'dark_fighter' ||
+    key === 'dark_gunship' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||

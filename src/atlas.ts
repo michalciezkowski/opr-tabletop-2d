@@ -116,6 +116,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'dark_support',
   'dark_biker',
   'dark_speeder',
+  // 5B: Dark Brothers / Battle Brothers (Carcharodons) — Vehicles, Walkers, Drop Pod & Aircraft
+  'dark_walker',
+  'dark_heavy_walker',
+  'dark_apc',
+  'dark_battle_tank',
+  'dark_heavy_tank',
+  'dark_drop_pod',
+  'dark_fighter',
+  'dark_gunship',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
