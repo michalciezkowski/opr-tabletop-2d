@@ -134,6 +134,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'daemon_hound',
   'daemon_juggernaut',
   'daemon_spawn',
+  // 10B: Daemons of War — Greater Daemons, Beasts, Engines & Titan
+  'daemon_spider_mortar',
+  'daemon_cannon',
+  'daemon_drake',
+  'daemon_titan',
+  'daemon_avatar',
+  'daemon_serpent',
+  'daemon_cerberus',
+  'daemon_brute',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

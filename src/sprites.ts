@@ -90,7 +90,15 @@ export type MiniatureSpriteKey =
   | 'daemon_fury'
   | 'daemon_hound'
   | 'daemon_juggernaut'
-  | 'daemon_spawn';
+  | 'daemon_spawn'
+  | 'daemon_spider_mortar'
+  | 'daemon_cannon'
+  | 'daemon_drake'
+  | 'daemon_titan'
+  | 'daemon_avatar'
+  | 'daemon_serpent'
+  | 'daemon_cerberus'
+  | 'daemon_brute';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -253,12 +261,20 @@ export function classifyMiniatureSpriteKey(
 
   // Faction-specific sprites: Daemons of War (Blood / War Daemons)
   const isDaemonWar =
-    /\b(daemons?|war ?warriors?|war ?harbingers?|ascended|bloodletters?|blood ?riders?|juggernauts?|war ?hounds?|flesh ?hounds?|war ?furies|furies|war ?spawn|chaos ?spawn|bloodthirster|skull ?cannon|blood ?throne|soul ?grinder|khorne|hellhound)\b/i.test(n) ||
+    /\b(daemons?|war ?warriors?|war ?harbingers?|ascended|bloodletters?|blood ?riders?|juggernauts?|war ?hounds?|flesh ?hounds?|war ?furies|furies|war ?spawn|chaos ?spawn|bloodthirster|skull ?cannon|blood ?throne|soul ?grinder|khorne|hellhound|avatar of war|war ?titan|war ?drake|heldrake|cerberus|karanak|war ?serpent|war ?brute|blood ?tank|spider ?walker|daemon ?engine)\b/i.test(n) ||
     unitHasRule(unit, /\b(Warbound|Daemon)\b/i);
   if (isDaemonWar) {
-    if (/\b(ascended|daemon ?prince|avatar|greater ?daemon|bloodthirster)\b/i.test(n)) return 'daemon_ascended';
-    if (/\b(spawn|beast|fiend|mutant)\b/i.test(n)) return 'daemon_spawn';
-    if (/\b(juggernauts?|blood ?riders?|crushers?|chariot|cavalry|riders?)\b/i.test(n) || isBiker) {
+    if (/\b(war ?titan|lord of skulls|titan|colossus|brass ?walker)\b/i.test(n)) return 'daemon_titan';
+    if (/\b(avatar|bloodthirster|greater ?daemon|exalted)\b/i.test(n)) return 'daemon_avatar';
+    if (/\b(drake|heldrake|dragon|aircraft|flyer)\b/i.test(n) || unitHasRule(unit, /\bAircraft\b/i)) return 'daemon_drake';
+    if (/\b(cannon|tank|throne|chariot|artillery)\b/i.test(n) || isTank) return 'daemon_cannon';
+    if (/\b(spider|grinder|mortar|engine|crawler|walker)\b/i.test(n) || isWalker) return 'daemon_spider_mortar';
+    if (/\b(cerberus|karanak|three-?headed|alpha ?hound)\b/i.test(n)) return 'daemon_cerberus';
+    if (/\b(serpent|snake|naga|fiend)\b/i.test(n)) return 'daemon_serpent';
+    if (/\b(brute|golem|giant|hulk|crusher ?beast)\b/i.test(n)) return 'daemon_brute';
+    if (/\b(ascended|daemon ?prince)\b/i.test(n)) return 'daemon_ascended';
+    if (/\b(spawn|mutant)\b/i.test(n)) return 'daemon_spawn';
+    if (/\b(juggernauts?|blood ?riders?|crushers?|cavalry|riders?)\b/i.test(n) || isBiker) {
       return 'daemon_juggernaut';
     }
     if (/\b(hounds?|dogs?|beasts?)\b/i.test(n)) return 'daemon_hound';
@@ -352,7 +368,9 @@ export function drawStandeeMiniature25d(
     key === 'dark_fighter' ||
     key === 'dark_gunship' ||
     key === 'daemon_ascended' ||
-    key === 'daemon_fury';
+    key === 'daemon_fury' ||
+    key === 'daemon_drake' ||
+    key === 'daemon_avatar';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -389,7 +407,8 @@ export function drawStandeeMiniature25d(
     key === 'dark_drop_pod' ||
     key === 'dark_fighter' ||
     key === 'dark_gunship' ||
-    key === 'daemon_juggernaut';
+    key === 'daemon_juggernaut' ||
+    key === 'daemon_cannon';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -425,6 +444,12 @@ export function drawStandeeMiniature25d(
     key === 'daemon_ascended' ||
     key === 'daemon_juggernaut' ||
     key === 'daemon_spawn' ||
+    key === 'daemon_spider_mortar' ||
+    key === 'daemon_cannon' ||
+    key === 'daemon_drake' ||
+    key === 'daemon_serpent' ||
+    key === 'daemon_cerberus' ||
+    key === 'daemon_brute' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -434,7 +459,12 @@ export function drawStandeeMiniature25d(
     key === 'sister_infernal' ||
     key === 'sister_organ_tank' ||
     key === 'sister_battle_tank';
-  const isTitan = key === 'sister_titan' || key === 'orc_titan_beast' || key === 'hdf_superheavy_tank';
+  const isTitan =
+    key === 'sister_titan' ||
+    key === 'orc_titan_beast' ||
+    key === 'hdf_superheavy_tank' ||
+    key === 'daemon_titan' ||
+    key === 'daemon_avatar';
 
   // Scale standee height cleanly relative to base radius
   const heightMult = isTitan
