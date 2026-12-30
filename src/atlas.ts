@@ -269,6 +269,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'bro_drop_pod',
   'bro_fighter',
   'bro_gunship',
+  // 11A: Alien Hives — Hive Lord, Prime, Snatcher Lord, Grunts, Spores, Swarm & Hive Warrior
+  'hive_lord',
+  'hive_prime',
+  'hive_snatcher_lord',
+  'hive_assault_grunt',
+  'hive_shooter_grunt',
+  'hive_spores',
+  'hive_swarm',
+  'hive_warrior',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

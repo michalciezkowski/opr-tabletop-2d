@@ -210,7 +210,15 @@ export type MiniatureSpriteKey =
   | 'bro_heavy_tank'
   | 'bro_drop_pod'
   | 'bro_fighter'
-  | 'bro_gunship';
+  | 'bro_gunship'
+  | 'hive_lord'
+  | 'hive_prime'
+  | 'hive_snatcher_lord'
+  | 'hive_assault_grunt'
+  | 'hive_shooter_grunt'
+  | 'hive_spores'
+  | 'hive_swarm'
+  | 'hive_warrior';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -580,6 +588,23 @@ export function classifyMiniatureSpriteKey(
     return 'bro_brother';
   }
 
+  // Faction-specific sprites: Alien Hives (Biomechanical Insectoid Space Monsters)
+  const isAlienHive =
+    /\b(hive ?lord|prime ?warrior|snatcher ?lord|assault ?grunts?|shooter ?grunts?|grunts?|spores?|hive ?swarms?|hive ?warriors?|hive ?guardians?|tyranids?|termagants?|hormagaunts?|carnivo-?rex|toxico-?rex|burrower|hive ?titan|synapse ?beast|venom ?beast|shadow ?leaper|mortar ?beast|flamer ?beast|rapacious ?beast|carrier ?spore|alien ?hive)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Hive Mind|No Retreat)\b/i);
+  if (isAlienHive) {
+    if (/\b(hive ?lord|tyrant|swarmlord)\b/i.test(n)) return 'hive_lord';
+    if (/\b(snatcher ?lord|broodlord|stalker)\b/i.test(n)) return 'hive_snatcher_lord';
+    if (/\b(prime|alpha)\b/i.test(n) || isHero) return 'hive_prime';
+    if (/\b(spores?|spore ?mine)\b/i.test(n)) return 'hive_spores';
+    if (/\b(swarms?|rippers?|grubs?)\b/i.test(n)) return 'hive_swarm';
+    if (/\b(warriors?|guardians?|guard)\b/i.test(n) || model.maxWounds >= 3) return 'hive_warrior';
+    if (/\b(assault|hormagaunt|melee|scythe)\b/i.test(n) || !unit.weapons.some((w) => w.range > 0)) {
+      return 'hive_assault_grunt';
+    }
+    return 'hive_shooter_grunt';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -682,7 +707,9 @@ export function drawStandeeMiniature25d(
     key === 'bro_assault' ||
     key === 'bro_speeder' ||
     key === 'bro_fighter' ||
-    key === 'bro_gunship';
+    key === 'bro_gunship' ||
+    key === 'hive_lord' ||
+    key === 'hive_spores';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -757,7 +784,9 @@ export function drawStandeeMiniature25d(
     key === 'bro_heavy_tank' ||
     key === 'bro_drop_pod' ||
     key === 'bro_fighter' ||
-    key === 'bro_gunship';
+    key === 'bro_gunship' ||
+    key === 'hive_lord' ||
+    key === 'hive_spores';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -852,6 +881,10 @@ export function drawStandeeMiniature25d(
     key === 'bro_drop_pod' ||
     key === 'bro_fighter' ||
     key === 'bro_gunship' ||
+    key === 'hive_lord' ||
+    key === 'hive_prime' ||
+    key === 'hive_snatcher_lord' ||
+    key === 'hive_warrior' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
