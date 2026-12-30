@@ -9,6 +9,7 @@ import type {
   GameScale,
   ObjectiveMarker,
   TabletopUnit,
+  TerrainDensity,
   TerrainKind,
   TerrainPiece,
   TerrainShape,
@@ -128,6 +129,7 @@ export function generateThemedTerrain(
   theme: TerrainTheme = 'balanced',
   rng: () => number = Math.random,
   layout: DeploymentLayout = 'top_bottom',
+  density: TerrainDensity = 'standard',
 ): TerrainPiece[] {
   const { width, height } = getTableDimensions(scale);
   const pieces: TerrainPiece[] = [];
@@ -156,6 +158,178 @@ export function generateThemedTerrain(
       h: Math.round(h * 10) / 10,
       angle: Math.round(angle),
     });
+  };
+
+  /** Checks if a candidate (x, y, radius) overlaps existing terrain pieces */
+  const overlapsExisting = (x: number, y: number, r: number, pad = 1.1): boolean => {
+    for (const p of pieces) {
+      const pr = Math.max(p.w, p.h) * 0.5;
+      if (Math.hypot(x - p.x, y - p.y) < r + pr + pad) return true;
+    }
+    return false;
+  };
+
+  /** Adds a 180° point-symmetric pair of terrains */
+  const addPair = (
+    name: string,
+    kind: TerrainKind,
+    shape: TerrainShape,
+    traits: TerrainTrait[],
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    angle = 0,
+  ) => {
+    add(name, kind, shape, traits, x, y, w, h, angle);
+    add(name, kind, shape, traits, width - x, height - y, w, h, angle);
+  };
+
+  /**
+   * Populates both deployment zones (top/bottom, left/right, diagonal, or corners)
+   * with thematic Turn-1 LOS protection + low cover so starting edges never feel empty.
+   */
+  const addDeploymentZoneTerrain = (th: TerrainTheme) => {
+    if (th === 'space_hulk') return; // Space Hulk has its own airlock strip consoles/barricades
+    const flip = rng() < 0.5 ? 1 : -1;
+    const isLR = layout === 'left_right';
+    const isDiag = layout === 'diagonal';
+    const isCorners = layout === 'corners';
+
+    // Pick 3 symmetric anchor points inside AI's deployment zone (partner is 180° opposite in Player's zone)
+    const anchors: Array<{ x: number; y: number; role: 'blocker' | 'cover1' | 'cover2' }> = isLR
+      ? [
+          { x: randRange(6.2, 9.2, rng), y: height * (flip > 0 ? randRange(0.24, 0.34, rng) : randRange(0.66, 0.76, rng)), role: 'blocker' },
+          { x: randRange(4.8, 8.2, rng), y: height * (flip > 0 ? randRange(0.64, 0.78, rng) : randRange(0.22, 0.36, rng)), role: 'cover1' },
+          { x: randRange(8.5, 11.2, rng), y: height * randRange(0.44, 0.56, rng), role: 'cover2' },
+        ]
+      : isDiag
+        ? [
+            { x: width * randRange(0.14, 0.22, rng), y: height * randRange(0.1, 0.16, rng), role: 'blocker' },
+            { x: width * randRange(0.26, 0.36, rng), y: height * randRange(0.08, 0.14, rng), role: 'cover1' },
+            { x: width * randRange(0.08, 0.14, rng), y: height * randRange(0.24, 0.34, rng), role: 'cover2' },
+          ]
+        : isCorners
+          ? [
+              { x: width * randRange(0.16, 0.24, rng), y: randRange(5.0, 8.2, rng), role: 'blocker' },
+              { x: width * randRange(0.76, 0.84, rng), y: randRange(5.0, 8.2, rng), role: 'cover1' },
+              { x: width * randRange(0.44, 0.56, rng), y: randRange(6.0, 9.0, rng), role: 'cover2' },
+            ]
+          : [
+              // top_bottom (classic 12" long edges)
+              { x: width * (flip > 0 ? randRange(0.22, 0.32, rng) : randRange(0.68, 0.78, rng)), y: randRange(5.4, 8.4, rng), role: 'blocker' },
+              { x: width * (flip > 0 ? randRange(0.66, 0.78, rng) : randRange(0.22, 0.34, rng)), y: randRange(5.2, 8.6, rng), role: 'cover1' },
+              { x: width * randRange(0.44, 0.56, rng), y: randRange(6.4, 9.4, rng), role: 'cover2' },
+            ];
+
+    for (const pt of anchors) {
+      const ang = flip * randRange(-24, 24, rng);
+      const rot90 = isLR ? 90 : 0;
+      if (pt.role === 'blocker') {
+        if (overlapsExisting(pt.x, pt.y, 2.4, 0.6)) continue;
+        if (th === 'verdun') {
+          addPair('Bunkier Zaplecza', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.2, 2.8, ang + rot90);
+        } else if (th === 'jungle') {
+          addPair('Skała Monolit', 'blocking', 'circle', ['impassable', 'sight_blocking'], pt.x, pt.y, 3.6, 3.6, 0);
+        } else if (th === 'military_base') {
+          addPair('Mur Oporowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 5.2, 1.6, ang + rot90);
+        } else if (th === 'city') {
+          addPair('Niski Budynek', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.6, 3.2, rot90);
+        } else {
+          addPair('Ściana Ruin', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.8, 1.4, ang + rot90);
+        }
+      } else if (pt.role === 'cover1') {
+        if (overlapsExisting(pt.x, pt.y, 2.0, 0.5)) continue;
+        if (th === 'verdun') {
+          addPair('Worki z Piaskiem', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.6, 1.5, ang + rot90);
+        } else if (th === 'jungle') {
+          addPair('Gęste Zarośla', 'cover', 'circle', ['cover'], pt.x, pt.y, 3.8, 3.8, 0);
+        } else if (th === 'military_base') {
+          addPair('Barykada', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.8, 1.5, ang + rot90);
+        } else if (th === 'city') {
+          addPair('Barykada Uliczna', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.6, 1.5, rot90);
+        } else {
+          addPair('Barykada', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.8, 1.5, ang + rot90);
+        }
+      } else {
+        if (overlapsExisting(pt.x, pt.y, 2.0, 0.5)) continue;
+        if (th === 'verdun') {
+          addPair('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], pt.x, pt.y, 4.0, 4.0, 0);
+        } else if (th === 'jungle') {
+          addPair('Głaz', 'cover', 'circle', ['cover'], pt.x, pt.y, 3.2, 3.2, 0);
+        } else if (th === 'military_base') {
+          addPair('Konsola Taktyczna', 'cover', 'rect', ['cover'], pt.x, pt.y, 2.8, 1.6, ang + rot90);
+        } else {
+          addPair('Gruzowisko', 'difficult', 'rect', ['difficult', 'cover'], pt.x, pt.y, 3.8, 2.6, ang);
+        }
+      }
+    }
+  };
+
+  /**
+   * Adds thematic small cover / scatter obstacles across open firing lanes.
+   * Skirmish automatically gets denser small cover; 'dense' mode adds extra pairs on both scales.
+   */
+  const addScatterTerrain = (th: TerrainTheme) => {
+    if (th === 'space_hulk') return;
+    const basePairs = scale === 'skirmish' ? 3 : 2;
+    const extraPairs = density === 'dense' ? 2 : 0;
+    const targetPairs = basePairs + extraPairs;
+
+    type ScatterSpec = {
+      name: string;
+      kind: TerrainKind;
+      shape: TerrainShape;
+      traits: TerrainTrait[];
+      w: [number, number];
+      h: [number, number];
+    };
+
+    const pools: Record<Exclude<TerrainTheme, 'space_hulk'>, ScatterSpec[]> = {
+      verdun: [
+        { name: 'Worki z Piaskiem', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Lej Artyleryjski', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover_inside'], w: [3.4, 4.4], h: [3.4, 4.4] },
+        { name: 'Wrak Pojazdu', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.0, 3.6], h: [3.0, 3.6] },
+        { name: 'Drut Kolczasty', kind: 'dangerous', shape: 'rect', traits: ['dangerous', 'difficult'], w: [4.2, 5.4], h: [1.4, 1.6] },
+      ],
+      jungle: [
+        { name: 'Gęste Zarośla', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.4, 4.4], h: [3.4, 4.4] },
+        { name: 'Głaz', kind: 'cover', shape: 'circle', traits: ['cover'], w: [2.8, 3.6], h: [2.8, 3.6] },
+        { name: 'Kwaśne Bajoro', kind: 'dangerous', shape: 'circle', traits: ['dangerous', 'difficult'], w: [3.0, 3.8], h: [3.0, 3.8] },
+      ],
+      military_base: [
+        { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Konsola Taktyczna', kind: 'cover', shape: 'rect', traits: ['cover'], w: [2.6, 3.4], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.2], h: [2.4, 3.0] },
+      ],
+      city: [
+        { name: 'Barykada Uliczna', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.4], h: [2.4, 3.2] },
+        { name: 'Wrak Pojazdu', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.0, 3.8], h: [3.0, 3.8] },
+      ],
+      balanced: [
+        { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.4], h: [2.4, 3.2] },
+        { name: 'Lej Artyleryjski', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover_inside'], w: [3.4, 4.2], h: [3.4, 4.2] },
+      ],
+    };
+
+    const pool = pools[th];
+    let placed = 0;
+    for (let attempt = 0; attempt < 90 && placed < targetPairs; attempt++) {
+      const spec = pool[(placed + attempt) % pool.length];
+      const w = randRange(spec.w[0], spec.w[1], rng);
+      const h = spec.shape === 'circle' ? w : randRange(spec.h[0], spec.h[1], rng);
+      const r = Math.max(w, h) * 0.5;
+      const x = randRange(width * 0.1, width * 0.9, rng);
+      const y = randRange(height * 0.14, height * 0.46, rng);
+      // Avoid overlapping center or existing pieces on either symmetric side
+      if (Math.hypot(x - width * 0.5, y - height * 0.5) < r + 2.6) continue;
+      if (overlapsExisting(x, y, r, 1.3) || overlapsExisting(width - x, height - y, r, 1.3)) continue;
+      const ang = spec.shape === 'circle' ? 0 : randRange(-38, 38, rng);
+      addPair(spec.name, spec.kind, spec.shape, spec.traits, x, y, w, h, ang);
+      placed++;
+    }
   };
 
   /** Helper: WTC/GW-style L-shaped ruin (Cover footprint + two Sight-Blocking walls forming an L) */
@@ -267,9 +441,20 @@ export function generateThemedTerrain(
 
     const wx = width * randRange(0.42, 0.54, rng);
     const wy = height * randRange(0.37, 0.42, rng);
-    const wAng = flip * randRange(-14, 14, rng);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], wx, wy, randRange(6.5, 8.5, rng), 1.6, wAng);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width - wx, height - wy, randRange(6.5, 8.5, rng), 1.6, wAng);
+    const wAng = flip * randRange(-18, 18, rng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], wx, wy, randRange(6.2, 8.0, rng), 1.6, wAng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width - wx, height - wy, randRange(6.2, 8.0, rng), 1.6, wAng);
+
+    // No-man's-land burning tank wreck + flanking minefields for gritty WWI/grimdark trench atmosphere
+    const wreckX = width * (flip > 0 ? randRange(0.62, 0.72, rng) : randRange(0.28, 0.38, rng));
+    const wreckY = height * randRange(0.45, 0.55, rng);
+    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], wreckX, wreckY, 3.8, 3.8, 0);
+    const mfX = width * (flip > 0 ? randRange(0.84, 0.91, rng) : randRange(0.09, 0.16, rng));
+    const mfY = height * randRange(0.44, 0.56, rng);
+    addPair('Pole Minowe', 'dangerous', 'rect', ['dangerous'], mfX, mfY, 4.0, 3.4, flip * randRange(-12, 12, rng));
+
+    addDeploymentZoneTerrain('verdun');
+    addScatterTerrain('verdun');
     return pieces;
   }
 
@@ -556,16 +741,26 @@ export function generateThemedTerrain(
 
     // 8) Place tactical sci-fi Consoles (Cover) & Plasma Leaks (Dangerous) inside larger chambers
     const sortedRooms = [...rooms].sort((a, b) => b.rh * b.cw - a.rh * a.cw);
-    sortedRooms.slice(0, 3).forEach((rm, idx) => {
+    const consoleRooms = density === 'dense' ? 5 : 3;
+    sortedRooms.slice(0, consoleRooms).forEach((rm, idx) => {
       const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
       const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
       add(idx === 0 ? 'Konsola Mostka' : 'Konsola', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.3, 0);
     });
-    sortedRooms.slice(3, 5).forEach((rm) => {
+    sortedRooms.slice(consoleRooms, consoleRooms + 2).forEach((rm) => {
       const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
       const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
       add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.3, 2.3, 0);
     });
+
+    // 9) Deployment-strip airlock consoles/barricades so starting strips have tactical cover
+    if (isHorizontal) {
+      addPair('Konsola Śluzy', 'cover', 'rect', ['cover'], 3.4, height * 0.3, 1.4, 2.8, 0);
+      addPair('Barykada Śluzy', 'cover', 'rect', ['cover'], 3.4, height * 0.7, 1.5, 3.2, 0);
+    } else {
+      addPair('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.3, 3.4, 2.8, 1.4, 0);
+      addPair('Barykada Śluzy', 'cover', 'rect', ['cover'], width * 0.7, 3.4, 3.2, 1.5, 0);
+    }
     return pieces;
   }
 
@@ -600,6 +795,8 @@ export function generateThemedTerrain(
     add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.5, height * 0.5, randRange(4.4, 5.8, rng), randRange(4.4, 5.8, rng), 0);
     add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], swampX, swampY, 4.2, 4.2, 0);
     add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width - swampX, height - swampY, 4.2, 4.2, 0);
+    addDeploymentZoneTerrain('jungle');
+    addScatterTerrain('jungle');
     return pieces;
   }
 
@@ -636,6 +833,8 @@ export function generateThemedTerrain(
     const my = height * randRange(0.44, 0.56, rng);
     add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], mx, my, 4.6, 4.8, 0);
     add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width - mx, height - my, 4.6, 4.8, 0);
+    addDeploymentZoneTerrain('military_base');
+    addScatterTerrain('military_base');
     return pieces;
   }
 
@@ -672,8 +871,10 @@ export function generateThemedTerrain(
     add('Barykada Alei', 'cover', 'rect', ['cover'], width - barX, height - barY, 4.8, 1.6, 0);
     const rubX = fx(randRange(0.28, 0.36, rng));
     const rubY = height * randRange(0.22, 0.3, rng);
-    add('Gruzowisko', 'difficult', 'rect', ['difficult'], rubX, rubY, 4.5, 3.5, 0);
+    add('Gruzowisko', 'difficult', 'rect', ['difficult', 'cover'], rubX, rubY, 4.5, 3.5, 0);
     add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width - rubX, height - rubY, 3.8, 3.8, 0);
+    addDeploymentZoneTerrain('city');
+    addScatterTerrain('city');
     return pieces;
   }
 
@@ -708,6 +909,8 @@ export function generateThemedTerrain(
   const dY = height * randRange(0.45, 0.56, rng);
   add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], dX, dY, 4.2, 4.2, 0);
   add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width - dX, height - dY, 4.2, 4.2, 0);
+  addDeploymentZoneTerrain('balanced');
+  addScatterTerrain('balanced');
   return pieces;
 }
 

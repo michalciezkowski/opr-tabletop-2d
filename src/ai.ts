@@ -459,17 +459,37 @@ export function runAiActivation(
     );
   };
 
-  // Helper: estimate total expected melee (+ Assault) wounds if charging nearest enemy
+  // Helper: estimate total expected melee (+ Assault + Impact) wounds if charging nearest enemy
   const estimateChargeDamage = (targetEnemy: TabletopUnit): number => {
     let total = 0;
     const chargeWeapons = [...meleeWeapons, ...assaultWeapons];
+    const aliveCount = unit.models.filter((m) => m.alive).length;
     for (const w of chargeWeapons) {
-      const aliveCount = unit.models.filter((m) => m.alive).length;
       const approxPlan: AttackPlan = {
         ...buildAttackPlan(unit, targetEnemy, w, state.terrains),
         totalAttacks: Math.min(aliveCount, w.count) * w.attacks,
       };
       total += estimateExpectedWounds(approxPlan, targetEnemy);
+    }
+    // Add expected Impact(X) / Heavy Impact(X) damage when charging (2+ to hit)
+    if (!unit.fatigued) {
+      let imp = 0;
+      let heavyImp = false;
+      for (const r of unit.rules) {
+        const hm = r.match(/\bHeavy Impact\((\d+)\)/i);
+        if (hm) {
+          imp = Math.max(imp, parseInt(hm[1], 10));
+          heavyImp = true;
+        } else {
+          const m = r.match(/\bImpact\((\d+)\)/i);
+          if (m) imp = Math.max(imp, parseInt(m[1], 10));
+        }
+      }
+      if (imp > 0) {
+        const defT = Math.max(2, Math.min(6, targetEnemy.defense + (heavyImp ? 1 : 0)));
+        const failProb = (defT - 1) / 6;
+        total += imp * aliveCount * (5 / 6) * failProb;
+      }
     }
     return total;
   };
@@ -782,9 +802,43 @@ export function runAiActivation(
         state.tableHeight,
         isFlying,
       );
-      moveFormationAlongPath(unit, path, state, true);
-      faceUnitToward(unit, nearest.enemy);
-      unit.currentAction = 'charge';
+      // Verify the path actually reaches melee contact (e.g. a huge vehicle might not fit around a tight Space Hulk corner!)
+      const finalPt = path[path.length - 1] ?? centroid;
+      const reachedBaseGap = Math.max(
+        0,
+        distPoints(finalPt, enemyCenter) - (leadRadius + enemyLeadRadius),
+      );
+      if (reachedBaseGap <= 0.95) {
+        moveFormationAlongPath(unit, path, state, true);
+        faceUnitToward(unit, nearest.enemy);
+        let postMoveGap = Infinity;
+        for (const am of unit.models) {
+          if (!am.alive) continue;
+          for (const em of nearest.enemy.models) {
+            if (!em.alive) continue;
+            const d = distBaseToBase(am, em);
+            if (d < postMoveGap) postMoveGap = d;
+          }
+        }
+        if (postMoveGap > 1.25) {
+          // Physically couldn't fit into melee contact after collision resolution -> treat as Rush move without illegal melee attack!
+          unit.currentAction = 'rush';
+          unit.activity = 'activated';
+          return {
+            unitId: unit.id,
+            unitName: unit.name,
+            action: 'rush',
+            movedPath: path,
+            targetId: null,
+            targetName: null,
+            weaponId: null,
+            attackPlan: null,
+            autoResolution: null,
+            needsManualRoll: false,
+            summary: `${unit.name} podjeżdża (Rush) w stronę ${nearest.enemy.name}, ale nie mieści się w kontakcie wręcz.`,
+          };
+        }
+        unit.currentAction = 'charge';
 
       // On Charge: use ALL Assault ranged weapons AND all melee weapons!
       const chargeWeapons = [...assaultWeapons, ...meleeWeapons];
@@ -817,7 +871,7 @@ export function runAiActivation(
       for (const cw of chargeWeapons) {
         if (nearest.enemy.activity === 'destroyed') break;
         const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains, state.units);
-        if (plan.totalAttacks === 0) continue;
+        if (plan.totalAttacks === 0 && plan.impact === 0) continue;
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         unit.usedWeaponIds.push(cw.id);
@@ -919,6 +973,7 @@ export function runAiActivation(
         summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
       };
+      }
     }
   }
 

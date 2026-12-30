@@ -99,6 +99,7 @@ import type {
   GameScale,
   TabletopState,
   TabletopUnit,
+  TerrainDensity,
   TerrainKind,
   TerrainShape,
   TerrainTheme,
@@ -521,11 +522,12 @@ function createInitialState(
   layout: DeploymentLayout = 'top_bottom',
 ): TabletopState {
   const { width, height } = getTableDimensions(scale);
-  const terrains = generateThemedTerrain(scale, theme);
+  const terrains = generateThemedTerrain(scale, theme, Math.random, layout, 'standard');
   return {
     phase: 'setup',
     scale,
     terrainTheme: theme,
+    terrainDensity: 'standard',
     deploymentLayout: layout,
     tableWidth: width,
     tableHeight: height,
@@ -639,7 +641,13 @@ function buildUnitsFromRosters(): void {
     const dim = getTableDimensions(detected);
     state.tableWidth = dim.width;
     state.tableHeight = dim.height;
-    state.terrains = generateThemedTerrain(detected, theme);
+    state.terrains = generateThemedTerrain(
+      detected,
+      theme,
+      Math.random,
+      layout,
+      state.terrainDensity ?? 'standard',
+    );
     state.objectives = createDefaultObjectives(detected, state.terrains);
   }
 
@@ -730,7 +738,7 @@ function renderSetupView(): string {
         <div style="display:grid;grid-template-columns:1fr 340px;gap:14px;align-items:start;margin:12px 0 14px;">
           <div>
             <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
-            <div class="row" style="margin-bottom:12px;">
+            <div class="row" style="margin-bottom:8px;">
               ${TERRAIN_THEMES.map(
                 (th) => `
                   <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
@@ -738,6 +746,11 @@ function renderSetupView(): string {
                   </button>
                 `,
               ).join('')}
+            </div>
+            <div class="row" style="margin-bottom:12px;">
+              <span class="small muted">Gęstość przeszkód:</span>
+              <button class="btn btn-sm ${(state.terrainDensity ?? 'standard') === 'standard' ? 'btn-active' : ''}" data-action="set-density" data-density="standard">⚖️ Standard</button>
+              <button class="btn btn-sm ${state.terrainDensity === 'dense' ? 'btn-active' : ''}" data-action="set-density" data-density="dense" title="Dodatkowe małe osłony i zasłony na całym stole">🧱 Gęsty (więcej osłon)</button>
             </div>
 
             <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
@@ -791,6 +804,11 @@ function renderTerrainSidebar(): string {
       <div class="row" style="margin-bottom:8px;">
         <button class="btn btn-primary" data-action="regen-terrain">🎲 Losuj nowy stół</button>
         <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <span class="small muted">Gęstość:</span>
+        <button class="btn btn-sm ${(state.terrainDensity ?? 'standard') === 'standard' ? 'btn-active' : ''}" data-action="set-density" data-density="standard">⚖️ Standard</button>
+        <button class="btn btn-sm ${state.terrainDensity === 'dense' ? 'btn-active' : ''}" data-action="set-density" data-density="dense">🧱 Gęsty</button>
       </div>
       <div class="row">
         <button class="btn btn-sm" data-action="add-terrain" data-preset="building">+ 🧱 Budynek</button>
@@ -1078,8 +1096,12 @@ function renderSelectedUnitCard(unit: TabletopUnit): string {
       : state.rollMode === 'auto'
         ? `
           <div class="row">
-            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
-              🎲 Atakuj (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 && plan.impact === 0 ? 'disabled' : ''}>
+              ${
+                plan.totalAttacks === 0 && plan.impact > 0
+                  ? `💥 Taranuj (Impact ${plan.impact} kości na 2+)`
+                  : `🎲 Atakuj (${plan.totalAttacks} kości na ${plan.hitTarget}+${plan.impact > 0 ? ` + Impact ${plan.impact}` : ''})`
+              }
             </button>
             ${
               eligibleOtherWeapons.length >= 2
@@ -2125,6 +2147,7 @@ function handleAction(action: string, el: HTMLElement): void {
         state.terrainTheme ?? 'balanced',
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(sc, state.terrains);
       saveState();
@@ -2140,8 +2163,26 @@ function handleAction(action: string, el: HTMLElement): void {
         th,
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-density': {
+      if (state.phase === 'setup') syncSetupTextareas();
+      const dens = (el.dataset.density as TerrainDensity) === 'dense' ? 'dense' : 'standard';
+      state.terrainDensity = dens;
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout ?? 'top_bottom',
+        dens,
+      );
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      state.selectedTerrainId = null;
       saveState();
       renderApp();
       return;
@@ -2149,15 +2190,14 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'set-layout': {
       syncSetupTextareas();
       state.deploymentLayout = (el.dataset.layout as DeploymentLayout) || 'top_bottom';
-      if ((state.terrainTheme ?? 'balanced') === 'space_hulk') {
-        state.terrains = generateThemedTerrain(
-          state.scale,
-          'space_hulk',
-          Math.random,
-          state.deploymentLayout,
-        );
-        state.objectives = createDefaultObjectives(state.scale, state.terrains);
-      }
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout,
+        state.terrainDensity ?? 'standard',
+      );
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
       saveState();
       renderApp();
       return;
@@ -2361,6 +2401,7 @@ function handleAction(action: string, el: HTMLElement): void {
         state.terrainTheme ?? 'balanced',
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
       if (state.phase === 'deploy' && state.units.length > 0) {
@@ -2639,7 +2680,8 @@ function handleAction(action: string, el: HTMLElement): void {
       // Finish pending 3" Consolidate move if already won melee
       if (u.consolidatePending) {
         u.consolidatePending = false;
-        u.activity = 'activated';
+        const stillAlive = u.activity !== 'destroyed' && u.models.some((m) => m.alive);
+        u.activity = stillAlive ? 'activated' : 'destroyed';
         state.turnSide = u.side === 'player' ? 'ai' : 'player';
         recordFirstFinishedSide(state);
         addLog(u.side, `${u.name} kończy Konsolidację (3") i kończy aktywację.`);
@@ -2704,10 +2746,16 @@ function handleAction(action: string, el: HTMLElement): void {
       if (u.currentAction === 'charge') {
         u.fatigued = true;
       }
-      u.activity = 'activated';
+      const survived = u.activity !== 'destroyed' && u.models.some((m) => m.alive);
+      if (survived) {
+        u.activity = 'activated';
+        addLog(u.side, `${u.name} kończy aktywację.`);
+      } else {
+        u.activity = 'destroyed';
+        if (state.selectedUnitId === u.id) state.selectedUnitId = null;
+      }
       state.turnSide = u.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
-      addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
       if (counterAnim) {
@@ -2823,7 +2871,7 @@ function handleAction(action: string, el: HTMLElement): void {
       for (const w of weaponsToFire) {
         if (target.activity === 'destroyed') break;
         const plan = buildAttackPlan(attacker, target, w, state.terrains);
-        if (plan.totalAttacks === 0) continue;
+        if (plan.totalAttacks === 0 && plan.impact === 0) continue;
         const res = resolveAutoAttack(plan, target);
         totalAttackerWounds += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         if (res.moraleTestNeeded) anyShootingMorale = true;

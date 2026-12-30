@@ -446,7 +446,26 @@ export function checkUnitCoherency(unit: TabletopUnit): {
 }
 
 /**
+ * Space Hulk hull bulkheads ('Kadłub' / 'Grodź') are sealed ceiling-to-floor walls
+ * that even Flying units cannot fly over or pass through.
+ */
+export function isHullBulkhead(terrain: TerrainPiece): boolean {
+  return terrainHasTrait(terrain, 'impassable') && /kadłub|grodź|bulkhead|hull/i.test(terrain.name);
+}
+
+export function getMovementBlockers(
+  terrains: TerrainPiece[],
+  ignoreBlocking: boolean,
+): TerrainPiece[] {
+  if (!ignoreBlocking) {
+    return terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  }
+  return terrains.filter((t) => isHullBulkhead(t));
+}
+
+/**
  * Clamps a position inside table bounds and pushes it outside any 'impassable' terrain (rect or circle).
+ * Flying units (ignoreBlocking=true) may pass over regular walls, but NEVER through Space Hulk hull bulkheads.
  */
 export function resolveBlockingCollision(
   pt: Vec2,
@@ -459,11 +478,10 @@ export function resolveBlockingCollision(
   let x = Math.max(radius, Math.min(tableW - radius, pt.x));
   let y = Math.max(radius, Math.min(tableH - radius, pt.y));
 
-  if (ignoreBlocking) {
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
+  if (blockers.length === 0) {
     return { x, y };
   }
-
-  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   for (let iter = 0; iter < 3; iter++) {
     for (const terrain of blockers) {
       if (!circleIntersectsTerrain({ x, y }, radius, terrain)) continue;
@@ -569,7 +587,7 @@ export function findPathAvoidingBlocking(
 ): Vec2[] {
   if (maxDistance <= 0.05) return [from];
 
-  const blockers = ignoreBlocking ? [] : terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
 
   const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
   if (directClear) {
@@ -726,8 +744,8 @@ export function computePathDistance(
   ignoreBlocking = false,
 ): number {
   const direct = distPoints(from, to);
-  if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
-  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  if (direct < 0.05 || terrains.length === 0) return direct;
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
   if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
     return direct;
   }
@@ -739,8 +757,12 @@ export function computePathDistance(
     terrains,
     tableW,
     tableH,
-    false,
+    ignoreBlocking,
   );
+  const last = path[path.length - 1];
+  if (!last || distPoints(last, to) > 1.8) {
+    return Infinity;
+  }
   let total = 0;
   for (let i = 1; i < path.length; i++) {
     total += distPoints(path[i - 1], path[i]);

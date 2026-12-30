@@ -452,7 +452,26 @@ function checkUnitCoherency(unit              )
 }
 
 /**
+ * Space Hulk hull bulkheads ('Kadłub' / 'Grodź') are sealed ceiling-to-floor walls
+ * that even Flying units cannot fly over or pass through.
+ */
+function isHullBulkhead(terrain              )          {
+  return terrainHasTrait(terrain, 'impassable') && /kadłub|grodź|bulkhead|hull/i.test(terrain.name);
+}
+
+function getMovementBlockers(
+  terrains                ,
+  ignoreBlocking         ,
+)                 {
+  if (!ignoreBlocking) {
+    return terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  }
+  return terrains.filter((t) => isHullBulkhead(t));
+}
+
+/**
  * Clamps a position inside table bounds and pushes it outside any 'impassable' terrain (rect or circle).
+ * Flying units (ignoreBlocking=true) may pass over regular walls, but NEVER through Space Hulk hull bulkheads.
  */
 function resolveBlockingCollision(
   pt      ,
@@ -465,11 +484,10 @@ function resolveBlockingCollision(
   let x = Math.max(radius, Math.min(tableW - radius, pt.x));
   let y = Math.max(radius, Math.min(tableH - radius, pt.y));
 
-  if (ignoreBlocking) {
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
+  if (blockers.length === 0) {
     return { x, y };
   }
-
-  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
   for (let iter = 0; iter < 3; iter++) {
     for (const terrain of blockers) {
       if (!circleIntersectsTerrain({ x, y }, radius, terrain)) continue;
@@ -575,7 +593,7 @@ function findPathAvoidingBlocking(
 )         {
   if (maxDistance <= 0.05) return [from];
 
-  const blockers = ignoreBlocking ? [] : terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
 
   const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
   if (directClear) {
@@ -732,8 +750,8 @@ function computePathDistance(
   ignoreBlocking = false,
 )         {
   const direct = distPoints(from, to);
-  if (ignoreBlocking || direct < 0.05 || terrains.length === 0) return direct;
-  const blockers = terrains.filter((t) => terrainHasTrait(t, 'impassable'));
+  if (direct < 0.05 || terrains.length === 0) return direct;
+  const blockers = getMovementBlockers(terrains, ignoreBlocking);
   if (blockers.length === 0 || !blockers.some((t) => segmentIntersectsTerrain(from, to, t))) {
     return direct;
   }
@@ -745,8 +763,12 @@ function computePathDistance(
     terrains,
     tableW,
     tableH,
-    false,
+    ignoreBlocking,
   );
+  const last = path[path.length - 1];
+  if (!last || distPoints(last, to) > 1.8) {
+    return Infinity;
+  }
   let total = 0;
   for (let i = 1; i < path.length; i++) {
     total += distPoints(path[i - 1], path[i]);
@@ -1044,6 +1066,24 @@ function parseRosterToUnits(
 
     const combinedWeaponsLine = [entry.weaponsLine, hero?.weaponsLine].filter(Boolean).join(', ');
     const weapons = parseWeaponsLine(combinedWeaponsLine, unitId);
+    // OPR v3.6: units with Impact(X) / Heavy Impact(X) and no melee weapon can still Charge & ram!
+    if (weapons.every((w) => w.range > 0)) {
+      const impactRule = cleanedRules.find((r) => /\b(Heavy )?Impact\(\d+\)/i.test(r));
+      if (impactRule) {
+        weapons.push({
+          id: `${unitId}-w-impact`,
+          name: `Taranowanie (${impactRule})`,
+          count: totalModels,
+          range: 0,
+          attacks: 0,
+          ap: 0,
+          blast: 0,
+          deadly: 0,
+          rules: [impactRule],
+          raw: `Taranowanie (${impactRule})`,
+        });
+      }
+    }
     const unitTough = Math.max(baseTough, heroTough);
     const role = inferTacticalRole(weapons, cleanedRules, baseTough, scale);
     const centerX = count === 1 ? tableW / 2 : marginX + (usableW * idx) / (count - 1);
@@ -1230,6 +1270,7 @@ function generateThemedTerrain(
   theme               = 'balanced',
   rng               = Math.random,
   layout                   = 'top_bottom',
+  density                 = 'standard',
 )                 {
   const { width, height } = getTableDimensions(scale);
   const pieces                 = [];
@@ -1258,6 +1299,178 @@ function generateThemedTerrain(
       h: Math.round(h * 10) / 10,
       angle: Math.round(angle),
     });
+  };
+
+  /** Checks if a candidate (x, y, radius) overlaps existing terrain pieces */
+  const overlapsExisting = (x        , y        , r        , pad = 1.1)          => {
+    for (const p of pieces) {
+      const pr = Math.max(p.w, p.h) * 0.5;
+      if (Math.hypot(x - p.x, y - p.y) < r + pr + pad) return true;
+    }
+    return false;
+  };
+
+  /** Adds a 180° point-symmetric pair of terrains */
+  const addPair = (
+    name        ,
+    kind             ,
+    shape              ,
+    traits                ,
+    x        ,
+    y        ,
+    w        ,
+    h        ,
+    angle = 0,
+  ) => {
+    add(name, kind, shape, traits, x, y, w, h, angle);
+    add(name, kind, shape, traits, width - x, height - y, w, h, angle);
+  };
+
+  /**
+   * Populates both deployment zones (top/bottom, left/right, diagonal, or corners)
+   * with thematic Turn-1 LOS protection + low cover so starting edges never feel empty.
+   */
+  const addDeploymentZoneTerrain = (th              ) => {
+    if (th === 'space_hulk') return; // Space Hulk has its own airlock strip consoles/barricades
+    const flip = rng() < 0.5 ? 1 : -1;
+    const isLR = layout === 'left_right';
+    const isDiag = layout === 'diagonal';
+    const isCorners = layout === 'corners';
+
+    // Pick 3 symmetric anchor points inside AI's deployment zone (partner is 180° opposite in Player's zone)
+    const anchors                                                                         = isLR
+      ? [
+          { x: randRange(6.2, 9.2, rng), y: height * (flip > 0 ? randRange(0.24, 0.34, rng) : randRange(0.66, 0.76, rng)), role: 'blocker' },
+          { x: randRange(4.8, 8.2, rng), y: height * (flip > 0 ? randRange(0.64, 0.78, rng) : randRange(0.22, 0.36, rng)), role: 'cover1' },
+          { x: randRange(8.5, 11.2, rng), y: height * randRange(0.44, 0.56, rng), role: 'cover2' },
+        ]
+      : isDiag
+        ? [
+            { x: width * randRange(0.14, 0.22, rng), y: height * randRange(0.1, 0.16, rng), role: 'blocker' },
+            { x: width * randRange(0.26, 0.36, rng), y: height * randRange(0.08, 0.14, rng), role: 'cover1' },
+            { x: width * randRange(0.08, 0.14, rng), y: height * randRange(0.24, 0.34, rng), role: 'cover2' },
+          ]
+        : isCorners
+          ? [
+              { x: width * randRange(0.16, 0.24, rng), y: randRange(5.0, 8.2, rng), role: 'blocker' },
+              { x: width * randRange(0.76, 0.84, rng), y: randRange(5.0, 8.2, rng), role: 'cover1' },
+              { x: width * randRange(0.44, 0.56, rng), y: randRange(6.0, 9.0, rng), role: 'cover2' },
+            ]
+          : [
+              // top_bottom (classic 12" long edges)
+              { x: width * (flip > 0 ? randRange(0.22, 0.32, rng) : randRange(0.68, 0.78, rng)), y: randRange(5.4, 8.4, rng), role: 'blocker' },
+              { x: width * (flip > 0 ? randRange(0.66, 0.78, rng) : randRange(0.22, 0.34, rng)), y: randRange(5.2, 8.6, rng), role: 'cover1' },
+              { x: width * randRange(0.44, 0.56, rng), y: randRange(6.4, 9.4, rng), role: 'cover2' },
+            ];
+
+    for (const pt of anchors) {
+      const ang = flip * randRange(-24, 24, rng);
+      const rot90 = isLR ? 90 : 0;
+      if (pt.role === 'blocker') {
+        if (overlapsExisting(pt.x, pt.y, 2.4, 0.6)) continue;
+        if (th === 'verdun') {
+          addPair('Bunkier Zaplecza', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.2, 2.8, ang + rot90);
+        } else if (th === 'jungle') {
+          addPair('Skała Monolit', 'blocking', 'circle', ['impassable', 'sight_blocking'], pt.x, pt.y, 3.6, 3.6, 0);
+        } else if (th === 'military_base') {
+          addPair('Mur Oporowy', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 5.2, 1.6, ang + rot90);
+        } else if (th === 'city') {
+          addPair('Niski Budynek', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.6, 3.2, rot90);
+        } else {
+          addPair('Ściana Ruin', 'blocking', 'rect', ['impassable', 'sight_blocking'], pt.x, pt.y, 4.8, 1.4, ang + rot90);
+        }
+      } else if (pt.role === 'cover1') {
+        if (overlapsExisting(pt.x, pt.y, 2.0, 0.5)) continue;
+        if (th === 'verdun') {
+          addPair('Worki z Piaskiem', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.6, 1.5, ang + rot90);
+        } else if (th === 'jungle') {
+          addPair('Gęste Zarośla', 'cover', 'circle', ['cover'], pt.x, pt.y, 3.8, 3.8, 0);
+        } else if (th === 'military_base') {
+          addPair('Barykada', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.8, 1.5, ang + rot90);
+        } else if (th === 'city') {
+          addPair('Barykada Uliczna', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.6, 1.5, rot90);
+        } else {
+          addPair('Barykada', 'cover', 'rect', ['cover'], pt.x, pt.y, 4.8, 1.5, ang + rot90);
+        }
+      } else {
+        if (overlapsExisting(pt.x, pt.y, 2.0, 0.5)) continue;
+        if (th === 'verdun') {
+          addPair('Lej Artyleryjski', 'difficult', 'circle', ['difficult', 'cover_inside'], pt.x, pt.y, 4.0, 4.0, 0);
+        } else if (th === 'jungle') {
+          addPair('Głaz', 'cover', 'circle', ['cover'], pt.x, pt.y, 3.2, 3.2, 0);
+        } else if (th === 'military_base') {
+          addPair('Konsola Taktyczna', 'cover', 'rect', ['cover'], pt.x, pt.y, 2.8, 1.6, ang + rot90);
+        } else {
+          addPair('Gruzowisko', 'difficult', 'rect', ['difficult', 'cover'], pt.x, pt.y, 3.8, 2.6, ang);
+        }
+      }
+    }
+  };
+
+  /**
+   * Adds thematic small cover / scatter obstacles across open firing lanes.
+   * Skirmish automatically gets denser small cover; 'dense' mode adds extra pairs on both scales.
+   */
+  const addScatterTerrain = (th              ) => {
+    if (th === 'space_hulk') return;
+    const basePairs = scale === 'skirmish' ? 3 : 2;
+    const extraPairs = density === 'dense' ? 2 : 0;
+    const targetPairs = basePairs + extraPairs;
+
+                        
+                   
+                        
+                          
+                             
+                          
+                          
+      
+
+    const pools                                                             = {
+      verdun: [
+        { name: 'Worki z Piaskiem', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Lej Artyleryjski', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover_inside'], w: [3.4, 4.4], h: [3.4, 4.4] },
+        { name: 'Wrak Pojazdu', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.0, 3.6], h: [3.0, 3.6] },
+        { name: 'Drut Kolczasty', kind: 'dangerous', shape: 'rect', traits: ['dangerous', 'difficult'], w: [4.2, 5.4], h: [1.4, 1.6] },
+      ],
+      jungle: [
+        { name: 'Gęste Zarośla', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.4, 4.4], h: [3.4, 4.4] },
+        { name: 'Głaz', kind: 'cover', shape: 'circle', traits: ['cover'], w: [2.8, 3.6], h: [2.8, 3.6] },
+        { name: 'Kwaśne Bajoro', kind: 'dangerous', shape: 'circle', traits: ['dangerous', 'difficult'], w: [3.0, 3.8], h: [3.0, 3.8] },
+      ],
+      military_base: [
+        { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Konsola Taktyczna', kind: 'cover', shape: 'rect', traits: ['cover'], w: [2.6, 3.4], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.2], h: [2.4, 3.0] },
+      ],
+      city: [
+        { name: 'Barykada Uliczna', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.4], h: [2.4, 3.2] },
+        { name: 'Wrak Pojazdu', kind: 'cover', shape: 'circle', traits: ['cover'], w: [3.0, 3.8], h: [3.0, 3.8] },
+      ],
+      balanced: [
+        { name: 'Barykada', kind: 'cover', shape: 'rect', traits: ['cover'], w: [3.6, 4.8], h: [1.4, 1.7] },
+        { name: 'Gruzowisko', kind: 'difficult', shape: 'rect', traits: ['difficult', 'cover'], w: [3.4, 4.4], h: [2.4, 3.2] },
+        { name: 'Lej Artyleryjski', kind: 'difficult', shape: 'circle', traits: ['difficult', 'cover_inside'], w: [3.4, 4.2], h: [3.4, 4.2] },
+      ],
+    };
+
+    const pool = pools[th];
+    let placed = 0;
+    for (let attempt = 0; attempt < 90 && placed < targetPairs; attempt++) {
+      const spec = pool[(placed + attempt) % pool.length];
+      const w = randRange(spec.w[0], spec.w[1], rng);
+      const h = spec.shape === 'circle' ? w : randRange(spec.h[0], spec.h[1], rng);
+      const r = Math.max(w, h) * 0.5;
+      const x = randRange(width * 0.1, width * 0.9, rng);
+      const y = randRange(height * 0.14, height * 0.46, rng);
+      // Avoid overlapping center or existing pieces on either symmetric side
+      if (Math.hypot(x - width * 0.5, y - height * 0.5) < r + 2.6) continue;
+      if (overlapsExisting(x, y, r, 1.3) || overlapsExisting(width - x, height - y, r, 1.3)) continue;
+      const ang = spec.shape === 'circle' ? 0 : randRange(-38, 38, rng);
+      addPair(spec.name, spec.kind, spec.shape, spec.traits, x, y, w, h, ang);
+      placed++;
+    }
   };
 
   /** Helper: WTC/GW-style L-shaped ruin (Cover footprint + two Sight-Blocking walls forming an L) */
@@ -1369,9 +1582,20 @@ function generateThemedTerrain(
 
     const wx = width * randRange(0.42, 0.54, rng);
     const wy = height * randRange(0.37, 0.42, rng);
-    const wAng = flip * randRange(-14, 14, rng);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], wx, wy, randRange(6.5, 8.5, rng), 1.6, wAng);
-    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width - wx, height - wy, randRange(6.5, 8.5, rng), 1.6, wAng);
+    const wAng = flip * randRange(-18, 18, rng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], wx, wy, randRange(6.2, 8.0, rng), 1.6, wAng);
+    add('Drut Kolczasty', 'dangerous', 'rect', ['dangerous', 'difficult'], width - wx, height - wy, randRange(6.2, 8.0, rng), 1.6, wAng);
+
+    // No-man's-land burning tank wreck + flanking minefields for gritty WWI/grimdark trench atmosphere
+    const wreckX = width * (flip > 0 ? randRange(0.62, 0.72, rng) : randRange(0.28, 0.38, rng));
+    const wreckY = height * randRange(0.45, 0.55, rng);
+    add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], wreckX, wreckY, 3.8, 3.8, 0);
+    const mfX = width * (flip > 0 ? randRange(0.84, 0.91, rng) : randRange(0.09, 0.16, rng));
+    const mfY = height * randRange(0.44, 0.56, rng);
+    addPair('Pole Minowe', 'dangerous', 'rect', ['dangerous'], mfX, mfY, 4.0, 3.4, flip * randRange(-12, 12, rng));
+
+    addDeploymentZoneTerrain('verdun');
+    addScatterTerrain('verdun');
     return pieces;
   }
 
@@ -1658,16 +1882,26 @@ function generateThemedTerrain(
 
     // 8) Place tactical sci-fi Consoles (Cover) & Plasma Leaks (Dangerous) inside larger chambers
     const sortedRooms = [...rooms].sort((a, b) => b.rh * b.cw - a.rh * a.cw);
-    sortedRooms.slice(0, 3).forEach((rm, idx) => {
+    const consoleRooms = density === 'dense' ? 5 : 3;
+    sortedRooms.slice(0, consoleRooms).forEach((rm, idx) => {
       const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
       const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
       add(idx === 0 ? 'Konsola Mostka' : 'Konsola', 'cover', 'rect', ['cover'], rx, ry, 2.2, 1.3, 0);
     });
-    sortedRooms.slice(3, 5).forEach((rm) => {
+    sortedRooms.slice(consoleRooms, consoleRooms + 2).forEach((rm) => {
       const rx = areaX0 + (rm.c0 + rm.cw * 0.5) * cellW;
       const ry = areaY0 + (rm.r0 + rm.rh * 0.5) * cellH;
       add('Wyciek Plazmy', 'dangerous', 'circle', ['dangerous'], rx, ry, 2.3, 2.3, 0);
     });
+
+    // 9) Deployment-strip airlock consoles/barricades so starting strips have tactical cover
+    if (isHorizontal) {
+      addPair('Konsola Śluzy', 'cover', 'rect', ['cover'], 3.4, height * 0.3, 1.4, 2.8, 0);
+      addPair('Barykada Śluzy', 'cover', 'rect', ['cover'], 3.4, height * 0.7, 1.5, 3.2, 0);
+    } else {
+      addPair('Konsola Śluzy', 'cover', 'rect', ['cover'], width * 0.3, 3.4, 2.8, 1.4, 0);
+      addPair('Barykada Śluzy', 'cover', 'rect', ['cover'], width * 0.7, 3.4, 3.2, 1.5, 0);
+    }
     return pieces;
   }
 
@@ -1702,6 +1936,8 @@ function generateThemedTerrain(
     add('Trujące Bagno', 'dangerous', 'circle', ['dangerous', 'difficult'], width * 0.5, height * 0.5, randRange(4.4, 5.8, rng), randRange(4.4, 5.8, rng), 0);
     add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], swampX, swampY, 4.2, 4.2, 0);
     add('Kwaśne Bajoro', 'dangerous', 'circle', ['dangerous', 'difficult'], width - swampX, height - swampY, 4.2, 4.2, 0);
+    addDeploymentZoneTerrain('jungle');
+    addScatterTerrain('jungle');
     return pieces;
   }
 
@@ -1738,6 +1974,8 @@ function generateThemedTerrain(
     const my = height * randRange(0.44, 0.56, rng);
     add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], mx, my, 4.6, 4.8, 0);
     add('Pole Minowe', 'dangerous', 'rect', ['dangerous'], width - mx, height - my, 4.6, 4.8, 0);
+    addDeploymentZoneTerrain('military_base');
+    addScatterTerrain('military_base');
     return pieces;
   }
 
@@ -1774,8 +2012,10 @@ function generateThemedTerrain(
     add('Barykada Alei', 'cover', 'rect', ['cover'], width - barX, height - barY, 4.8, 1.6, 0);
     const rubX = fx(randRange(0.28, 0.36, rng));
     const rubY = height * randRange(0.22, 0.3, rng);
-    add('Gruzowisko', 'difficult', 'rect', ['difficult'], rubX, rubY, 4.5, 3.5, 0);
+    add('Gruzowisko', 'difficult', 'rect', ['difficult', 'cover'], rubX, rubY, 4.5, 3.5, 0);
     add('Płonący Wrak', 'dangerous', 'circle', ['dangerous', 'cover'], width - rubX, height - rubY, 3.8, 3.8, 0);
+    addDeploymentZoneTerrain('city');
+    addScatterTerrain('city');
     return pieces;
   }
 
@@ -1810,6 +2050,8 @@ function generateThemedTerrain(
   const dY = height * randRange(0.45, 0.56, rng);
   add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], dX, dY, 4.2, 4.2, 0);
   add('Strefa Toksyczna', 'dangerous', 'circle', ['dangerous'], width - dX, height - dY, 4.2, 4.2, 0);
+  addDeploymentZoneTerrain('balanced');
+  addScatterTerrain('balanced');
   return pieces;
 }
 
@@ -2573,7 +2815,11 @@ function advanceToNextRound(state               )         {
   }
 
   for (const u of state.units) {
-    if (u.activity === 'destroyed') continue;
+    const hasAlive = u.models.some((m) => m.alive);
+    if (u.activity === 'destroyed' || !hasAlive) {
+      u.activity = 'destroyed';
+      continue;
+    }
     u.activity = 'ready';
     u.fatigued = false;
     u.currentAction = null;
@@ -2897,7 +3143,8 @@ function buildAttackPlan(
   let effectiveRange = weapon.range;
 
   if (isMelee) {
-    // OPR v3.6: all models within 3" of an enemy model can strike in melee
+    // OPR v3.6: attacker must actually engage in contact (<= 1.35" base-to-base for at least one model),
+    // and then all models within 2.2" (or 3" for multi-model squads) can strike in melee.
     for (const m of aliveAttackers) {
       let best = Infinity;
       for (const t of aliveTargets) {
@@ -2905,9 +3152,12 @@ function buildAttackPlan(
         if (d < best) best = d;
       }
       if (best < minDistance) minDistance = best;
-      if (best <= 3.05) eligibleShooters++;
+      if (best <= 2.25) eligibleShooters++;
     }
-    if (eligibleShooters === 0 && aliveAttackers.length > 0 && (isCounterAttack || minDistance <= 3.6)) {
+    const engaged = isCounterAttack || minDistance <= 1.35;
+    if (!engaged) {
+      eligibleShooters = 0;
+    } else if (eligibleShooters === 0 && aliveAttackers.length > 0 && isCounterAttack) {
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {
@@ -3076,7 +3326,10 @@ function buildAttackPlan(
 
   let impact = 0;
   let heavyImpact = false;
-  if (isMelee && isCharging) {
+  const alreadyUsedMelee = attacker.usedWeaponIds.some((id) =>
+    attacker.weapons.some((w) => w.id === id && w.range === 0),
+  );
+  if (isMelee && isCharging && eligibleShooters > 0 && !attacker.fatigued && !alreadyUsedMelee) {
     for (const r of attacker.rules) {
       const hm = r.match(/\bHeavy Impact\((\d+)\)/i);
       if (hm) {
@@ -3086,6 +3339,10 @@ function buildAttackPlan(
         const m = r.match(/\bImpact\((\d+)\)/i);
         if (m) impact = Math.max(impact, parseInt(m[1], 10));
       }
+    }
+    if (impact > 0) {
+      // OPR v3.6: Impact(X) applies per charging model in melee range
+      impact = impact * eligibleShooters;
     }
     if (impact > 0 && !target.fatigued) {
       let brace = 0;
@@ -3103,6 +3360,13 @@ function buildAttackPlan(
         impact = Math.max(0, impact - brace);
         notes.push(`Brace(${brace}) redukuje Impact`);
       }
+    }
+    if (impact > 0) {
+      notes.push(
+        heavyImpact
+          ? `Heavy Impact(${impact}): trafienia na 2+ (AP(1))`
+          : `Impact(${impact}): trafienia na 2+ (AP(0))`,
+      );
     }
   }
 
@@ -3550,7 +3814,7 @@ function resolveAutoAttack(
   target              ,
   rng               = Math.random,
 )                   {
-  if (plan.totalAttacks <= 0) {
+  if (plan.totalAttacks <= 0 && plan.impact <= 0) {
     return {
       hits: 0,
       woundsAfterSaves: 0,
@@ -3596,7 +3860,7 @@ function resolveAutoAttack(
     }
   }
 
-  // Impact(X) / Heavy Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
+  // Impact(X) / Heavy Impact(X): extra hits on 2+ when charging — resolved separately with AP(0) / AP(1) (no weapon AP/Blast/Deadly!)
   let impactHits = 0;
   let heavyImpactHits = 0;
   if (plan.impact > 0) {
@@ -3606,7 +3870,6 @@ function resolveAutoAttack(
       heavyImpactHits = hits;
     } else {
       impactHits = hits;
-      normalHits += impactHits;
     }
   }
 
@@ -3624,14 +3887,18 @@ function resolveAutoAttack(
     normalHits -= cancelNormal;
   }
 
-  const totalHits = normalHits + rendingHits + fractureHits + heavyImpactHits;
+  const weaponHits = normalHits + rendingHits + fractureHits;
+  const totalImpactHits = impactHits + heavyImpactHits;
+  const totalHits = weaponHits + totalImpactHits;
 
   const saveRollsNormal = rollD6(normalHits, rng);
   const saveRollsRending = rollD6(rendingHits, rng);
   const saveRollsFracture = rollD6(fractureHits, rng);
+  const saveRollsImpact = rollD6(impactHits, rng);
   const saveRollsHeavyImpact = rollD6(heavyImpactHits, rng);
   const rendingDefTarget = clampTarget(target.defense + 4 + (plan.coverBonus ? -1 : 0));
   const fractureDefTarget = clampTarget(plan.defenseTarget + 2);
+  const impactDefTarget = clampTarget(target.defense);
   const heavyImpactDefTarget = clampTarget(target.defense + 1);
 
   const evalSave = (raw        , defTarget        )         => {
@@ -3646,29 +3913,46 @@ function resolveAutoAttack(
     return w;
   };
 
-  let failedSaves = 0;
-  for (const r of saveRollsNormal) failedSaves += evalSave(r, plan.defenseTarget);
-  for (const r of saveRollsRending) failedSaves += evalSave(r, rendingDefTarget);
-  for (const r of saveRollsFracture) failedSaves += evalSave(r, fractureDefTarget);
-  for (const r of saveRollsHeavyImpact) failedSaves += evalSave(r, heavyImpactDefTarget);
+  let weaponFailedSaves = 0;
+  for (const r of saveRollsNormal) weaponFailedSaves += evalSave(r, plan.defenseTarget);
+  for (const r of saveRollsRending) weaponFailedSaves += evalSave(r, rendingDefTarget);
+  for (const r of saveRollsFracture) weaponFailedSaves += evalSave(r, fractureDefTarget);
+
+  let impactFailedSaves = 0;
+  for (const r of saveRollsImpact) if (r < impactDefTarget) impactFailedSaves++;
+  for (const r of saveRollsHeavyImpact) if (r < heavyImpactDefTarget) impactFailedSaves++;
+
+  const failedSaves = weaponFailedSaves + impactFailedSaves;
 
   let regenRolls                      ;
-  let finalWounds = failedSaves;
+  let finalWeaponWounds = weaponFailedSaves;
+  let finalImpactWounds = impactFailedSaves;
   if (plan.targetRegeneration && failedSaves > 0) {
     regenRolls = rollD6(failedSaves, rng);
-    const saved = regenRolls.filter((r) => r >= 5).length;
-    finalWounds = Math.max(0, failedSaves - saved);
+    const savedW = regenRolls.slice(0, weaponFailedSaves).filter((r) => r >= 5).length;
+    const savedI = regenRolls.slice(weaponFailedSaves).filter((r) => r >= 5).length;
+    finalWeaponWounds = Math.max(0, weaponFailedSaves - savedW);
+    finalImpactWounds = Math.max(0, impactFailedSaves - savedI);
   } else if (plan.targetProtected && failedSaves > 0) {
     regenRolls = rollD6(failedSaves, rng);
-    const saved = regenRolls.filter((r) => r >= 6).length;
-    finalWounds = Math.max(0, failedSaves - saved);
+    const savedW = regenRolls.slice(0, weaponFailedSaves).filter((r) => r >= 6).length;
+    const savedI = regenRolls.slice(weaponFailedSaves).filter((r) => r >= 6).length;
+    finalWeaponWounds = Math.max(0, weaponFailedSaves - savedW);
+    finalImpactWounds = Math.max(0, impactFailedSaves - savedI);
   }
+  const finalWounds = finalWeaponWounds + finalImpactWounds;
 
-  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
-    target,
-    finalWounds,
-    plan.deadly > 0 ? plan.deadly : 1,
-  );
+  // Apply Impact wounds (always 1 dmg each, no weapon Deadly) and weapon wounds (with weapon Deadly)
+  const impRes =
+    finalImpactWounds > 0
+      ? applyWoundsToUnit(target, finalImpactWounds, 1)
+      : { modelsKilled: 0, moraleTestNeeded: false };
+  const wepRes =
+    finalWeaponWounds > 0
+      ? applyWoundsToUnit(target, finalWeaponWounds, plan.deadly > 0 ? plan.deadly : 1)
+      : { modelsKilled: 0, moraleTestNeeded: false };
+  const modelsKilled = impRes.modelsKilled + wepRes.modelsKilled;
+  const moraleTestNeeded = impRes.moraleTestNeeded || wepRes.moraleTestNeeded;
 
   const defMods           = [];
   if (plan.ap > 0) defMods.push(`+${plan.ap} AP`);
@@ -3688,9 +3972,20 @@ function resolveAutoAttack(
         : 'brak obrażeń';
 
   const bonusHitNote = bonusHitsFromSix > 0 ? ` (w tym +${bonusHitsFromSix} z 6+)` : '';
-  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień${bonusHitNote} → ${failedSaves} nieudanych obron [${defExplain}]${
-    plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
-  } → ${damageTail}.`;
+  const impactLabel = `${plan.heavyImpact ? 'Heavy Impact' : 'Impact'}(${plan.impact})`;
+  const impactDef = plan.heavyImpact ? heavyImpactDefTarget : impactDefTarget;
+  const impactNote =
+    plan.impact > 0
+      ? ` + ${impactLabel}: ${totalImpactHits} trafień [D${impactDef}+] → ${impactFailedSaves} ran`
+      : '';
+  const summary =
+    plan.totalAttacks === 0 && plan.impact > 0
+      ? `${plan.weaponName}: ${plan.impact} kości (2+) → ${totalImpactHits} trafień → ${impactFailedSaves} nieudanych obron [D${impactDef}+]${
+          plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+        } → ${damageTail}.`
+      : `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${weaponHits} trafień${bonusHitNote} → ${weaponFailedSaves} nieudanych obron [${defExplain}]${impactNote}${
+          plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+        } → ${damageTail}.`;
 
   return {
     hits: totalHits,
@@ -3699,7 +3994,13 @@ function resolveAutoAttack(
     modelsKilled,
     moraleTestNeeded,
     hitRolls,
-    saveRolls: [...saveRollsNormal, ...saveRollsRending],
+    saveRolls: [
+      ...saveRollsNormal,
+      ...saveRollsRending,
+      ...saveRollsFracture,
+      ...saveRollsImpact,
+      ...saveRollsHeavyImpact,
+    ],
     regenRolls,
     summary,
   };
@@ -4210,17 +4511,37 @@ function runAiActivation(
     );
   };
 
-  // Helper: estimate total expected melee (+ Assault) wounds if charging nearest enemy
+  // Helper: estimate total expected melee (+ Assault + Impact) wounds if charging nearest enemy
   const estimateChargeDamage = (targetEnemy              )         => {
     let total = 0;
     const chargeWeapons = [...meleeWeapons, ...assaultWeapons];
+    const aliveCount = unit.models.filter((m) => m.alive).length;
     for (const w of chargeWeapons) {
-      const aliveCount = unit.models.filter((m) => m.alive).length;
       const approxPlan             = {
         ...buildAttackPlan(unit, targetEnemy, w, state.terrains),
         totalAttacks: Math.min(aliveCount, w.count) * w.attacks,
       };
       total += estimateExpectedWounds(approxPlan, targetEnemy);
+    }
+    // Add expected Impact(X) / Heavy Impact(X) damage when charging (2+ to hit)
+    if (!unit.fatigued) {
+      let imp = 0;
+      let heavyImp = false;
+      for (const r of unit.rules) {
+        const hm = r.match(/\bHeavy Impact\((\d+)\)/i);
+        if (hm) {
+          imp = Math.max(imp, parseInt(hm[1], 10));
+          heavyImp = true;
+        } else {
+          const m = r.match(/\bImpact\((\d+)\)/i);
+          if (m) imp = Math.max(imp, parseInt(m[1], 10));
+        }
+      }
+      if (imp > 0) {
+        const defT = Math.max(2, Math.min(6, targetEnemy.defense + (heavyImp ? 1 : 0)));
+        const failProb = (defT - 1) / 6;
+        total += imp * aliveCount * (5 / 6) * failProb;
+      }
     }
     return total;
   };
@@ -4533,9 +4854,43 @@ function runAiActivation(
         state.tableHeight,
         isFlying,
       );
-      moveFormationAlongPath(unit, path, state, true);
-      faceUnitToward(unit, nearest.enemy);
-      unit.currentAction = 'charge';
+      // Verify the path actually reaches melee contact (e.g. a huge vehicle might not fit around a tight Space Hulk corner!)
+      const finalPt = path[path.length - 1] ?? centroid;
+      const reachedBaseGap = Math.max(
+        0,
+        distPoints(finalPt, enemyCenter) - (leadRadius + enemyLeadRadius),
+      );
+      if (reachedBaseGap <= 0.95) {
+        moveFormationAlongPath(unit, path, state, true);
+        faceUnitToward(unit, nearest.enemy);
+        let postMoveGap = Infinity;
+        for (const am of unit.models) {
+          if (!am.alive) continue;
+          for (const em of nearest.enemy.models) {
+            if (!em.alive) continue;
+            const d = distBaseToBase(am, em);
+            if (d < postMoveGap) postMoveGap = d;
+          }
+        }
+        if (postMoveGap > 1.25) {
+          // Physically couldn't fit into melee contact after collision resolution -> treat as Rush move without illegal melee attack!
+          unit.currentAction = 'rush';
+          unit.activity = 'activated';
+          return {
+            unitId: unit.id,
+            unitName: unit.name,
+            action: 'rush',
+            movedPath: path,
+            targetId: null,
+            targetName: null,
+            weaponId: null,
+            attackPlan: null,
+            autoResolution: null,
+            needsManualRoll: false,
+            summary: `${unit.name} podjeżdża (Rush) w stronę ${nearest.enemy.name}, ale nie mieści się w kontakcie wręcz.`,
+          };
+        }
+        unit.currentAction = 'charge';
 
       // On Charge: use ALL Assault ranged weapons AND all melee weapons!
       const chargeWeapons = [...assaultWeapons, ...meleeWeapons];
@@ -4568,7 +4923,7 @@ function runAiActivation(
       for (const cw of chargeWeapons) {
         if (nearest.enemy.activity === 'destroyed') break;
         const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains, state.units);
-        if (plan.totalAttacks === 0) continue;
+        if (plan.totalAttacks === 0 && plan.impact === 0) continue;
         const res = resolveAutoAttack(plan, nearest.enemy, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         unit.usedWeaponIds.push(cw.id);
@@ -4670,6 +5025,7 @@ function runAiActivation(
         summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
       };
+      }
     }
   }
 
@@ -6651,9 +7007,22 @@ function formatTerrainBadgeLabel(terrain              )         {
   const icons           = [];
   if (terrainHasTrait(terrain, 'sight_blocking')) icons.push('🧱');
   if (terrainHasTrait(terrain, 'dense')) icons.push('🌫️');
-  if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
-  else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
-  if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
+  if (terrainHasTrait(terrain, 'cover_inside')) {
+    icons.push(/lej|krater|crater/i.test(terrain.name) ? '🕳️' : '🪖');
+  } else if (terrainHasTrait(terrain, 'cover')) {
+    icons.push('🛡️');
+  }
+  if (terrainHasTrait(terrain, 'difficult')) {
+    if (/lej|krater|crater/i.test(terrain.name)) {
+      if (!icons.includes('🕳️')) icons.push('🕳️');
+    } else if (/gruz|rubble|skał|głaz/i.test(terrain.name)) {
+      icons.push('🪨');
+    } else if (/drut|kolczast|razorwire|bagn|bajor|minow/i.test(terrain.name)) {
+      // Dangerous/swamp hazards already carry ☢️ — don't add a tree icon!
+    } else {
+      icons.push('🌲');
+    }
+  }
   if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
   if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
   const prefix = icons.length > 0 ? icons.join('') : meta.badge;
@@ -6996,7 +7365,7 @@ function drawTerrain25d(
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
 
-    const circleKey = /skał|monolit|rock/i.test(terrain.name) ? 'terrain_rock' : 'terrain_bunker';
+    const circleKey = /skał|monolit|rock|głaz/i.test(terrain.name) ? 'terrain_rock' : 'terrain_bunker';
     const bunkerImg = getAtlasImage(circleKey, onImageLoad);
     if (bunkerImg) {
       ctx.beginPath();
@@ -7278,6 +7647,19 @@ function drawTerrain25d(
       }
       drawDangerousBorder25d(ctx, terrain, vp, isSelected, true);
     } else {
+      const circleFlatKey = /wrak/i.test(terrain.name)
+        ? 'terrain_wreck'
+        : /zarośl|krzak|kłod/i.test(terrain.name)
+          ? 'terrain_forest'
+          : /głaz|skał/i.test(terrain.name)
+            ? 'terrain_rock'
+            : null;
+      const circleFlatImg = circleFlatKey ? getAtlasImage(circleFlatKey, onImageLoad) : null;
+      if (circleFlatImg) {
+        const drawW = rx * 1.95;
+        const drawH = drawW * (circleFlatImg.naturalHeight / Math.max(1, circleFlatImg.naturalWidth));
+        ctx.drawImage(circleFlatImg, c.x - drawW / 2, c.y + ry * 0.66 - drawH, drawW, drawH);
+      }
       drawLabelPill(ctx, label, c.x, c.y + ry * 0.62, Math.max(9.5, Math.min(12, vp.scale * 0.56)), false);
     }
   } else {
@@ -8144,6 +8526,131 @@ function renderTabletopCanvas(
     }
     ctx.restore();
   };
+
+  // Persistent battlefield aftermath: blood splatters (organic) & scorch/oil craters (vehicles) where models fell
+  const drawFallenDecal = (unit              , m            ) => {
+    const sp = worldToScreen({ x: m.x, y: m.y }, vp);
+    const rx = Math.max(7, m.radius * vp.scale);
+    const ry = rx * vp.yScale;
+
+    // Deterministic PRNG from model id so splatters never jitter between frames
+    let h = 2166136261;
+    for (let i = 0; i < m.id.length; i++) {
+      h ^= m.id.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const nextRand = () => {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      return ((h >>> 0) % 1000) / 1000;
+    };
+
+    const isVehicle =
+      unit.transportCapacity !== null ||
+      /\b(tank|apc|walker|truck|buggy|speeder|gunship|fighter|drop ?pod|crawler|dreadnought|battlesuit|mech)\b/i.test(
+        unit.name,
+      );
+
+    ctx.save();
+    if (isVehicle) {
+      // Scorch mark + oil spill + subtle glowing embers for destroyed vehicles/walkers
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, rx * 1.28, ry * 1.22, (nextRand() - 0.5) * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < 4; i++) {
+        const ang = nextRand() * Math.PI * 2;
+        const dist = (0.35 + nextRand() * 0.7) * rx;
+        const rSub = (0.28 + nextRand() * 0.36) * rx;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(28, 25, 23, 0.76)' : 'rgba(15, 23, 42, 0.65)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          rSub,
+          rSub * vp.yScale,
+          ang,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Small charred embers
+      for (let i = 0; i < 5; i++) {
+        const ang = nextRand() * Math.PI * 2;
+        const dist = (0.15 + nextRand() * 0.75) * rx;
+        const er = Math.max(1.2, rx * (0.07 + nextRand() * 0.08));
+        ctx.fillStyle = i < 2 ? 'rgba(251, 146, 60, 0.75)' : 'rgba(239, 68, 68, 0.6)';
+        ctx.beginPath();
+        ctx.arc(sp.x + Math.cos(ang) * dist, sp.y + Math.sin(ang) * dist * vp.yScale, er, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Grimdark crimson blood splatter: irregular pool + coagulated core + radial droplets
+      const baseAngle = nextRand() * Math.PI * 2;
+      // Outer organic lobes
+      for (let i = 0; i < 4; i++) {
+        const ang = baseAngle + (i / 4) * Math.PI * 2 + (nextRand() - 0.5) * 0.7;
+        const dist = (0.12 + nextRand() * 0.34) * rx;
+        const lobeW = (0.55 + nextRand() * 0.48) * rx;
+        const lobeH = (0.42 + nextRand() * 0.38) * ry;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(127, 29, 29, 0.82)' : 'rgba(153, 27, 27, 0.74)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          lobeW,
+          lobeH,
+          ang * 0.3,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Darker coagulated center
+      ctx.fillStyle = 'rgba(69, 10, 10, 0.86)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, rx * 0.52, ry * 0.46, baseAngle * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Radial blood droplets / directional spray
+      const drops = 7 + Math.floor(nextRand() * 4);
+      for (let i = 0; i < drops; i++) {
+        const ang = baseAngle + (nextRand() - 0.5) * Math.PI * 2;
+        const dist = (0.68 + nextRand() * 0.95) * rx;
+        const dr = Math.max(1.4, rx * (0.09 + nextRand() * 0.16));
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(185, 28, 28, 0.76)' : 'rgba(127, 29, 29, 0.78)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          dr * (1.1 + nextRand() * 0.5),
+          dr * vp.yScale,
+          ang,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Subtle wet sheen highlight
+      ctx.fillStyle = 'rgba(248, 113, 113, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x - rx * 0.14, sp.y - ry * 0.12, rx * 0.2, ry * 0.12, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  for (const unit of state.units) {
+    if (unit.embarkedInId) continue;
+    for (const m of unit.models) {
+      if (!m.alive) {
+        drawFallenDecal(unit, m);
+      }
+    }
+  }
 
   // Pre-collect living models + cohesion tethers
   const livingModelsScreen                                     = [];
@@ -11453,11 +11960,12 @@ function createInitialState(
   layout                   = 'top_bottom',
 )                {
   const { width, height } = getTableDimensions(scale);
-  const terrains = generateThemedTerrain(scale, theme);
+  const terrains = generateThemedTerrain(scale, theme, Math.random, layout, 'standard');
   return {
     phase: 'setup',
     scale,
     terrainTheme: theme,
+    terrainDensity: 'standard',
     deploymentLayout: layout,
     tableWidth: width,
     tableHeight: height,
@@ -11571,7 +12079,13 @@ function buildUnitsFromRosters()       {
     const dim = getTableDimensions(detected);
     state.tableWidth = dim.width;
     state.tableHeight = dim.height;
-    state.terrains = generateThemedTerrain(detected, theme);
+    state.terrains = generateThemedTerrain(
+      detected,
+      theme,
+      Math.random,
+      layout,
+      state.terrainDensity ?? 'standard',
+    );
     state.objectives = createDefaultObjectives(detected, state.terrains);
   }
 
@@ -11662,7 +12176,7 @@ function renderSetupView()         {
         <div style="display:grid;grid-template-columns:1fr 340px;gap:14px;align-items:start;margin:12px 0 14px;">
           <div>
             <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">2. Tematyczny stół (klasy terenów OPR v3.6)</h3>
-            <div class="row" style="margin-bottom:12px;">
+            <div class="row" style="margin-bottom:8px;">
               ${TERRAIN_THEMES.map(
                 (th) => `
                   <button class="btn btn-sm ${(state.terrainTheme ?? 'balanced') === th.id ? 'btn-active' : ''}" data-action="set-theme" data-theme="${th.id}" title="${escapeHtml(th.desc)}">
@@ -11670,6 +12184,11 @@ function renderSetupView()         {
                   </button>
                 `,
               ).join('')}
+            </div>
+            <div class="row" style="margin-bottom:12px;">
+              <span class="small muted">Gęstość przeszkód:</span>
+              <button class="btn btn-sm ${(state.terrainDensity ?? 'standard') === 'standard' ? 'btn-active' : ''}" data-action="set-density" data-density="standard">⚖️ Standard</button>
+              <button class="btn btn-sm ${state.terrainDensity === 'dense' ? 'btn-active' : ''}" data-action="set-density" data-density="dense" title="Dodatkowe małe osłony i zasłony na całym stole">🧱 Gęsty (więcej osłon)</button>
             </div>
 
             <h3 style="margin:0 0 6px;color:var(--accent);font-size:13.5px;">3. Strefy rozstawienia</h3>
@@ -11723,6 +12242,11 @@ function renderTerrainSidebar()         {
       <div class="row" style="margin-bottom:8px;">
         <button class="btn btn-primary" data-action="regen-terrain">🎲 Losuj nowy stół</button>
         <button class="btn" data-action="clear-terrain">🗑️ Wyczyść tereny</button>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <span class="small muted">Gęstość:</span>
+        <button class="btn btn-sm ${(state.terrainDensity ?? 'standard') === 'standard' ? 'btn-active' : ''}" data-action="set-density" data-density="standard">⚖️ Standard</button>
+        <button class="btn btn-sm ${state.terrainDensity === 'dense' ? 'btn-active' : ''}" data-action="set-density" data-density="dense">🧱 Gęsty</button>
       </div>
       <div class="row">
         <button class="btn btn-sm" data-action="add-terrain" data-preset="building">+ 🧱 Budynek</button>
@@ -12010,8 +12534,12 @@ function renderSelectedUnitCard(unit              )         {
       : state.rollMode === 'auto'
         ? `
           <div class="row">
-            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 ? 'disabled' : ''}>
-              🎲 Atakuj (${plan.totalAttacks} kości na ${plan.hitTarget}+)
+            <button class="btn btn-primary" data-action="execute-auto-attack" ${plan.totalAttacks === 0 && plan.impact === 0 ? 'disabled' : ''}>
+              ${
+                plan.totalAttacks === 0 && plan.impact > 0
+                  ? `💥 Taranuj (Impact ${plan.impact} kości na 2+)`
+                  : `🎲 Atakuj (${plan.totalAttacks} kości na ${plan.hitTarget}+${plan.impact > 0 ? ` + Impact ${plan.impact}` : ''})`
+              }
             </button>
             ${
               eligibleOtherWeapons.length >= 2
@@ -13057,6 +13585,7 @@ function handleAction(action        , el             )       {
         state.terrainTheme ?? 'balanced',
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(sc, state.terrains);
       saveState();
@@ -13072,8 +13601,26 @@ function handleAction(action        , el             )       {
         th,
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'set-density': {
+      if (state.phase === 'setup') syncSetupTextareas();
+      const dens = (el.dataset.density                  ) === 'dense' ? 'dense' : 'standard';
+      state.terrainDensity = dens;
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout ?? 'top_bottom',
+        dens,
+      );
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
+      state.selectedTerrainId = null;
       saveState();
       renderApp();
       return;
@@ -13081,15 +13628,14 @@ function handleAction(action        , el             )       {
     case 'set-layout': {
       syncSetupTextareas();
       state.deploymentLayout = (el.dataset.layout                    ) || 'top_bottom';
-      if ((state.terrainTheme ?? 'balanced') === 'space_hulk') {
-        state.terrains = generateThemedTerrain(
-          state.scale,
-          'space_hulk',
-          Math.random,
-          state.deploymentLayout,
-        );
-        state.objectives = createDefaultObjectives(state.scale, state.terrains);
-      }
+      state.terrains = generateThemedTerrain(
+        state.scale,
+        state.terrainTheme ?? 'balanced',
+        Math.random,
+        state.deploymentLayout,
+        state.terrainDensity ?? 'standard',
+      );
+      state.objectives = createDefaultObjectives(state.scale, state.terrains);
       saveState();
       renderApp();
       return;
@@ -13293,6 +13839,7 @@ function handleAction(action        , el             )       {
         state.terrainTheme ?? 'balanced',
         Math.random,
         state.deploymentLayout ?? 'top_bottom',
+        state.terrainDensity ?? 'standard',
       );
       state.objectives = createDefaultObjectives(state.scale, state.terrains);
       if (state.phase === 'deploy' && state.units.length > 0) {
@@ -13571,7 +14118,8 @@ function handleAction(action        , el             )       {
       // Finish pending 3" Consolidate move if already won melee
       if (u.consolidatePending) {
         u.consolidatePending = false;
-        u.activity = 'activated';
+        const stillAlive = u.activity !== 'destroyed' && u.models.some((m) => m.alive);
+        u.activity = stillAlive ? 'activated' : 'destroyed';
         state.turnSide = u.side === 'player' ? 'ai' : 'player';
         recordFirstFinishedSide(state);
         addLog(u.side, `${u.name} kończy Konsolidację (3") i kończy aktywację.`);
@@ -13636,10 +14184,16 @@ function handleAction(action        , el             )       {
       if (u.currentAction === 'charge') {
         u.fatigued = true;
       }
-      u.activity = 'activated';
+      const survived = u.activity !== 'destroyed' && u.models.some((m) => m.alive);
+      if (survived) {
+        u.activity = 'activated';
+        addLog(u.side, `${u.name} kończy aktywację.`);
+      } else {
+        u.activity = 'destroyed';
+        if (state.selectedUnitId === u.id) state.selectedUnitId = null;
+      }
       state.turnSide = u.side === 'player' ? 'ai' : 'player';
       recordFirstFinishedSide(state);
-      addLog(u.side, `${u.name} kończy aktywację.`);
       saveState();
       renderApp();
       if (counterAnim) {
@@ -13755,7 +14309,7 @@ function handleAction(action        , el             )       {
       for (const w of weaponsToFire) {
         if (target.activity === 'destroyed') break;
         const plan = buildAttackPlan(attacker, target, w, state.terrains);
-        if (plan.totalAttacks === 0) continue;
+        if (plan.totalAttacks === 0 && plan.impact === 0) continue;
         const res = resolveAutoAttack(plan, target);
         totalAttackerWounds += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         if (res.moraleTestNeeded) anyShootingMorale = true;

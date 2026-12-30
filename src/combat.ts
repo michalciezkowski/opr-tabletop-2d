@@ -82,7 +82,8 @@ export function buildAttackPlan(
   let effectiveRange = weapon.range;
 
   if (isMelee) {
-    // OPR v3.6: all models within 3" of an enemy model can strike in melee
+    // OPR v3.6: attacker must actually engage in contact (<= 1.35" base-to-base for at least one model),
+    // and then all models within 2.2" (or 3" for multi-model squads) can strike in melee.
     for (const m of aliveAttackers) {
       let best = Infinity;
       for (const t of aliveTargets) {
@@ -90,9 +91,12 @@ export function buildAttackPlan(
         if (d < best) best = d;
       }
       if (best < minDistance) minDistance = best;
-      if (best <= 3.05) eligibleShooters++;
+      if (best <= 2.25) eligibleShooters++;
     }
-    if (eligibleShooters === 0 && aliveAttackers.length > 0 && (isCounterAttack || minDistance <= 3.6)) {
+    const engaged = isCounterAttack || minDistance <= 1.35;
+    if (!engaged) {
+      eligibleShooters = 0;
+    } else if (eligibleShooters === 0 && aliveAttackers.length > 0 && isCounterAttack) {
       eligibleShooters = Math.min(aliveAttackers.length, weapon.count);
     }
   } else {
@@ -261,7 +265,10 @@ export function buildAttackPlan(
 
   let impact = 0;
   let heavyImpact = false;
-  if (isMelee && isCharging) {
+  const alreadyUsedMelee = attacker.usedWeaponIds.some((id) =>
+    attacker.weapons.some((w) => w.id === id && w.range === 0),
+  );
+  if (isMelee && isCharging && eligibleShooters > 0 && !attacker.fatigued && !alreadyUsedMelee) {
     for (const r of attacker.rules) {
       const hm = r.match(/\bHeavy Impact\((\d+)\)/i);
       if (hm) {
@@ -271,6 +278,10 @@ export function buildAttackPlan(
         const m = r.match(/\bImpact\((\d+)\)/i);
         if (m) impact = Math.max(impact, parseInt(m[1], 10));
       }
+    }
+    if (impact > 0) {
+      // OPR v3.6: Impact(X) applies per charging model in melee range
+      impact = impact * eligibleShooters;
     }
     if (impact > 0 && !target.fatigued) {
       let brace = 0;
@@ -288,6 +299,13 @@ export function buildAttackPlan(
         impact = Math.max(0, impact - brace);
         notes.push(`Brace(${brace}) redukuje Impact`);
       }
+    }
+    if (impact > 0) {
+      notes.push(
+        heavyImpact
+          ? `Heavy Impact(${impact}): trafienia na 2+ (AP(1))`
+          : `Impact(${impact}): trafienia na 2+ (AP(0))`,
+      );
     }
   }
 
@@ -735,7 +753,7 @@ export function resolveAutoAttack(
   target: TabletopUnit,
   rng: () => number = Math.random,
 ): AttackResolution {
-  if (plan.totalAttacks <= 0) {
+  if (plan.totalAttacks <= 0 && plan.impact <= 0) {
     return {
       hits: 0,
       woundsAfterSaves: 0,
@@ -781,7 +799,7 @@ export function resolveAutoAttack(
     }
   }
 
-  // Impact(X) / Heavy Impact(X): extra automatic hits on 2+ when charging (not Fatigued)
+  // Impact(X) / Heavy Impact(X): extra hits on 2+ when charging — resolved separately with AP(0) / AP(1) (no weapon AP/Blast/Deadly!)
   let impactHits = 0;
   let heavyImpactHits = 0;
   if (plan.impact > 0) {
@@ -791,7 +809,6 @@ export function resolveAutoAttack(
       heavyImpactHits = hits;
     } else {
       impactHits = hits;
-      normalHits += impactHits;
     }
   }
 
@@ -809,14 +826,18 @@ export function resolveAutoAttack(
     normalHits -= cancelNormal;
   }
 
-  const totalHits = normalHits + rendingHits + fractureHits + heavyImpactHits;
+  const weaponHits = normalHits + rendingHits + fractureHits;
+  const totalImpactHits = impactHits + heavyImpactHits;
+  const totalHits = weaponHits + totalImpactHits;
 
   const saveRollsNormal = rollD6(normalHits, rng);
   const saveRollsRending = rollD6(rendingHits, rng);
   const saveRollsFracture = rollD6(fractureHits, rng);
+  const saveRollsImpact = rollD6(impactHits, rng);
   const saveRollsHeavyImpact = rollD6(heavyImpactHits, rng);
   const rendingDefTarget = clampTarget(target.defense + 4 + (plan.coverBonus ? -1 : 0));
   const fractureDefTarget = clampTarget(plan.defenseTarget + 2);
+  const impactDefTarget = clampTarget(target.defense);
   const heavyImpactDefTarget = clampTarget(target.defense + 1);
 
   const evalSave = (raw: number, defTarget: number): number => {
@@ -831,29 +852,46 @@ export function resolveAutoAttack(
     return w;
   };
 
-  let failedSaves = 0;
-  for (const r of saveRollsNormal) failedSaves += evalSave(r, plan.defenseTarget);
-  for (const r of saveRollsRending) failedSaves += evalSave(r, rendingDefTarget);
-  for (const r of saveRollsFracture) failedSaves += evalSave(r, fractureDefTarget);
-  for (const r of saveRollsHeavyImpact) failedSaves += evalSave(r, heavyImpactDefTarget);
+  let weaponFailedSaves = 0;
+  for (const r of saveRollsNormal) weaponFailedSaves += evalSave(r, plan.defenseTarget);
+  for (const r of saveRollsRending) weaponFailedSaves += evalSave(r, rendingDefTarget);
+  for (const r of saveRollsFracture) weaponFailedSaves += evalSave(r, fractureDefTarget);
+
+  let impactFailedSaves = 0;
+  for (const r of saveRollsImpact) if (r < impactDefTarget) impactFailedSaves++;
+  for (const r of saveRollsHeavyImpact) if (r < heavyImpactDefTarget) impactFailedSaves++;
+
+  const failedSaves = weaponFailedSaves + impactFailedSaves;
 
   let regenRolls: number[] | undefined;
-  let finalWounds = failedSaves;
+  let finalWeaponWounds = weaponFailedSaves;
+  let finalImpactWounds = impactFailedSaves;
   if (plan.targetRegeneration && failedSaves > 0) {
     regenRolls = rollD6(failedSaves, rng);
-    const saved = regenRolls.filter((r) => r >= 5).length;
-    finalWounds = Math.max(0, failedSaves - saved);
+    const savedW = regenRolls.slice(0, weaponFailedSaves).filter((r) => r >= 5).length;
+    const savedI = regenRolls.slice(weaponFailedSaves).filter((r) => r >= 5).length;
+    finalWeaponWounds = Math.max(0, weaponFailedSaves - savedW);
+    finalImpactWounds = Math.max(0, impactFailedSaves - savedI);
   } else if (plan.targetProtected && failedSaves > 0) {
     regenRolls = rollD6(failedSaves, rng);
-    const saved = regenRolls.filter((r) => r >= 6).length;
-    finalWounds = Math.max(0, failedSaves - saved);
+    const savedW = regenRolls.slice(0, weaponFailedSaves).filter((r) => r >= 6).length;
+    const savedI = regenRolls.slice(weaponFailedSaves).filter((r) => r >= 6).length;
+    finalWeaponWounds = Math.max(0, weaponFailedSaves - savedW);
+    finalImpactWounds = Math.max(0, impactFailedSaves - savedI);
   }
+  const finalWounds = finalWeaponWounds + finalImpactWounds;
 
-  const { modelsKilled, moraleTestNeeded } = applyWoundsToUnit(
-    target,
-    finalWounds,
-    plan.deadly > 0 ? plan.deadly : 1,
-  );
+  // Apply Impact wounds (always 1 dmg each, no weapon Deadly) and weapon wounds (with weapon Deadly)
+  const impRes =
+    finalImpactWounds > 0
+      ? applyWoundsToUnit(target, finalImpactWounds, 1)
+      : { modelsKilled: 0, moraleTestNeeded: false };
+  const wepRes =
+    finalWeaponWounds > 0
+      ? applyWoundsToUnit(target, finalWeaponWounds, plan.deadly > 0 ? plan.deadly : 1)
+      : { modelsKilled: 0, moraleTestNeeded: false };
+  const modelsKilled = impRes.modelsKilled + wepRes.modelsKilled;
+  const moraleTestNeeded = impRes.moraleTestNeeded || wepRes.moraleTestNeeded;
 
   const defMods: string[] = [];
   if (plan.ap > 0) defMods.push(`+${plan.ap} AP`);
@@ -873,9 +911,20 @@ export function resolveAutoAttack(
         : 'brak obrażeń';
 
   const bonusHitNote = bonusHitsFromSix > 0 ? ` (w tym +${bonusHitsFromSix} z 6+)` : '';
-  const summary = `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${totalHits} trafień${bonusHitNote} → ${failedSaves} nieudanych obron [${defExplain}]${
-    plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
-  } → ${damageTail}.`;
+  const impactLabel = `${plan.heavyImpact ? 'Heavy Impact' : 'Impact'}(${plan.impact})`;
+  const impactDef = plan.heavyImpact ? heavyImpactDefTarget : impactDefTarget;
+  const impactNote =
+    plan.impact > 0
+      ? ` + ${impactLabel}: ${totalImpactHits} trafień [D${impactDef}+] → ${impactFailedSaves} ran`
+      : '';
+  const summary =
+    plan.totalAttacks === 0 && plan.impact > 0
+      ? `${plan.weaponName}: ${plan.impact} kości (2+) → ${totalImpactHits} trafień → ${impactFailedSaves} nieudanych obron [D${impactDef}+]${
+          plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+        } → ${damageTail}.`
+      : `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${weaponHits} trafień${bonusHitNote} → ${weaponFailedSaves} nieudanych obron [${defExplain}]${impactNote}${
+          plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
+        } → ${damageTail}.`;
 
   return {
     hits: totalHits,
@@ -884,7 +933,13 @@ export function resolveAutoAttack(
     modelsKilled,
     moraleTestNeeded,
     hitRolls,
-    saveRolls: [...saveRollsNormal, ...saveRollsRending],
+    saveRolls: [
+      ...saveRollsNormal,
+      ...saveRollsRending,
+      ...saveRollsFracture,
+      ...saveRollsImpact,
+      ...saveRollsHeavyImpact,
+    ],
     regenRolls,
     summary,
   };

@@ -296,6 +296,24 @@ export function parseRosterToUnits(
 
     const combinedWeaponsLine = [entry.weaponsLine, hero?.weaponsLine].filter(Boolean).join(', ');
     const weapons = parseWeaponsLine(combinedWeaponsLine, unitId);
+    // OPR v3.6: units with Impact(X) / Heavy Impact(X) and no melee weapon can still Charge & ram!
+    if (weapons.every((w) => w.range > 0)) {
+      const impactRule = cleanedRules.find((r) => /\b(Heavy )?Impact\(\d+\)/i.test(r));
+      if (impactRule) {
+        weapons.push({
+          id: `${unitId}-w-impact`,
+          name: `Taranowanie (${impactRule})`,
+          count: totalModels,
+          range: 0,
+          attacks: 0,
+          ap: 0,
+          blast: 0,
+          deadly: 0,
+          rules: [impactRule],
+          raw: `Taranowanie (${impactRule})`,
+        });
+      }
+    }
     const unitTough = Math.max(baseTough, heroTough);
     const role = inferTacticalRole(weapons, cleanedRules, baseTough, scale);
     const centerX = count === 1 ? tableW / 2 : marginX + (usableW * idx) / (count - 1);

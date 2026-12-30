@@ -202,9 +202,22 @@ function formatTerrainBadgeLabel(terrain: TerrainPiece): string {
   const icons: string[] = [];
   if (terrainHasTrait(terrain, 'sight_blocking')) icons.push('🧱');
   if (terrainHasTrait(terrain, 'dense')) icons.push('🌫️');
-  if (terrainHasTrait(terrain, 'cover_inside')) icons.push('🪖');
-  else if (terrainHasTrait(terrain, 'cover')) icons.push('🛡️');
-  if (terrainHasTrait(terrain, 'difficult')) icons.push('🌲');
+  if (terrainHasTrait(terrain, 'cover_inside')) {
+    icons.push(/lej|krater|crater/i.test(terrain.name) ? '🕳️' : '🪖');
+  } else if (terrainHasTrait(terrain, 'cover')) {
+    icons.push('🛡️');
+  }
+  if (terrainHasTrait(terrain, 'difficult')) {
+    if (/lej|krater|crater/i.test(terrain.name)) {
+      if (!icons.includes('🕳️')) icons.push('🕳️');
+    } else if (/gruz|rubble|skał|głaz/i.test(terrain.name)) {
+      icons.push('🪨');
+    } else if (/drut|kolczast|razorwire|bagn|bajor|minow/i.test(terrain.name)) {
+      // Dangerous/swamp hazards already carry ☢️ — don't add a tree icon!
+    } else {
+      icons.push('🌲');
+    }
+  }
   if (terrainHasTrait(terrain, 'dangerous')) icons.push('☢️');
   if (terrainHasTrait(terrain, 'unstable')) icons.push('🏚️');
   const prefix = icons.length > 0 ? icons.join('') : meta.badge;
@@ -547,7 +560,7 @@ function drawTerrain25d(
     const rx = ((terrain.w + terrain.h) / 4) * vp.scale;
     const ry = ((terrain.w + terrain.h) / 4) * vp.scaleY;
 
-    const circleKey = /skał|monolit|rock/i.test(terrain.name) ? 'terrain_rock' : 'terrain_bunker';
+    const circleKey = /skał|monolit|rock|głaz/i.test(terrain.name) ? 'terrain_rock' : 'terrain_bunker';
     const bunkerImg = getAtlasImage(circleKey, onImageLoad);
     if (bunkerImg) {
       ctx.beginPath();
@@ -829,6 +842,19 @@ function drawTerrain25d(
       }
       drawDangerousBorder25d(ctx, terrain, vp, isSelected, true);
     } else {
+      const circleFlatKey = /wrak/i.test(terrain.name)
+        ? 'terrain_wreck'
+        : /zarośl|krzak|kłod/i.test(terrain.name)
+          ? 'terrain_forest'
+          : /głaz|skał/i.test(terrain.name)
+            ? 'terrain_rock'
+            : null;
+      const circleFlatImg = circleFlatKey ? getAtlasImage(circleFlatKey, onImageLoad) : null;
+      if (circleFlatImg) {
+        const drawW = rx * 1.95;
+        const drawH = drawW * (circleFlatImg.naturalHeight / Math.max(1, circleFlatImg.naturalWidth));
+        ctx.drawImage(circleFlatImg, c.x - drawW / 2, c.y + ry * 0.66 - drawH, drawW, drawH);
+      }
       drawLabelPill(ctx, label, c.x, c.y + ry * 0.62, Math.max(9.5, Math.min(12, vp.scale * 0.56)), false);
     }
   } else {
@@ -1695,6 +1721,131 @@ export function renderTabletopCanvas(
     }
     ctx.restore();
   };
+
+  // Persistent battlefield aftermath: blood splatters (organic) & scorch/oil craters (vehicles) where models fell
+  const drawFallenDecal = (unit: TabletopUnit, m: ModelToken) => {
+    const sp = worldToScreen({ x: m.x, y: m.y }, vp);
+    const rx = Math.max(7, m.radius * vp.scale);
+    const ry = rx * vp.yScale;
+
+    // Deterministic PRNG from model id so splatters never jitter between frames
+    let h = 2166136261;
+    for (let i = 0; i < m.id.length; i++) {
+      h ^= m.id.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const nextRand = () => {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      return ((h >>> 0) % 1000) / 1000;
+    };
+
+    const isVehicle =
+      unit.transportCapacity !== null ||
+      /\b(tank|apc|walker|truck|buggy|speeder|gunship|fighter|drop ?pod|crawler|dreadnought|battlesuit|mech)\b/i.test(
+        unit.name,
+      );
+
+    ctx.save();
+    if (isVehicle) {
+      // Scorch mark + oil spill + subtle glowing embers for destroyed vehicles/walkers
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, rx * 1.28, ry * 1.22, (nextRand() - 0.5) * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < 4; i++) {
+        const ang = nextRand() * Math.PI * 2;
+        const dist = (0.35 + nextRand() * 0.7) * rx;
+        const rSub = (0.28 + nextRand() * 0.36) * rx;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(28, 25, 23, 0.76)' : 'rgba(15, 23, 42, 0.65)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          rSub,
+          rSub * vp.yScale,
+          ang,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Small charred embers
+      for (let i = 0; i < 5; i++) {
+        const ang = nextRand() * Math.PI * 2;
+        const dist = (0.15 + nextRand() * 0.75) * rx;
+        const er = Math.max(1.2, rx * (0.07 + nextRand() * 0.08));
+        ctx.fillStyle = i < 2 ? 'rgba(251, 146, 60, 0.75)' : 'rgba(239, 68, 68, 0.6)';
+        ctx.beginPath();
+        ctx.arc(sp.x + Math.cos(ang) * dist, sp.y + Math.sin(ang) * dist * vp.yScale, er, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Grimdark crimson blood splatter: irregular pool + coagulated core + radial droplets
+      const baseAngle = nextRand() * Math.PI * 2;
+      // Outer organic lobes
+      for (let i = 0; i < 4; i++) {
+        const ang = baseAngle + (i / 4) * Math.PI * 2 + (nextRand() - 0.5) * 0.7;
+        const dist = (0.12 + nextRand() * 0.34) * rx;
+        const lobeW = (0.55 + nextRand() * 0.48) * rx;
+        const lobeH = (0.42 + nextRand() * 0.38) * ry;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(127, 29, 29, 0.82)' : 'rgba(153, 27, 27, 0.74)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          lobeW,
+          lobeH,
+          ang * 0.3,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Darker coagulated center
+      ctx.fillStyle = 'rgba(69, 10, 10, 0.86)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, rx * 0.52, ry * 0.46, baseAngle * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Radial blood droplets / directional spray
+      const drops = 7 + Math.floor(nextRand() * 4);
+      for (let i = 0; i < drops; i++) {
+        const ang = baseAngle + (nextRand() - 0.5) * Math.PI * 2;
+        const dist = (0.68 + nextRand() * 0.95) * rx;
+        const dr = Math.max(1.4, rx * (0.09 + nextRand() * 0.16));
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(185, 28, 28, 0.76)' : 'rgba(127, 29, 29, 0.78)';
+        ctx.beginPath();
+        ctx.ellipse(
+          sp.x + Math.cos(ang) * dist,
+          sp.y + Math.sin(ang) * dist * vp.yScale,
+          dr * (1.1 + nextRand() * 0.5),
+          dr * vp.yScale,
+          ang,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      // Subtle wet sheen highlight
+      ctx.fillStyle = 'rgba(248, 113, 113, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(sp.x - rx * 0.14, sp.y - ry * 0.12, rx * 0.2, ry * 0.12, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  for (const unit of state.units) {
+    if (unit.embarkedInId) continue;
+    for (const m of unit.models) {
+      if (!m.alive) {
+        drawFallenDecal(unit, m);
+      }
+    }
+  }
 
   // Pre-collect living models + cohesion tethers
   const livingModelsScreen: Array<{ m: ModelToken; sp: Vec2 }> = [];

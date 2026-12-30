@@ -113,6 +113,24 @@ describe('geometry 2D & LOS', () => {
     const flyingDist = computePathDistance({ x: 14, y: 20 }, { x: 26, y: 20 }, 0.65, [wall], 48, 48, true);
     assert.equal(flyingDist, 12);
     assert.ok(walkingDist > 13, `Obejście ściany powinno być dłuższe niż 12" w linii prostej (wyszło ${walkingDist.toFixed(1)}")`);
+
+    // Space Hulk hull bulkhead ('Kadłub') blocks even Flying units (no flying through sealed ship walls!)
+    const hull: TerrainPiece = {
+      id: 'h1',
+      name: 'Kadłub',
+      kind: 'blocking',
+      shape: 'rect',
+      traits: ['impassable', 'sight_blocking'],
+      x: 20,
+      y: 20,
+      w: 3,
+      h: 12,
+      angle: 0,
+    };
+    const flyingHullDist = computePathDistance({ x: 14, y: 20 }, { x: 26, y: 20 }, 0.65, [hull], 48, 48, true);
+    assert.ok(flyingHullDist > 13, `Flying nie może przelatywać przez Kadłub Space Hulk (wyszło ${flyingHullDist.toFixed(1)}")`);
+    const flyingHullPath = findPathAvoidingBlocking({ x: 14, y: 20 }, { x: 26, y: 20 }, 25, 0.65, [hull], 48, 48, true);
+    assert.ok(flyingHullPath.length >= 3, 'Flying w Space Hulk musi obejść Kadłub korytarzem');
   });
 });
 

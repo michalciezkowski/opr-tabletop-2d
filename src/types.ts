@@ -24,6 +24,8 @@ export type TerrainTheme =
   | 'military_base'
   | 'city';
 
+export type TerrainDensity = 'standard' | 'dense';
+
 export type DeploymentLayout = 'top_bottom' | 'left_right' | 'diagonal' | 'corners';
 
 export type AppPhase = 'setup' | 'terrain' | 'deploy' | 'play';
@@ -199,6 +201,7 @@ export interface TabletopState {
   phase: AppPhase;
   scale: GameScale;
   terrainTheme: TerrainTheme;
+  terrainDensity?: TerrainDensity;
   deploymentLayout: DeploymentLayout;
   tableWidth: number; // inches: 48 or 72
   tableHeight: number; // inches: 48

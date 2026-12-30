@@ -570,7 +570,11 @@ export function advanceToNextRound(state: TabletopState): string {
   }
 
   for (const u of state.units) {
-    if (u.activity === 'destroyed') continue;
+    const hasAlive = u.models.some((m) => m.alive);
+    if (u.activity === 'destroyed' || !hasAlive) {
+      u.activity = 'destroyed';
+      continue;
+    }
     u.activity = 'ready';
     u.fatigued = false;
     u.currentAction = null;
