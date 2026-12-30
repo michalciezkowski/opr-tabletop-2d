@@ -584,12 +584,29 @@ export function findPathAvoidingBlocking(
   tableW: number,
   tableH: number,
   ignoreBlocking = false,
+  avoidDangerous = false,
 ): Vec2[] {
-  if (maxDistance <= 0.05) return [from];
+  if (
+    maxDistance <= 0.05 ||
+    !Number.isFinite(tableW) ||
+    !Number.isFinite(tableH) ||
+    tableW <= 0 ||
+    tableH <= 0
+  ) {
+    return [from];
+  }
 
   const blockers = getMovementBlockers(terrains, ignoreBlocking);
+  const dangerousList = avoidDangerous
+    ? terrains.filter((t) => terrainHasTrait(t, 'dangerous'))
+    : [];
+  const goalInDangerous =
+    dangerousList.length > 0 &&
+    dangerousList.some((t) => circleIntersectsTerrain(to, radius + 0.05, t));
 
-  const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
+  const directClear =
+    !blockers.some((t) => segmentIntersectsTerrain(from, to, t)) &&
+    (goalInDangerous || !dangerousList.some((t) => segmentIntersectsTerrain(from, to, t)));
   if (directClear) {
     const d = distPoints(from, to);
     if (d <= maxDistance) {
@@ -620,6 +637,7 @@ export function findPathAvoidingBlocking(
   const key = (gx: number, gy: number) => gy * cols + gx;
 
   const blockedGrid = new Uint8Array(cols * rows);
+  const dangerGrid = new Uint8Array(cols * rows);
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
       if (gx === startG.gx && gy === startG.gy) continue;
@@ -627,6 +645,11 @@ export function findPathAvoidingBlocking(
       const wp = toWorld(gx, gy);
       if (blockers.some((t) => circleIntersectsTerrain(wp, radius + 0.05, t))) {
         blockedGrid[key(gx, gy)] = 1;
+      } else if (
+        dangerousList.length > 0 &&
+        dangerousList.some((t) => circleIntersectsTerrain(wp, radius + 0.1, t))
+      ) {
+        dangerGrid[key(gx, gy)] = 1;
       }
     }
   }
@@ -683,7 +706,7 @@ export function findPathAvoidingBlocking(
       if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
       const nk = key(nx, ny);
       if (closed[nk] || blockedGrid[nk]) continue;
-      const tentative = gScore[current] + cost;
+      const tentative = gScore[current] + cost + (dangerGrid[nk] ? 8 : 0);
       if (tentative < gScore[nk]) {
         cameFrom[nk] = current;
         gScore[nk] = tentative;

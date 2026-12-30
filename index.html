@@ -590,12 +590,29 @@ function findPathAvoidingBlocking(
   tableW        ,
   tableH        ,
   ignoreBlocking = false,
+  avoidDangerous = false,
 )         {
-  if (maxDistance <= 0.05) return [from];
+  if (
+    maxDistance <= 0.05 ||
+    !Number.isFinite(tableW) ||
+    !Number.isFinite(tableH) ||
+    tableW <= 0 ||
+    tableH <= 0
+  ) {
+    return [from];
+  }
 
   const blockers = getMovementBlockers(terrains, ignoreBlocking);
+  const dangerousList = avoidDangerous
+    ? terrains.filter((t) => terrainHasTrait(t, 'dangerous'))
+    : [];
+  const goalInDangerous =
+    dangerousList.length > 0 &&
+    dangerousList.some((t) => circleIntersectsTerrain(to, radius + 0.05, t));
 
-  const directClear = !blockers.some((t) => segmentIntersectsTerrain(from, to, t));
+  const directClear =
+    !blockers.some((t) => segmentIntersectsTerrain(from, to, t)) &&
+    (goalInDangerous || !dangerousList.some((t) => segmentIntersectsTerrain(from, to, t)));
   if (directClear) {
     const d = distPoints(from, to);
     if (d <= maxDistance) {
@@ -626,6 +643,7 @@ function findPathAvoidingBlocking(
   const key = (gx        , gy        ) => gy * cols + gx;
 
   const blockedGrid = new Uint8Array(cols * rows);
+  const dangerGrid = new Uint8Array(cols * rows);
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
       if (gx === startG.gx && gy === startG.gy) continue;
@@ -633,6 +651,11 @@ function findPathAvoidingBlocking(
       const wp = toWorld(gx, gy);
       if (blockers.some((t) => circleIntersectsTerrain(wp, radius + 0.05, t))) {
         blockedGrid[key(gx, gy)] = 1;
+      } else if (
+        dangerousList.length > 0 &&
+        dangerousList.some((t) => circleIntersectsTerrain(wp, radius + 0.1, t))
+      ) {
+        dangerGrid[key(gx, gy)] = 1;
       }
     }
   }
@@ -689,7 +712,7 @@ function findPathAvoidingBlocking(
       if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
       const nk = key(nx, ny);
       if (closed[nk] || blockedGrid[nk]) continue;
-      const tentative = gScore[current] + cost;
+      const tentative = gScore[current] + cost + (dangerGrid[nk] ? 8 : 0);
       if (tentative < gScore[nk]) {
         cameFrom[nk] = current;
         gScore[nk] = tentative;
@@ -4117,6 +4140,14 @@ function resolveManualAttack(
 }
 
 // === src/ai.ts ===
+function getUnitRemainingHp(u              )         {
+  return u.models.reduce((s, m) => s + (m.alive ? Math.max(1, m.maxWounds - m.wounds) : 0), 0);
+}
+
+function getUnitMaxHp(u              )         {
+  return u.models.reduce((s, m) => s + m.maxWounds, 0);
+}
+
 function pickBestAiUnit(state               , rng              )                      {
   const ready = state.units.filter((u) => u.side === 'ai' && u.activity === 'ready');
   if (ready.length === 0) return null;
@@ -4129,8 +4160,70 @@ function pickBestAiUnit(state               , rng              )                
     return !carrier || carrier.activity !== 'ready';
   });
   const finalPool = notWaitingForTransport.length > 0 ? notWaitingForTransport : pool;
-  const idx = Math.min(finalPool.length - 1, Math.floor(rng() * finalPool.length));
-  return finalPool[idx];
+  if (finalPool.length === 1) return finalPool[0];
+
+  const enemies = state.units.filter(
+    (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
+  );
+  const playerReadyCount = enemies.filter((e) => e.activity === 'ready').length;
+  const isLateGame = state.round >= Math.max(3, state.maxRounds - 1);
+
+  let bestUnit = finalPool[0];
+  let bestScore = -Infinity;
+
+  for (const u of finalPool) {
+    let score = (rng() - 0.5) * 4; // subtle tie-breaker variety
+
+    // 1. Transports carrying passengers move first so passengers can disembark & act
+    const hasPassengers =
+      u.transportCapacity > 0 &&
+      state.units.some((p) => p.embarkedInId === u.id && p.activity !== 'destroyed');
+    if (hasPassengers) score += 42;
+
+    const uc = getUnitCentroid(u);
+    const maxRange = u.weapons.reduce((m, w) => Math.max(m, w.range), 0);
+    const maxAdv = getEffectiveMaxMove(u, 'advance', state.terrains);
+    const maxRush = getEffectiveMaxMove(u, 'rush', state.terrains);
+
+    // 2. Alpha-strike / Kill Confirmation: prioritize units that can finish a wounded READY enemy before it acts
+    const canThreatenWoundedReady = enemies.some((e) => {
+      if (e.activity !== 'ready') return false;
+      const rem = getUnitRemainingHp(e);
+      if (rem > 3 && rem >= getUnitMaxHp(e)) return false;
+      const d = distPoints(uc, getUnitCentroid(e));
+      return d <= Math.max(maxRange + maxAdv, maxRush + 1);
+    });
+    if (canThreatenWoundedReady) score += 34;
+
+    // 3. Late-game Activation Stalling (R3-R4):
+    //    While the player still has ready units, activate backline/cheaper units first
+    //    and hold fast objective-grabbers / high-value closers for the final activations!
+    const isHoldingAiObj = state.objectives.some(
+      (o) =>
+        o.owner === 'ai' &&
+        u.models.some((m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.05),
+    );
+    if (isLateGame && playerReadyCount > 0) {
+      if (isHoldingAiObj) score += 16; // Safe activation that doesn't reveal late objective plays
+      if (u.role === 'fire_support') score += 14;
+      if (maxRush >= 14 || u.role === 'flanker') score -= 18; // Hold fast grabbers for last!
+      score -= (u.points || 100) * 0.06;
+    } else if (isLateGame && playerReadyCount === 0) {
+      // Player is out of activations -> unleash closers & objective grabbers!
+      if (maxRush >= 14 || u.role === 'flanker') score += 22;
+      score += (u.points || 100) * 0.06;
+    } else {
+      // Early game (R1-R2): fire support & ranged units soften targets before melee charges in
+      if (u.role === 'fire_support' || maxRange >= 24) score += 10;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestUnit = u;
+    }
+  }
+
+  return bestUnit;
 }
 
 /**
@@ -4147,6 +4240,8 @@ function scoreTargetForWeapon(
   los               ,
   objectives                   ,
   attackerRole                       ,
+  round = 1,
+  maxRounds = 4,
 )         {
   const aliveCount = target.models.filter((m) => m.alive).length;
   if (aliveCount === 0) return -Infinity;
@@ -4156,6 +4251,23 @@ function scoreTargetForWeapon(
   // Prefer clear LOS over Cover (+1 Def)
   if (!los.coverApplies) {
     score += 18;
+  }
+
+  // Focus Fire & Kill Confirmation: strongly prefer wounded targets and deleting enemy activations!
+  const remHp = getUnitRemainingHp(target);
+  const maxHp = getUnitMaxHp(target);
+  if (remHp < maxHp) {
+    const missingRatio = (maxHp - remHp) / Math.max(1, maxHp);
+    score += 22 + missingRatio * 20;
+  }
+  const approxBurst =
+    weapon.attacks * Math.max(1, weapon.blast || 1) * Math.max(1, weapon.deadly || 1);
+  if (remHp <= Math.max(2, Math.ceil(approxBurst * 0.45))) {
+    score += 28; // High chance to wipe the unit and remove an enemy activation
+  }
+  // Prefer enemies that haven't activated yet this round (denying their turn)
+  if (target.activity === 'ready') {
+    score += 14;
   }
 
   // Anti-armor / Anti-monster weapons (AP 2+ or Deadly) prioritize Tough & high Defense
@@ -4179,14 +4291,15 @@ function scoreTargetForWeapon(
     score += Math.min(aliveCount, weapon.blast) * 14 + aliveCount * 2;
   }
 
-  // Tactical bonus for enemies near an objective marker (<= 3.5")
+  // Tactical bonus for enemies near an objective marker (<= 3.5"), amplified in late rounds
   const nearObjective = target.models.some(
     (m) =>
       m.alive &&
       objectives.some((o) => distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.5),
   );
   if (nearObjective) {
-    score += attackerRole === 'flanker' ? 26 : 20;
+    const lateBonus = round >= Math.max(3, maxRounds - 1) ? 18 : 0;
+    score += (attackerRole === 'flanker' ? 26 : 20) + lateBonus;
   }
 
   return score;
@@ -4211,7 +4324,15 @@ function pickBestRangedTarget(
         los,
         inRange,
         score: inRange
-          ? scoreTargetForWeapon(enemy, weapon, los, state.objectives, attacker.role)
+          ? scoreTargetForWeapon(
+              enemy,
+              weapon,
+              los,
+              state.objectives,
+              attacker.role,
+              state.round,
+              state.maxRounds,
+            )
           : -Infinity,
       };
     })
@@ -4489,6 +4610,8 @@ function runAiActivation(
   const centroid = getUnitCentroid(unit);
   const leadRadius = unit.models.find((m) => m.alive)?.radius ?? 0.63;
   const isFlying = unitHasRule(unit, /\bFlying\b/i);
+  const isStrider = unitHasRule(unit, /\bStrider\b/i);
+  const avoidDangerous = !isFlying && !isStrider;
   const advanceMax = getEffectiveMaxMove(unit, 'advance', state.terrains);
   const rushMax = getEffectiveMaxMove(unit, 'rush', state.terrains);
 
@@ -4620,14 +4743,41 @@ function runAiActivation(
   };
 
   // Helper: check if unit is already holding an AI-owned objective (within 3")
-  const isHoldingObjective = ()          =>
-    state.objectives.some(
+  const getHeldAiObjective = ()                         =>
+    state.objectives.find(
       (o) =>
         o.owner === 'ai' &&
         unit.models.some(
           (m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.05,
         ),
+    ) ?? null;
+
+  const isHoldingObjective = ()          => getHeldAiObjective() !== null;
+
+  // Helper: check if this unit is the SOLE AI defender on an AI-owned objective
+  // AND that objective is actually threatened (enemy within 15") or it's Round 4.
+  // In OPR objectives are STICKY (stay AI-owned after leaving until an enemy gets within 3"),
+  // so in R1-R3 there's no reason to camp an unthreatened backline objective!
+  const isSoleHolderOfThreatenedAiObjective = ()          => {
+    const held = getHeldAiObjective();
+    if (!held) return false;
+    const hasOtherAiDefender = state.units.some(
+      (other) =>
+        other.id !== unit.id &&
+        other.side === 'ai' &&
+        other.activity !== 'destroyed' &&
+        !other.embarkedInId &&
+        other.models.some(
+          (m) => m.alive && distBaseToBase(m, { x: held.x, y: held.y, radius: 0.5 }) <= 3.05,
+        ),
     );
+    if (hasOtherAiDefender) return false;
+    if (state.round >= state.maxRounds) return true;
+    // Threatened if any enemy is within 15" of this objective
+    return enemies.some((e) =>
+      e.models.some((m) => m.alive && distPoints(m, held) <= 15),
+    );
+  };
 
   // Helper: check if unit is close to any objective (<= 6.5")
   const isNearAnyObjective = ()          =>
@@ -4730,11 +4880,14 @@ function runAiActivation(
         )
       : Infinity;
 
-  // 0) FINAL ROUND (Round 4 / maxRounds) — Co-Op AI objective priority:
-  //    Hold any objective already controlled, or push hard (Advance+Shoot or Rush) onto an uncaptured objective!
+  // 0) FINAL ROUND (Round 4 / maxRounds) — Endgame Objective Lock:
+  //    Hold any objective already controlled as sole defender, OR push hard (ignoring lane restrictions!)
+  //    onto the nearest uncaptured objective within Rush/Advance range!
   const isFinalRound = state.round >= state.maxRounds;
+  const soleHolder = isSoleHolderOfThreatenedAiObjective();
+
   if (isFinalRound) {
-    if (isHoldingObjective()) {
+    if (soleHolder) {
       if (rangedWeapons.length > 0 && enemies.length > 0) {
         const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold (utrzymanie znacznika R4)', [centroid], rng);
         if (holdRes) {
@@ -4759,20 +4912,37 @@ function runAiActivation(
       };
     }
 
-    if (openObjectives.length > 0 && goalPoint) {
-      const distToGoal = distPoints(centroid, goalPoint);
-      if (distToGoal <= rushMax + 2.8) {
-        // Can reach within 3" of an uncaptured objective this round!
-        if (distToGoal <= advanceMax + 2.8) {
+    if (openObjectives.length > 0) {
+      // In Round 4 ignore role lane restrictions — check ALL open objectives and pick the closest reachable one!
+      const r4Sorted = openObjectives
+        .map((o) => ({
+          obj: o,
+          pt: findFreeFormationCenter({ x: o.x, y: o.y }, unit, state),
+          pathDist: computePathDistance(
+            centroid,
+            o,
+            leadRadius,
+            state.terrains,
+            state.tableWidth,
+            state.tableHeight,
+            isFlying,
+          ),
+        }))
+        .sort((a, b) => a.pathDist - b.pathDist);
+      const r4Pick = r4Sorted[0];
+      if (r4Pick && r4Pick.pathDist <= rushMax + 2.8) {
+        const r4Label = `znacznik #${r4Pick.obj.id}`;
+        if (r4Pick.pathDist <= advanceMax + 2.8) {
           const advPath = findPathAvoidingBlocking(
             centroid,
-            goalPoint,
+            r4Pick.pt,
             advanceMax,
             leadRadius,
             state.terrains,
             state.tableWidth,
             state.tableHeight,
             isFlying,
+            avoidDangerous,
           );
           moveFormationAlongPath(unit, advPath, state);
           if (rangedWeapons.length > 0 && enemies.length > 0) {
@@ -4780,7 +4950,7 @@ function runAiActivation(
               unit,
               enemies,
               state,
-              `Advance (R4 → ${goalLabel})`,
+              `Advance (R4 → ${r4Label})`,
               advPath,
               rng,
             );
@@ -4802,20 +4972,20 @@ function runAiActivation(
             attackPlan: null,
             autoResolution: null,
             needsManualRoll: false,
-            summary: `${unit.name} wchodzi na ${goalLabel} w finałowej rundzie (Advance).`,
+            summary: `${unit.name} wchodzi na ${r4Label} w finałowej rundzie (Advance).`,
           };
         }
 
-        // Needs Rush to reach the objective in Round 4
         const rushPath = findPathAvoidingBlocking(
           centroid,
-          goalPoint,
+          r4Pick.pt,
           rushMax,
           leadRadius,
           state.terrains,
           state.tableWidth,
           state.tableHeight,
           isFlying,
+          avoidDangerous,
         );
         moveFormationAlongPath(unit, rushPath, state);
         unit.currentAction = 'rush';
@@ -4831,93 +5001,163 @@ function runAiActivation(
           attackPlan: null,
           autoResolution: null,
           needsManualRoll: false,
-          summary: `${unit.name} biegnie (Rush ${rushMax}") po ${goalLabel} w finałowej rundzie!`,
+          summary: `${unit.name} biegnie (Rush ${rushMax}") po ${r4Label} w finałowej rundzie!`,
         };
       }
     }
   }
 
-  if (meleeWeapons.length > 0 && nearest && realChargeDist <= rushMax + 0.25) {
-    const chargeDmg = estimateChargeDamage(nearest.enemy);
+  // 1) CHARGE decision (AI v2: evaluate ALL enemies in charge reach, not just nearest!):
+  //    Bonus for Shaken (no counter!), Fatigued (counter on 6+), kill confirmation, and enemies on objectives.
+  //    Sole holder of an AI objective will NOT leave it to charge unless the enemy is contesting that same objective.
+  let bestChargeCandidate                                                                   = null;
+  if (meleeWeapons.length > 0 && enemies.length > 0) {
+    const heldObj = getHeldAiObjective();
     const rangedDmg = estimateCurrentRangedDamage();
-    const shouldCharge =
-      assaultWeapons.length > 0 || rangedWeapons.length === 0 || chargeDmg >= rangedDmg;
+    const myMeleePower = meleeWeapons.reduce((s, w) => s + w.attacks * (1 + w.ap * 0.4), 0);
 
-    if (shouldCharge) {
-      const enemyCenter = getUnitCentroid(nearest.enemy);
-      const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
-      const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius + enemyLeadRadius + 0.08));
-      const chargeDest       = {
-        x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
-        y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
-      };
-      const path = findPathAvoidingBlocking(
-        centroid,
-        chargeDest,
-        rushMax,
-        leadRadius,
-        state.terrains,
-        state.tableWidth,
-        state.tableHeight,
-        isFlying,
-      );
-      // Verify the path actually reaches melee contact (e.g. a huge vehicle might not fit around a tight Space Hulk corner!)
-      const finalPt = path[path.length - 1] ?? centroid;
-      const reachedBaseGap = Math.max(
+    for (const enemy of enemies) {
+      if (soleHolder && heldObj) {
+        const enemyContestingMyObj = enemy.models.some(
+          (m) => m.alive && distBaseToBase(m, { x: heldObj.x, y: heldObj.y, radius: 0.5 }) <= 4.5,
+        );
+        if (!enemyContestingMyObj) continue;
+      }
+      const ec = getUnitCentroid(enemy);
+      const eRad = enemy.models.find((m) => m.alive)?.radius ?? 0.63;
+      const dist = Math.max(
         0,
-        distPoints(finalPt, enemyCenter) - (leadRadius + enemyLeadRadius),
+        computePathDistance(
+          centroid,
+          ec,
+          leadRadius,
+          state.terrains,
+          state.tableWidth,
+          state.tableHeight,
+          isFlying,
+        ) -
+          leadRadius -
+          eRad,
       );
-      if (reachedBaseGap <= 0.95) {
-        moveFormationAlongPath(unit, path, state, true);
-        faceUnitToward(unit, nearest.enemy);
-        let postMoveGap = Infinity;
-        for (const am of unit.models) {
-          if (!am.alive) continue;
-          for (const em of nearest.enemy.models) {
-            if (!em.alive) continue;
-            const d = distBaseToBase(am, em);
-            if (d < postMoveGap) postMoveGap = d;
-          }
+      if (dist > rushMax + 0.25) continue;
+
+      const chargeDmg = estimateChargeDamage(enemy);
+      const remHp = getUnitRemainingHp(enemy);
+      const enemyMeleePower = enemy.weapons
+        .filter((w) => w.range === 0)
+        .reduce((s, w) => s + w.attacks * (1 + w.ap * 0.4), 0);
+      const enemyOnObj = state.objectives.some((o) =>
+        enemy.models.some((m) => m.alive && distBaseToBase(m, { x: o.x, y: o.y, radius: 0.5 }) <= 3.5),
+      );
+
+      // Avoid suicidal charges into healthy superior melee monsters when we can shoot instead
+      const isSuicidal =
+        rangedWeapons.length > 0 &&
+        rangedDmg >= 0.6 &&
+        enemy.morale !== 'shaken' &&
+        !enemy.fatigued &&
+        chargeDmg < remHp * 0.75 &&
+        enemyMeleePower > myMeleePower * 1.5;
+      if (isSuicidal) continue;
+
+      const shouldCharge =
+        assaultWeapons.length > 0 ||
+        rangedWeapons.length === 0 ||
+        chargeDmg >= rangedDmg * 0.9 ||
+        enemy.morale === 'shaken' ||
+        chargeDmg >= remHp;
+      if (!shouldCharge) continue;
+
+      let cScore = chargeDmg * 20;
+      if (chargeDmg >= remHp) cScore += 36; // Wipe enemy unit!
+      if (enemy.morale === 'shaken') cScore += 32; // Free melee, no counter-attack!
+      if (enemy.fatigued) cScore += 20; // Weak counter-attack (6+)
+      if (enemyOnObj) cScore += state.round >= 3 ? 35 : 18;
+      if (enemy.activity === 'ready') cScore += 12;
+      cScore -= dist * 0.8;
+
+      if (!bestChargeCandidate || cScore > bestChargeCandidate.score) {
+        bestChargeCandidate = { enemy, score: cScore, chargeDmg };
+      }
+    }
+  }
+
+  if (bestChargeCandidate) {
+    const chargeTarget = bestChargeCandidate.enemy;
+    const enemyCenter = getUnitCentroid(chargeTarget);
+    const chargeEnemyRad = chargeTarget.models.find((m) => m.alive)?.radius ?? 0.63;
+    const angle = Math.atan2(enemyCenter.y - centroid.y, enemyCenter.x - centroid.x);
+    const stopDist = Math.max(0.2, distPoints(centroid, enemyCenter) - (leadRadius + chargeEnemyRad + 0.08));
+    const chargeDest       = {
+      x: centroid.x + Math.cos(angle) * Math.min(rushMax, stopDist),
+      y: centroid.y + Math.sin(angle) * Math.min(rushMax, stopDist),
+    };
+    const path = findPathAvoidingBlocking(
+      centroid,
+      chargeDest,
+      rushMax,
+      leadRadius,
+      state.terrains,
+      state.tableWidth,
+      state.tableHeight,
+      isFlying,
+      avoidDangerous,
+    );
+    const finalPt = path[path.length - 1] ?? centroid;
+    const reachedBaseGap = Math.max(
+      0,
+      distPoints(finalPt, enemyCenter) - (leadRadius + chargeEnemyRad),
+    );
+    if (reachedBaseGap <= 0.95) {
+      moveFormationAlongPath(unit, path, state, true);
+      faceUnitToward(unit, chargeTarget);
+      let postMoveGap = Infinity;
+      for (const am of unit.models) {
+        if (!am.alive) continue;
+        for (const em of chargeTarget.models) {
+          if (!em.alive) continue;
+          const d = distBaseToBase(am, em);
+          if (d < postMoveGap) postMoveGap = d;
         }
-        if (postMoveGap > 1.25) {
-          // Physically couldn't fit into melee contact after collision resolution -> treat as Rush move without illegal melee attack!
-          unit.currentAction = 'rush';
-          unit.activity = 'activated';
-          return {
-            unitId: unit.id,
-            unitName: unit.name,
-            action: 'rush',
-            movedPath: path,
-            targetId: null,
-            targetName: null,
-            weaponId: null,
-            attackPlan: null,
-            autoResolution: null,
-            needsManualRoll: false,
-            summary: `${unit.name} podjeżdża (Rush) w stronę ${nearest.enemy.name}, ale nie mieści się w kontakcie wręcz.`,
-          };
-        }
-        unit.currentAction = 'charge';
+      }
+      if (postMoveGap > 1.25) {
+        unit.currentAction = 'rush';
+        unit.activity = 'activated';
+        return {
+          unitId: unit.id,
+          unitName: unit.name,
+          action: 'rush',
+          movedPath: path,
+          targetId: null,
+          targetName: null,
+          weaponId: null,
+          attackPlan: null,
+          autoResolution: null,
+          needsManualRoll: false,
+          summary: `${unit.name} podjeżdża (Rush) w stronę ${chargeTarget.name}, ale nie mieści się w kontakcie wręcz.`,
+        };
+      }
+      unit.currentAction = 'charge';
 
       // On Charge: use ALL Assault ranged weapons AND all melee weapons!
       const chargeWeapons = [...assaultWeapons, ...meleeWeapons];
-      state.targetUnitId = nearest.enemy.id;
+      state.targetUnitId = chargeTarget.id;
       state.selectedWeaponId = chargeWeapons[0].id;
 
       if (state.rollMode === 'manual') {
-        const firstPlan = buildAttackPlan(unit, nearest.enemy, chargeWeapons[0], state.terrains);
+        const firstPlan = buildAttackPlan(unit, chargeTarget, chargeWeapons[0], state.terrains);
         return {
           unitId: unit.id,
           unitName: unit.name,
           action: 'charge',
           movedPath: path,
-          targetId: nearest.enemy.id,
-          targetName: nearest.enemy.name,
+          targetId: chargeTarget.id,
+          targetName: chargeTarget.name,
           weaponId: chargeWeapons[0].id,
           attackPlan: firstPlan,
           autoResolution: null,
           needsManualRoll: true,
-          summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
+          summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${chargeTarget.name} — wpisz wynik rzutu kośćmi w panelu walki.`,
         };
       }
 
@@ -4928,10 +5168,10 @@ function runAiActivation(
       let attackerWoundsDealt = 0;
 
       for (const cw of chargeWeapons) {
-        if (nearest.enemy.activity === 'destroyed') break;
-        const plan = buildAttackPlan(unit, nearest.enemy, cw, state.terrains, state.units);
+        if (chargeTarget.activity === 'destroyed') break;
+        const plan = buildAttackPlan(unit, chargeTarget, cw, state.terrains, state.units);
         if (plan.totalAttacks === 0 && plan.impact === 0) continue;
-        const res = resolveAutoAttack(plan, nearest.enemy, rng);
+        const res = resolveAutoAttack(plan, chargeTarget, rng);
         attackerWoundsDealt += res.woundsAfterRegen * Math.max(1, plan.deadly || 1);
         unit.usedWeaponIds.push(cw.id);
         if (plan.limited) {
@@ -4945,38 +5185,32 @@ function runAiActivation(
         lastRes = res;
       }
 
-      // Charging in melee causes Fatigued until end of round
       unit.fatigued = true;
       unit.hasAttacked = true;
       unit.activity = 'activated';
 
-      // Defender strikes back in melee if alive and has melee weapons!
-      const counter = resolveMeleeCounterAttack(nearest.enemy, unit, state.terrains, rng);
+      const counter = resolveMeleeCounterAttack(chargeTarget, unit, state.terrains, rng);
       const defenderWoundsDealt = counter?.woundsDealt ?? 0;
       const counterText = counter
-        ? ` | ⚔️ Kontratak ${nearest.enemy.name}: ${counter.summaries.join(' ; ')}`
+        ? ` | ⚔️ Kontratak ${chargeTarget.name}: ${counter.summaries.join(' ; ')}`
         : '';
       if (counter && counter.details.length > 0) {
         rollDetails.push(`Kontratak: ${counter.details.join(' ; ')}`);
       }
 
-      // Automatic Melee Morale Test for the loser (who took more wounds, including Fear(X))
       let moraleText = '';
       const attackerScore = attackerWoundsDealt + getUnitFearBonus(unit);
-      const defenderScore = defenderWoundsDealt + getUnitFearBonus(nearest.enemy);
-      if (attackerScore > defenderScore && nearest.enemy.activity !== 'destroyed') {
-        const mRes = resolveMoraleTest(nearest.enemy, 'melee', rng);
+      const defenderScore = defenderWoundsDealt + getUnitFearBonus(chargeTarget);
+      if (attackerScore > defenderScore && chargeTarget.activity !== 'destroyed') {
+        const mRes = resolveMoraleTest(chargeTarget, 'melee', rng);
         moraleText = ` | ${mRes.summary}`;
       } else if (defenderScore > attackerScore && unit.activity !== 'destroyed') {
         const mRes = resolveMoraleTest(unit, 'melee', rng);
         moraleText = ` | ${mRes.summary}`;
       }
 
-      // OPR v3.6 rule:
-      // - If enemy was destroyed/routed in melee, winner Consolidates up to 3" toward next objective/enemy!
-      // - If both survive melee, charger pulls back 1".
       let consolidateText = '';
-      if (nearest.enemy.activity === 'destroyed' && unit.activity !== 'destroyed') {
+      if (chargeTarget.activity === 'destroyed' && unit.activity !== 'destroyed') {
         const curPos = getUnitCentroid(unit);
         const remainingEnemies = state.units.filter(
           (u) => u.side === 'player' && u.activity !== 'destroyed' && !u.embarkedInId,
@@ -5002,6 +5236,7 @@ function runAiActivation(
             state.tableWidth,
             state.tableHeight,
             isFlying,
+            avoidDangerous,
           );
           if (consPath.length >= 2) {
             moveFormationAlongPath(unit, consPath, state);
@@ -5009,7 +5244,7 @@ function runAiActivation(
           }
         }
       } else {
-        pullBackAfterMelee(unit, nearest.enemy, state.terrains, state.tableWidth, state.tableHeight, state.units);
+        pullBackAfterMelee(unit, chargeTarget, state.terrains, state.tableWidth, state.tableHeight, state.units);
       }
 
       return {
@@ -5017,29 +5252,52 @@ function runAiActivation(
         unitName: unit.name,
         action: 'charge',
         movedPath: path,
-        targetId: nearest.enemy.id,
-        targetName: nearest.enemy.name,
+        targetId: chargeTarget.id,
+        targetName: chargeTarget.name,
         weaponId: chargeWeapons[0].id,
         attackPlan: lastPlan,
         autoResolution: lastRes,
         counterAttack: counter
           ? {
-              defenderId: nearest.enemy.id,
+              defenderId: chargeTarget.id,
               woundsDealt: defenderWoundsDealt,
             }
           : undefined,
         needsManualRoll: false,
-        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${nearest.enemy.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
+        summary: `${unit.name} szarżuje (Charge${assaultWeapons.length > 0 ? ' + Assault' : ''}) na ${chargeTarget.name}: ${chargeSummaries.join(' | ')}${counterText}${moraleText}${consolidateText}`,
         details: rollDetails.join(' ; '),
       };
-      }
     }
   }
 
-  // 2) HOLD & SHOOT (Fire Support only):
-  //    Hold only when already in Cover AND near/holding an objective (or no open objectives remain)
-  //    AND advancing wouldn't unlock shorter-range weapons.
-  //    Otherwise in Rounds 1-3, Fire Support still advances up to 6" (seeking Cover!) to keep pressure & firing!
+  // 2) SOLE OBJECTIVE DEFENDER GUARD (all rounds!):
+  //    Never walk off an AI-owned objective if you are its ONLY defender! Hold & Shoot instead.
+  if (soleHolder) {
+    if (rangedWeapons.length > 0 && enemies.length > 0) {
+      const holdRes = fireAllRangedWeapons(unit, enemies, state, 'Hold (obrona znacznika)', [centroid], rng);
+      if (holdRes) {
+        unit.currentAction = 'hold';
+        return holdRes;
+      }
+    }
+    unit.currentAction = 'hold';
+    unit.activity = 'activated';
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      action: 'hold',
+      movedPath: [centroid],
+      targetId: null,
+      targetName: null,
+      weaponId: null,
+      attackPlan: null,
+      autoResolution: null,
+      needsManualRoll: false,
+      summary: `${unit.name} pilnuje własnego znacznika (Hold).`,
+    };
+  }
+
+  // 2b) HOLD & SHOOT (Fire Support in Cover):
   const shouldHoldPosition =
     unit.role === 'fire_support' &&
     isUnitInCover() &&
@@ -5058,9 +5316,12 @@ function runAiActivation(
     }
   }
 
-  // 3) Role-aware Advance (up to 6"/advanceMax):
-  //    - fire_support & flanker actively step into nearby Cover/Trench along the way (in R1-R3)
-  //    - units with mixed weapon ranges advance toward enemy to bring shorter-range weapons into range
+  // 3) Role-aware Advance (up to advanceMax) with universal Cover seeking for ranged units:
+  const hadShotBeforeMove =
+    rangedWeapons.length > 0 &&
+    enemies.length > 0 &&
+    rangedWeapons.some((w) => pickBestRangedTarget(unit, w, enemies, state) !== null);
+
   const wantsCoverMove =
     !isFinalRound &&
     !isUnitInCover() &&
@@ -5089,6 +5350,7 @@ function runAiActivation(
       state.tableWidth,
       state.tableHeight,
       isFlying,
+      avoidDangerous,
     );
     moveFormationAlongPath(unit, advPath, state);
 
@@ -5107,8 +5369,21 @@ function runAiActivation(
       }
     }
 
-    // Fire Support in Rounds 1-3 that stepped into Cover keeps its 6" tactical move rather than rushing out of cover,
-    // unless it didn't find Cover and has no target at all.
+    // If we had a STRONG shot BEFORE moving (>= 1.0 expected wounds) but lost LOS by stepping
+    // toward a distant objective, revert and Hold & Shoot instead of wasting a lethal salvo on a Rush.
+    if (hadShotBeforeMove && !isFinalRound && estimateCurrentRangedDamage() >= 1.0) {
+      for (const m of unit.models) {
+        m.x = m.startX;
+        m.y = m.startY;
+      }
+      const holdFallback = fireAllRangedWeapons(unit, enemies, state, 'Hold (ogień)', [centroid], rng);
+      if (holdFallback) {
+        unit.currentAction = 'hold';
+        return holdFallback;
+      }
+    }
+
+    // Fire Support in Rounds 1-3 that stepped into Cover keeps its 6" tactical move rather than rushing out of cover
     if (unit.role === 'fire_support' && !isFinalRound && coverSpot) {
       unit.currentAction = 'advance';
       unit.activity = 'activated';
@@ -5141,6 +5416,7 @@ function runAiActivation(
         state.tableWidth,
         state.tableHeight,
         isFlying,
+        avoidDangerous,
       );
       moveFormationAlongPath(unit, rushPart, state);
       fullPath = [...advPath, ...rushPart.slice(1)];
