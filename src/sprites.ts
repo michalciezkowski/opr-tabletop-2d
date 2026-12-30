@@ -50,7 +50,15 @@ export type MiniatureSpriteKey =
   | 'orc_boss_walker'
   | 'orc_titan_beast'
   | 'orc_battle_rig'
-  | 'orc_aircraft';
+  | 'orc_aircraft'
+  | 'hdf_commander'
+  | 'hdf_infantry'
+  | 'hdf_stormtrooper'
+  | 'hdf_sniper'
+  | 'hdf_weapon_team'
+  | 'hdf_ogre'
+  | 'hdf_cavalry'
+  | 'hdf_artillery';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -138,6 +146,25 @@ export function classifyMiniatureSpriteKey(
       return 'orc_loota';
     }
     return 'orc_boy';
+  }
+
+  // Faction-specific sprites: Human Defense Force (HDF / Imperial Guard)
+  const isHdf =
+    /\b(company leader|commissar|infantry squad|conscripts?|storm ?troopers?|kasrkin|weapon teams?|heavy weapons?|ogres?|ogryns?|bullgryns?|rough riders?|field artillery|field gun|guardsm[ae]n|hdf)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Hold the Line|Take Aim|Double Time|Get Back in the Fight)\b/i);
+  if (isHdf) {
+    if (/\b(field artillery|field gun|howitzer|ordnance|mortar team|artillery)\b/i.test(n) || unitHasRule(unit, /\bArtillery\b/i)) {
+      return 'hdf_artillery';
+    }
+    if (/\b(cavalry|rough riders?|lancers?|horse)\b/i.test(n) || isBiker) return 'hdf_cavalry';
+    if (/\b(ogres?|ogryns?|bullgryns?|bodyguard)\b/i.test(n)) return 'hdf_ogre';
+    if (/\b(weapon teams?|heavy weapons?|support squad)\b/i.test(n)) return 'hdf_weapon_team';
+    if (/\b(snipers?|ratlings?|marksmen|recon)\b/i.test(n)) return 'hdf_sniper';
+    if (/\b(storm ?troopers?|special weapons?|kasrkin|scion|veterans?|grenadiers?)\b/i.test(n)) return 'hdf_stormtrooper';
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (isHero || /\b(company leader|commander|commissar|officer|lord)\b/i.test(n)) return 'hdf_commander';
+    return 'hdf_infantry';
   }
 
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
@@ -235,7 +262,9 @@ export function drawStandeeMiniature25d(
     key === 'orc_buggy' ||
     key === 'orc_tank' ||
     key === 'orc_battle_rig' ||
-    key === 'orc_aircraft';
+    key === 'orc_aircraft' ||
+    key === 'hdf_cavalry' ||
+    key === 'hdf_artillery';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -248,6 +277,9 @@ export function drawStandeeMiniature25d(
     key === 'orc_battle_rig' ||
     key === 'orc_aircraft' ||
     key === 'orc_ultra' ||
+    key === 'hdf_ogre' ||
+    key === 'hdf_artillery' ||
+    key === 'hdf_weapon_team' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -264,7 +296,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander'
         ? 2.75
         : isVehicle
           ? 2.25

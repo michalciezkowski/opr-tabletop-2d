@@ -89,6 +89,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'orc_titan_beast',
   'orc_battle_rig',
   'orc_aircraft',
+  // 4A: Human Defense Force — Infantry, Elites, Ogres, Cavalry & Artillery
+  'hdf_commander',
+  'hdf_infantry',
+  'hdf_stormtrooper',
+  'hdf_sniper',
+  'hdf_weapon_team',
+  'hdf_ogre',
+  'hdf_cavalry',
+  'hdf_artillery',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
