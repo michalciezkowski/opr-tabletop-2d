@@ -7,6 +7,14 @@ import {
 } from './canvas.ts';
 import { isSfxMuted, playExplosionSfx, playWeaponSfx, toggleSfxMuted } from './sfx.ts';
 import type { WeaponSfxStyle } from './sfx.ts';
+import {
+  createBootcampState,
+  evaluateBootcampStep,
+  getBootcampCanvasHint,
+  getBootcampScriptedRolls,
+  getBootcampStepInfo,
+  runBootcampAiActivation,
+} from './bootcamp.ts';
 import type { CanvasOverlayState, ViewportTransform, VisualEffect } from './canvas.ts';
 import {
   applyWoundsToUnit,
@@ -23,6 +31,7 @@ import {
   resolveMeleeCounterAttack,
   resolveMoraleTest,
   rollD6,
+  setScriptedD6Rolls,
 } from './combat.ts';
 import {
   advanceToNextRound,
@@ -95,6 +104,7 @@ let undoStack: string[] = [];
 let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep: number | null = null;
+let bootcampStep: number | null = null;
 let pendingFocusUnitId: string | null = null;
 let gameOverModalOpen = false;
 let pendingDisembark: { passengerId: string; transportId: string } | null = null;
@@ -254,6 +264,7 @@ function runEffectsAnimationLoop(): void {
       Boolean(activeMoveAnim) ||
       activeLungeAnims.length > 0 ||
       Boolean(overlay.hitFlashUnitIds && overlay.hitFlashUnitIds.size > 0) ||
+      Boolean(overlay.bootcampHint) ||
       aliveEffects.length > 0;
     if (keepRunning) {
       effectsRafId = requestAnimationFrame(tick);
@@ -484,6 +495,7 @@ function pushUndo(): void {
 }
 
 function saveState(): void {
+  if (bootcampStep !== null) return; // Never overwrite user's real saved battle with tutorial arena
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
@@ -665,6 +677,11 @@ function renderSetupView(): string {
                 `,
               ).join('')}
             </div>
+
+            <h3 style="margin:14px 0 6px;color:#facc15;font-size:13.5px;">4. Pierwszy raz w grze bitewnej?</h3>
+            <button class="btn-tutorial-cta" data-action="start-bootcamp">
+              🎓 OPR DLA OPORNYCH — Samouczek Krok po Kroku
+            </button>
           </div>
 
           <div style="background:#090d16;border:1px solid var(--border);border-radius:8px;padding:8px;">
@@ -1312,6 +1329,28 @@ function renderPlaySidebar(): string {
   `;
 }
 
+function renderBootcampBannerHtml(): string {
+  if (bootcampStep === null) return '';
+  const info = getBootcampStepInfo(bootcampStep);
+  const isDone = info.id === 'complete';
+  return `
+    <div class="bootcamp-banner">
+      <span class="bootcamp-badge">🎓 OPR DLA OPORNYCH • Krok ${info.index + 1}/${info.total}</span>
+      <div class="bootcamp-text">
+        <strong>${escapeHtml(info.title)}:</strong> ${info.body}
+      </div>
+      <div class="row" style="flex-shrink:0;">
+        ${
+          isDone
+            ? `<button class="btn btn-sm" style="background:#facc15;color:#090d16;font-weight:800;border-color:#090d16;" data-action="exit-bootcamp-play">⚔️ Przejdź do prawdziwej bitwy!</button>`
+            : `<button class="btn btn-sm" data-action="bootcamp-next" title="Przejdź ręcznie do kolejnego kroku">Pomiń →</button>`
+        }
+        <button class="btn btn-sm" data-action="exit-bootcamp">✕ Wyjdź</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderTabletopShell(): string {
   const isTerrain = state.phase === 'terrain';
   const isDeploy = state.phase === 'deploy';
@@ -1367,6 +1406,7 @@ function renderTabletopShell(): string {
         <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
       </div>
     </header>
+    ${renderBootcampBannerHtml()}
     <div class="workspace">
       <div class="canvas-pane">
         <canvas id="tabletop-canvas" class="${state.measureMode || pendingDisembark ? 'is-measuring' : ''}"></canvas>
@@ -1751,9 +1791,13 @@ function attachGlobalDragListeners(): void {
     if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
       const unit = state.units.find((u) => u.id === state.selectedUnitId);
       if (unit && !(state.phase === 'play' && unit.side === 'ai')) {
+        const isBootcampShooterR1 =
+          bootcampStep !== null && state.round === 1 && unit.id === 'tut-shooter';
         const maxMove =
           state.phase === 'play'
-            ? getEffectiveMaxMove(unit, 'rush', state.terrains)
+            ? isBootcampShooterR1
+              ? getEffectiveMaxMove(unit, 'advance', state.terrains)
+              : getEffectiveMaxMove(unit, 'rush', state.terrains)
             : undefined;
         moveUnitOrModel(
           unit,
@@ -1943,11 +1987,63 @@ function handleAction(action: string, el: HTMLElement): void {
       return;
     }
     case 'go-setup': {
-      state.phase = 'setup';
-      state.gameOver = false;
+      const wasBootcamp = bootcampStep !== null || state.tableWidth === 32;
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      overlay.bootcampMode = false;
+      setScriptedD6Rolls(null);
+      if (wasBootcamp) {
+        state = createInitialState('skirmish');
+      } else {
+        state.phase = 'setup';
+        state.gameOver = false;
+      }
       gameOverModalOpen = false;
       tourStep = null;
       guideOpen = false;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'start-bootcamp': {
+      guideOpen = false;
+      tourStep = null;
+      gameOverModalOpen = false;
+      lastLogCollapsed = false;
+      undoStack = [];
+      state = createBootcampState();
+      bootcampStep = 0;
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      overlay.aiPath = [];
+      overlay.effects = [];
+      renderApp();
+      return;
+    }
+    case 'bootcamp-next': {
+      if (bootcampStep !== null) {
+        bootcampStep = Math.min(13, bootcampStep + 1);
+        renderApp();
+      }
+      return;
+    }
+    case 'exit-bootcamp': {
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      setScriptedD6Rolls(null);
+      state = createInitialState('skirmish');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'exit-bootcamp-play': {
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      setScriptedD6Rolls(null);
+      state = createInitialState('skirmish');
+      buildUnitsFromRosters();
+      state.phase = 'deploy';
       saveState();
       renderApp();
       return;
@@ -2365,6 +2461,9 @@ function handleAction(action: string, el: HTMLElement): void {
         u.pendingMelee = undefined;
         u.fatigued = true;
         if (defender && defender.activity !== 'destroyed') {
+          if (bootcampStep !== null) {
+            setScriptedD6Rolls(getBootcampScriptedRolls(bootcampStep, 'counter', u.id, state.round));
+          }
           const counter = resolveMeleeCounterAttack(defender, u, state.terrains);
           const defenderWounds = counter?.woundsDealt ?? 0;
           if (counter) {
@@ -2385,6 +2484,7 @@ function handleAction(action: string, el: HTMLElement): void {
             if (counterAnim) counterAnim.shaken = u.morale === 'shaken';
             addLog(u.side, mRes.summary);
           }
+          setScriptedD6Rolls(null);
         }
         // OPR v3.6: if defender was destroyed/routed and attacker survived -> 3" Consolidate move!
         if ((!defender || defender.activity === 'destroyed') && u.activity !== 'destroyed') {
@@ -2446,7 +2546,11 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
+      if (bootcampStep !== null) {
+        setScriptedD6Rolls(getBootcampScriptedRolls(bootcampStep, 'attack', attacker.id, state.round));
+      }
       const res = resolveAutoAttack(plan, target);
+      setScriptedD6Rolls(null);
       const isMelee = weapon.range === 0;
       const isAssault = isAssaultWeapon(weapon);
       attacker.hasAttacked = true;
@@ -2648,7 +2752,25 @@ function handleAction(action: string, el: HTMLElement): void {
         preAiPositions.set(u.id, mm);
       }
 
-      const result = runAiActivation(state);
+      let bootcampCounterKill: { defenderId: string; attackerId: string; wounds: number } | undefined;
+      const result =
+        bootcampStep !== null
+          ? (() => {
+              const bRes = runBootcampAiActivation(state);
+              if (!bRes) return null;
+              bootcampCounterKill = bRes.counterKill;
+              return {
+                unitId: bRes.unitId,
+                targetId: bRes.targetId,
+                action: (bRes.action ?? (bRes.targetId ? 'hold' : 'rush')) as 'hold' | 'rush' | 'charge',
+                movedPath: bRes.movedPath,
+                summary: bRes.summary,
+                needsManualRoll: false,
+                attackPlan: bRes.weapon ? { weapon: bRes.weapon, deadly: 0 } : undefined,
+                autoResolution: bRes.targetId ? { woundsAfterRegen: 0 } : undefined,
+              };
+            })()
+          : runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
         const details =
@@ -2716,6 +2838,13 @@ function handleAction(action: string, el: HTMLElement): void {
               aiTarget.morale === 'shaken',
               result.attackPlan?.weapon,
             );
+            if (bootcampCounterKill) {
+              const defU = state.units.find((u) => u.id === bootcampCounterKill?.defenderId);
+              const atkU = state.units.find((u) => u.id === bootcampCounterKill?.attackerId);
+              if (defU && atkU) {
+                spawnCombatEffects(defU, atkU, true, bootcampCounterKill.wounds, false, defU.weapons[1], 360);
+              }
+            }
           };
 
           if (movedDist > 0.35 && animModels.length > 0) {
@@ -2742,6 +2871,13 @@ function handleAction(action: string, el: HTMLElement): void {
                 result.attackPlan?.weapon,
                 220,
               );
+              if (bootcampCounterKill) {
+                const defU = state.units.find((u) => u.id === bootcampCounterKill?.defenderId);
+                const atkU = state.units.find((u) => u.id === bootcampCounterKill?.attackerId);
+                if (defU && atkU) {
+                  spawnCombatEffects(defU, atkU, true, bootcampCounterKill.wounds, false, defU.weapons[1], 560);
+                }
+              }
             }
           }
         }
@@ -2963,7 +3099,84 @@ function renderGameOverModalHtml(): string {
   `;
 }
 
+function syncBootcampBeforeRender(): void {
+  if (bootcampStep === null) {
+    overlay.bootcampHint = null;
+    overlay.bootcampMode = false;
+    return;
+  }
+  overlay.bootcampMode = true;
+  bootcampStep = evaluateBootcampStep(state, bootcampStep);
+  const info = getBootcampStepInfo(bootcampStep);
+  // In melee step, auto-select Power Sword when Protector Sister is selected so beginner swings the sword!
+  if (info.id === 'melee_attack' && state.selectedUnitId === 'tut-melee') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee && !melee.hasAttacked) {
+      state.selectedWeaponId = 'tut-w-sword';
+    }
+  }
+  overlay.bootcampHint = getBootcampCanvasHint(state, bootcampStep);
+  if (overlay.bootcampHint) {
+    runEffectsAnimationLoop();
+  }
+}
+
+function applyBootcampHighlights(): void {
+  if (bootcampStep === null) return;
+  const info = getBootcampStepInfo(bootcampStep);
+  let actionToHighlight = info.highlightAction;
+  let highlightWeaponDropdown = false;
+  if (info.id === 'melee_attack') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-warrior') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (info.id === 'finish_slow_r2') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-slow') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (info.id === 'shoot_scout') {
+    if (state.targetUnitId !== 'tut-orc-scout') actionToHighlight = undefined;
+    else highlightWeaponDropdown = true;
+  }
+  if (info.id === 'shoot_in_cover') {
+    const shooter = state.units.find((u) => u.id === 'tut-shooter');
+    if (shooter?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-slow') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (highlightWeaponDropdown) {
+    const ws = document.getElementById('weapon-select');
+    if (ws) ws.classList.add('bootcamp-highlight');
+  }
+  if (actionToHighlight) {
+    document
+      .querySelectorAll(`[data-action="${actionToHighlight}"]`)
+      .forEach((btn) => btn.classList.add('bootcamp-highlight'));
+  }
+  if (info.highlightSelector) {
+    const el = document.querySelector(info.highlightSelector);
+    if (el) el.classList.add('bootcamp-highlight');
+  }
+}
+
 function renderApp(): void {
+  syncBootcampBeforeRender();
   const root = document.getElementById('app');
   if (!root) return;
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
@@ -2972,6 +3185,7 @@ function renderApp(): void {
   const gameOverHtml =
     state.phase === 'play' && state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
   root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
+  applyBootcampHighlights();
 
   const weaponSelect = document.getElementById('weapon-select') as HTMLSelectElement | null;
   if (weaponSelect) {

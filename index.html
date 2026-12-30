@@ -2830,10 +2830,20 @@ function autoLoadAiTransports(units                )       {
 }
 
 // === src/combat.ts ===
+let scriptedD6Queue                  = null;
+
+function setScriptedD6Rolls(rolls                 )       {
+  scriptedD6Queue = rolls && rolls.length > 0 ? [...rolls] : null;
+}
+
 function rollD6(count        , rng               = Math.random)           {
   const rolls           = [];
   for (let i = 0; i < count; i++) {
-    rolls.push(1 + Math.floor(rng() * 6));
+    if (scriptedD6Queue && scriptedD6Queue.length > 0) {
+      rolls.push(scriptedD6Queue.shift() );
+    } else {
+      rolls.push(1 + Math.floor(rng() * 6));
+    }
   }
   return rolls;
 }
@@ -6486,20 +6496,47 @@ function renderTabletopCanvas(
       const rushIn = getEffectiveMaxMove(selectedUnit, 'rush', state.terrains);
 
       ctx.save();
-      ctx.setLineDash([6, 5]);
+      const tutRings = Boolean(overlay.bootcampMode);
+      const drawRingPill = (px        , py        , text        , strokeColor        ) => {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.font = '800 11px system-ui, sans-serif';
+        const pw = ctx.measureText(text).width + 14;
+        const ph = 20;
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+        ctx.beginPath();
+        ctx.roundRect(px - pw / 2, py - ph / 2, pw, ph, 999);
+        ctx.fill();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, px, py + 0.5);
+        ctx.restore();
+      };
+
+      ctx.setLineDash(tutRings ? [8, 4] : [6, 5]);
       // Advance ring
       ctx.beginPath();
       ctx.ellipse(ap.x, ap.y, advIn * vp.scale, advIn * vp.scaleY, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = tutRings ? 'rgba(74, 222, 128, 0.92)' : 'rgba(74, 222, 128, 0.55)';
+      ctx.lineWidth = tutRings ? 2.6 : 1.5;
       ctx.stroke();
+      if (tutRings) {
+        drawRingPill(ap.x, ap.y - advIn * vp.scaleY, `🟢 ${advIn}" Advance (Ruch + Strzał)`, '#4ade80');
+      }
 
       // Rush/Charge ring
       ctx.beginPath();
       ctx.ellipse(ap.x, ap.y, rushIn * vp.scale, rushIn * vp.scaleY, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = tutRings ? 'rgba(251, 146, 60, 0.88)' : 'rgba(251, 146, 60, 0.45)';
+      ctx.lineWidth = tutRings ? 2.4 : 1.25;
       ctx.stroke();
+      if (tutRings) {
+        drawRingPill(ap.x, ap.y - rushIn * vp.scaleY, `🟠 ${rushIn}" Rush / Szarża`, '#fb923c');
+      }
 
       // Selected weapon range ring from current centroid
       const selectedWeapon =
@@ -6517,9 +6554,17 @@ function renderTabletopCanvas(
           0,
           Math.PI * 2,
         );
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
-        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = tutRings ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = tutRings ? 2.4 : 1.3;
         ctx.stroke();
+        if (tutRings) {
+          drawRingPill(
+            curCenter.x,
+            curCenter.y - selectedWeapon.range * vp.scaleY + 14,
+            `🔵 ${selectedWeapon.range}" Zasięg: ${selectedWeapon.name}`,
+            '#38bdf8',
+          );
+        }
       }
       ctx.setLineDash([]);
       ctx.restore();
@@ -6977,6 +7022,52 @@ function renderTabletopCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, mx, my);
+    ctx.restore();
+  }
+
+  // Pulsing "OPR dla Opornych" Bootcamp target ring & callout directly on Canvas
+  if (overlay.bootcampHint) {
+    const hint = overlay.bootcampHint;
+    const hp = worldToScreen(hint.point, vp);
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0065);
+    const rx = Math.max(16, hint.radiusIn * vp.scale) * (0.94 + pulse * 0.16);
+    const ry = Math.max(12, hint.radiusIn * vp.scaleY) * (0.94 + pulse * 0.16);
+
+    ctx.save();
+    // Soft glowing fill
+    ctx.beginPath();
+    ctx.ellipse(hp.x, hp.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle =
+      hint.kind === 'move_here'
+        ? 'rgba(74, 222, 128, 0.22)'
+        : hint.kind === 'click_enemy'
+          ? 'rgba(248, 113, 113, 0.2)'
+          : 'rgba(250, 204, 21, 0.22)';
+    ctx.fill();
+
+    // Bold pulsing ring
+    ctx.strokeStyle = hint.color;
+    ctx.lineWidth = 3;
+    ctx.setLineDash(hint.kind === 'move_here' ? [7, 5] : []);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Floating callout pill above the target
+    const pillY = hp.y - ry - (vp.is25d ? 26 : 16) - pulse * 5;
+    ctx.font = '800 12px system-ui, sans-serif';
+    const tw = ctx.measureText(hint.label).width + 18;
+    const th = 24;
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.roundRect(hp.x - tw / 2, pillY - th / 2, tw, th, 999);
+    ctx.fill();
+    ctx.strokeStyle = hint.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fefce8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hint.label, hp.x, pillY + 0.5);
     ctx.restore();
   }
 
@@ -7609,6 +7700,785 @@ function playExplosionSfx(isVehicle         )       {
   noise.start(now);
 }
 
+// === src/bootcamp.ts ===
+const BOOTCAMP_SHOOT_SPOT       = { x: 14.5, y: 14.0 };
+const BOOTCAMP_CHARGE_SPOT       = { x: 19.5, y: 10.8 };
+
+const BOOTCAMP_STEPS         
+                     
+                
+               
+                           
+                             
+   = [
+  {
+    id: 'select_shooter',
+    title: 'Poznaj swoją jednostkę i 3 kręgi',
+    body: 'Kliknij niebieską <strong>Siostrę Strzelczynię</strong> na mapie. Zobaczysz 3 kręgi: 🟢 <strong>6"</strong> (ruch + strzał), 🟠 <strong>12"</strong> (bieg lub szarża), 🔵 <strong>18"</strong> (zasięg karabinu).',
+  },
+  {
+    id: 'move_shooter',
+    title: 'Ruch Advance (do 6") na znacznik VP',
+    body: 'Przeciągnij <strong>Siostrę Strzelczynię</strong> na pulsujący <strong>zielony punkt</strong> (wewnątrz zielonego kręgu 6"). Dzięki temu przejmiesz żółty znacznik #1 i wciąż będziesz mógł strzelić!',
+  },
+  {
+    id: 'shoot_scout',
+    title: 'Wyceluj, wybierz broń i strzel',
+    body: 'Kliknij wrogiego <strong>Orka Zwiadowcę</strong> (zobaczysz zieloną linię <code>CLEAR</code>). Następnie w panelu po prawej sprawdź listę broni (<strong>Battle Rifle 18"</strong>) i kliknij podświetlony przycisk <strong>⚔️ Atakuj</strong>!',
+    highlightAction: 'execute-auto-attack',
+  },
+  {
+    id: 'inspect_log_finish',
+    title: 'Gdzie są rzuty kośćmi? (Dziennik)',
+    body: 'Wróg padł! Aplikacja rzuciła za Ciebie kostkami D6 — wynik widzisz w <strong>📜 Ostatnim wpisie</strong> (u góry po prawej) oraz w pełnym <strong>Dzienniku Bitwy</strong> na dole. Teraz kliknij <strong>✓ Zakończ aktywację</strong>.',
+    highlightAction: 'finish-unit-activation',
+    highlightSelector: '#tour-ai-panel',
+  },
+  {
+    id: 'run_ai_1',
+    title: 'Tura przeciwnika (naprzemienne aktywacje)',
+    body: 'W OPR ruszamy się <strong>na zmianę</strong>. Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — zobaczysz jak drugi (żywy!) <strong>Ork Wojownik</strong> biegnie w Twoją stronę.',
+    highlightAction: 'run-ai',
+  },
+  {
+    id: 'charge_warrior',
+    title: 'Szarża (Charge do 12") z mieczem',
+    body: 'Kliknij <strong>Siostrę z Mieczem</strong>. Jej pistolet ma tylko <code>9"</code> (za krótko!), ale mając <strong>miecz</strong> możesz zaszarżować aż w 🟠 pomarańczowym kręgu <code>12"</code>! Przeciągnij ją na pulsujący punkt obok <strong>Orka Wojownika</strong>.',
+  },
+  {
+    id: 'melee_attack',
+    title: 'Walka wręcz i Kontratak',
+    body: 'Kliknij <strong>Orka Wojownika</strong>, w panelu po prawej wybierz z listy broni <strong>Power Sword</strong> i kliknij <strong>⚔️ Atakuj</strong>. Potem kliknij <strong>✓ Zakończ aktywację</strong> — zobaczysz <strong>kontratak</strong> Orka i odsunięcie o <code>1"</code>!',
+    highlightAction: 'execute-auto-attack',
+  },
+  {
+    id: 'run_ai_2',
+    title: 'Powolny wróg (cecha Slow)',
+    body: 'Został jeszcze <strong>Ork Pancerny</strong> z cechą <code>Slow</code> (rusza się wolniej). Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — w tej rundzie nie zdąży do Ciebie dobiec, ale schowa się za barykadą!',
+    highlightAction: 'run-ai',
+  },
+  {
+    id: 'end_round_1',
+    title: 'Zdobywanie punktów (VP) i nowa runda',
+    body: 'Wszyscy się ruszyli! Twoja Strzelczyni stoi w <code>3"</code> od <strong>znacznika #1</strong> (stał się niebieski). Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby zgarnąć <strong>+1 VP</strong> i zacząć Rundę 2!',
+    highlightAction: 'end-round',
+  },
+  {
+    id: 'shoot_in_cover',
+    title: 'Runda 2: Strzał przez Osłonę (Cover +1)',
+    body: 'W Rundzie 2 jednostki są znów gotowe! Kliknij <strong>Siostrę Strzelczynię</strong>, wyceluj w <strong>Orka Pancernego</strong> za barykadą — linia jest <strong>żółta (<code>COVER +1</code>)</strong>! Kliknij <strong>⚔️ Atakuj</strong> (zobaczysz <code>-1 Cover</code> w dzienniku), a potem <strong>✓ Zakończ aktywację</strong>.',
+    highlightAction: 'execute-auto-attack',
+  },
+  {
+    id: 'run_ai_r2_charge',
+    title: 'Atak wroga wręcz i Twój Kontratak!',
+    body: 'Kliknij <strong>🤖 Wykonaj Ruch AI</strong> — <strong>Ork Wojownik</strong> szarżuje z powrotem na Twoją <strong>Protector Sister</strong>! Jego ciosy odbijają się od tarczy, a Twoja Siostra <strong>kontratakuje i go zabija</strong>!',
+    highlightAction: 'run-ai',
+  },
+  {
+    id: 'finish_slow_r2',
+    title: 'Dobicie ostatniego wroga!',
+    body: 'Został tylko ranny <strong>Ork Pancerny</strong> (<code>1/3 HP</code>)! Kliknij <strong>Protector Sister (Miecz)</strong>, wyceluj w niego (sięga nawet krótki pistolet <code>9"</code> albo szarża mieczem!), kliknij <strong>⚔️ Atakuj</strong> i zakończ aktywację.',
+    highlightAction: 'execute-auto-attack',
+  },
+  {
+    id: 'end_round_2',
+    title: 'Zakończ Rundę 2 i zbierz +1 VP',
+    body: 'Wszyscy wrogowie pokonani, a znacznik #1 jest Twój! Kliknij <strong>⏭️ Zakończ Rundę</strong>, aby zgarnąć kolejny punkt zwycięstwa (<code>2 VP</code>)!',
+    highlightAction: 'end-round',
+  },
+  {
+    id: 'complete',
+    title: '🎉 Gratulacje! Znasz już całe OPR!',
+    body: 'Opanowałeś 3 kręgi, ruch <code>Advance</code>, strzelanie, dziennik kości, tury AI, szarżę <code>Charge 12"</code> z kontratakiem, cechę <code>Slow</code>, osłonę <code>Cover +1</code> i zdobywanie <code>VP</code>. Możesz zaczynać prawdziwą bitwę!',
+  },
+];
+
+function getBootcampStepInfo(stepIndex        )                   {
+  const clamped = Math.max(0, Math.min(BOOTCAMP_STEPS.length - 1, stepIndex));
+  const raw = BOOTCAMP_STEPS[clamped];
+  return {
+    index: clamped,
+    total: BOOTCAMP_STEPS.length,
+    ...raw,
+  };
+}
+
+/**
+ * Creates a clean, minimal 32"x24" training arena for "OPR dla Opornych".
+ */
+function createBootcampState()                {
+  const terrains                 = [
+    {
+      id: 'tut-barricade',
+      name: 'Barykada (Osłona)',
+      kind: 'cover',
+      traits: ['cover'],
+      shape: 'rect',
+      x: 23.0,
+      y: 9.8,
+      w: 5.8,
+      h: 2.2,
+      angle: 0,
+    },
+  ];
+
+  const shooter               = {
+    id: 'tut-shooter',
+    name: 'Warrior Sister (Strzelec)',
+    side: 'player',
+    role: 'fire_support',
+    quality: 4,
+    defense: 4,
+    tough: 1,
+    points: 45,
+    rules: ['Devout'],
+    rawRules: 'Devout',
+    weapons: [
+      {
+        id: 'tut-w-rifle',
+        name: 'Battle Rifle',
+        range: 18,
+        attacks: 4,
+        count: 1,
+        ap: 1,
+        blast: 0,
+        deadly: 0,
+        rules: ['AP(1)'],
+        raw: 'Battle Rifle (18", A4, AP(1))',
+      },
+      {
+        id: 'tut-w-ccw1',
+        name: 'CCW',
+        range: 0,
+        attacks: 1,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'CCW (A1)',
+      },
+    ],
+    models: [
+      {
+        id: 'tut-m-shooter',
+        label: 'S1',
+        x: 10.5,
+        y: 18.0,
+        startX: 10.5,
+        startY: 18.0,
+        radius: 0.62,
+        wounds: 0,
+        maxWounds: 1,
+        alive: true,
+        facing: -Math.PI / 2,
+      },
+    ],
+    activity: 'ready',
+    morale: 'normal',
+    currentAction: null,
+    hasMoved: false,
+    hasAttacked: false,
+    usedWeaponIds: [],
+    usedLimitedWeaponIds: [],
+    attackKindUsed: null,
+    fatigued: false,
+    transportCapacity: null,
+    embarkedInId: null,
+  };
+
+  const meleeSister               = {
+    id: 'tut-melee',
+    name: 'Protector Sister (Miecz)',
+    side: 'player',
+    role: 'flanker',
+    quality: 4,
+    defense: 4,
+    tough: 3,
+    points: 65,
+    rules: ['Tough(3)', 'Devout'],
+    rawRules: 'Tough(3), Devout',
+    weapons: [
+      {
+        id: 'tut-w-pistol',
+        name: 'Short Pistol',
+        range: 9,
+        attacks: 2,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'Short Pistol (9", A2)',
+      },
+      {
+        id: 'tut-w-sword',
+        name: 'Power Sword',
+        range: 0,
+        attacks: 4,
+        count: 1,
+        ap: 1,
+        blast: 0,
+        deadly: 0,
+        rules: ['AP(1)'],
+        raw: 'Power Sword (A4, AP(1))',
+      },
+    ],
+    models: [
+      {
+        id: 'tut-m-melee',
+        label: 'M1',
+        x: 19.0,
+        y: 19.5,
+        startX: 19.0,
+        startY: 19.5,
+        radius: 0.68,
+        wounds: 0,
+        maxWounds: 3,
+        alive: true,
+        facing: -Math.PI / 2,
+      },
+    ],
+    activity: 'ready',
+    morale: 'normal',
+    currentAction: null,
+    hasMoved: false,
+    hasAttacked: false,
+    usedWeaponIds: [],
+    usedLimitedWeaponIds: [],
+    attackKindUsed: null,
+    fatigued: false,
+    transportCapacity: null,
+    embarkedInId: null,
+  };
+
+  const orcScout               = {
+    id: 'tut-orc-scout',
+    name: 'Orc Boy (Zwiadowca)',
+    side: 'ai',
+    role: 'objective',
+    quality: 5,
+    defense: 5,
+    tough: 1,
+    points: 30,
+    rules: ['Bad Shot'],
+    rawRules: 'Bad Shot',
+    weapons: [
+      {
+        id: 'tut-w-carbine',
+        name: 'Carbine',
+        range: 18,
+        attacks: 2,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'Carbine (18", A2)',
+      },
+      {
+        id: 'tut-w-ccw2',
+        name: 'CCW',
+        range: 0,
+        attacks: 2,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'CCW (A2)',
+      },
+    ],
+    models: [
+      {
+        id: 'tut-m-orc-scout',
+        label: 'O1',
+        x: 8.5,
+        y: 6.5,
+        startX: 8.5,
+        startY: 6.5,
+        radius: 0.62,
+        wounds: 0,
+        maxWounds: 1,
+        alive: true,
+        facing: Math.PI / 2,
+      },
+    ],
+    activity: 'ready',
+    morale: 'normal',
+    currentAction: null,
+    hasMoved: false,
+    hasAttacked: false,
+    usedWeaponIds: [],
+    usedLimitedWeaponIds: [],
+    attackKindUsed: null,
+    fatigued: false,
+    transportCapacity: null,
+    embarkedInId: null,
+  };
+
+  const orcWarrior               = {
+    id: 'tut-orc-warrior',
+    name: 'Orc Boss (Wojownik)',
+    side: 'ai',
+    role: 'flanker',
+    quality: 4,
+    defense: 4,
+    tough: 5,
+    points: 75,
+    rules: ['Tough(5)'],
+    rawRules: 'Tough(5)',
+    weapons: [
+      {
+        id: 'tut-w-choppa',
+        name: 'Choppa',
+        range: 0,
+        attacks: 3,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'Choppa (A3)',
+      },
+    ],
+    models: [
+      {
+        id: 'tut-m-orc-warrior',
+        label: 'O2',
+        x: 19.8,
+        y: 4.5,
+        startX: 19.8,
+        startY: 4.5,
+        radius: 0.72,
+        wounds: 0,
+        maxWounds: 5,
+        alive: true,
+        facing: Math.PI / 2,
+      },
+    ],
+    activity: 'ready',
+    morale: 'normal',
+    currentAction: null,
+    hasMoved: false,
+    hasAttacked: false,
+    usedWeaponIds: [],
+    usedLimitedWeaponIds: [],
+    attackKindUsed: null,
+    fatigued: false,
+    transportCapacity: null,
+    embarkedInId: null,
+  };
+
+  const orcSlow               = {
+    id: 'tut-orc-slow',
+    name: 'Orc Ultra Veteran (Pancerny • Slow)',
+    side: 'ai',
+    role: 'heavy',
+    quality: 3,
+    defense: 3,
+    tough: 3,
+    points: 95,
+    rules: ['Slow', 'Tough(3)'],
+    rawRules: 'Slow, Tough(3)',
+    weapons: [
+      {
+        id: 'tut-w-hcarb',
+        name: 'Heavy Carbine',
+        range: 18,
+        attacks: 2,
+        count: 1,
+        ap: 0,
+        blast: 0,
+        deadly: 0,
+        rules: [],
+        raw: 'Heavy Carbine (18", A2)',
+      },
+      {
+        id: 'tut-w-claw',
+        name: 'Power Claw',
+        range: 0,
+        attacks: 2,
+        count: 1,
+        ap: 2,
+        blast: 0,
+        deadly: 0,
+        rules: ['AP(2)'],
+        raw: 'Power Claw (A2, AP(2))',
+      },
+    ],
+    models: [
+      {
+        id: 'tut-m-orc-slow',
+        label: 'O3',
+        x: 26.5,
+        y: 4.2,
+        startX: 26.5,
+        startY: 4.2,
+        radius: 0.75,
+        wounds: 0,
+        maxWounds: 3,
+        alive: true,
+        facing: Math.PI / 2,
+      },
+    ],
+    activity: 'ready',
+    morale: 'normal',
+    currentAction: null,
+    hasMoved: false,
+    hasAttacked: false,
+    usedWeaponIds: [],
+    usedLimitedWeaponIds: [],
+    attackKindUsed: null,
+    fatigued: false,
+    transportCapacity: null,
+    embarkedInId: null,
+  };
+
+  return {
+    phase: 'play',
+    scale: 'skirmish',
+    viewMode: '2.5d',
+    terrainTheme: 'balanced',
+    deploymentLayout: 'top_bottom',
+    tableWidth: 32,
+    tableHeight: 24,
+    round: 1,
+    maxRounds: 4,
+    turnSide: 'player',
+    firstFinishedSide: null,
+    playerVp: 0,
+    aiVp: 0,
+    rollMode: 'auto',
+    dragMode: 'unit',
+    playerRosterRaw: '',
+    aiRosterRaw: '',
+    terrains,
+    objectives: [{ id: 1, x: 16, y: 12, owner: 'neutral' }],
+    units: [shooter, meleeSister, orcScout, orcWarrior, orcSlow],
+    selectedUnitId: null,
+    selectedModelId: null,
+    targetUnitId: null,
+    selectedWeaponId: null,
+    selectedTerrainId: null,
+    showRanges: true,
+    showLos: true,
+    measureMode: false,
+    log: [
+      {
+        id: 'tut-log-0',
+        round: 1,
+        side: 'system',
+        summary: '🎓 Witaj na Arenie Szkoleniowej „OPR dla Opornych”! Postępuj zgodnie z żółtym paskiem u góry.',
+      },
+    ],
+  };
+}
+
+/**
+ * Evaluates whether the player has completed the current Bootcamp step (and catches up if multiple actions happened).
+ */
+function evaluateBootcampStep(state               , currentStep        )         {
+  let stepIdx = currentStep;
+  const shooter = state.units.find((u) => u.id === 'tut-shooter');
+  const melee = state.units.find((u) => u.id === 'tut-melee');
+  const scout = state.units.find((u) => u.id === 'tut-orc-scout');
+  const warrior = state.units.find((u) => u.id === 'tut-orc-warrior');
+  const slowOrc = state.units.find((u) => u.id === 'tut-orc-slow');
+
+  for (let guard = 0; guard < BOOTCAMP_STEPS.length; guard++) {
+    const step = getBootcampStepInfo(stepIdx).id;
+    let advance = false;
+    if (step === 'select_shooter') {
+      advance =
+        state.selectedUnitId === 'tut-shooter' ||
+        Boolean(shooter && (shooter.hasMoved || shooter.hasAttacked || shooter.activity === 'activated'));
+    } else if (step === 'move_shooter' && shooter) {
+      const m = shooter.models[0];
+      const moved = Math.hypot(m.x - m.startX, m.y - m.startY);
+      advance = moved >= 1.5 || shooter.hasAttacked || shooter.activity === 'activated';
+    } else if (step === 'shoot_scout' && shooter) {
+      advance =
+        shooter.hasAttacked ||
+        shooter.activity === 'activated' ||
+        scout?.activity === 'destroyed';
+    } else if (step === 'inspect_log_finish' && shooter) {
+      advance = shooter.activity === 'activated';
+    } else if (step === 'run_ai_1' && warrior) {
+      advance = warrior.activity === 'activated' || warrior.activity === 'destroyed';
+    } else if (step === 'charge_warrior' && melee && warrior) {
+      const mm = melee.models[0];
+      const wm = warrior.models[0];
+      // Base-to-base <= 3.0" is center-to-center <= 4.4"
+      advance =
+        Math.hypot(mm.x - wm.x, mm.y - wm.y) <= 4.4 ||
+        melee.hasAttacked ||
+        melee.activity === 'activated';
+    } else if (step === 'melee_attack' && melee) {
+      advance = melee.activity === 'activated';
+    } else if (step === 'run_ai_2' && slowOrc) {
+      advance = slowOrc.activity === 'activated' || slowOrc.activity === 'destroyed';
+    } else if (step === 'end_round_1') {
+      advance = state.round >= 2;
+    } else if (step === 'shoot_in_cover' && shooter) {
+      advance = state.round >= 2 && shooter.activity === 'activated';
+    } else if (step === 'run_ai_r2_charge' && warrior) {
+      advance = state.round >= 2 && (warrior.activity === 'activated' || warrior.activity === 'destroyed');
+    } else if (step === 'finish_slow_r2' && melee) {
+      advance =
+        state.round >= 2 &&
+        (melee.activity === 'activated' || slowOrc?.activity === 'destroyed');
+    } else if (step === 'end_round_2') {
+      advance = state.round >= 3;
+    }
+    if (!advance) break;
+    stepIdx = Math.min(BOOTCAMP_STEPS.length - 1, stepIdx + 1);
+  }
+
+  return stepIdx;
+}
+
+/**
+ * Returns the pulsing target ring to render directly on the Canvas for the active Bootcamp step.
+ */
+function getBootcampCanvasHint(
+  state               ,
+  stepIndex        ,
+)                            {
+  const step = getBootcampStepInfo(stepIndex).id;
+  const shooter = state.units.find((u) => u.id === 'tut-shooter');
+  const melee = state.units.find((u) => u.id === 'tut-melee');
+  const scout = state.units.find((u) => u.id === 'tut-orc-scout');
+  const warrior = state.units.find((u) => u.id === 'tut-orc-warrior');
+  const slowOrc = state.units.find((u) => u.id === 'tut-orc-slow');
+
+  if (step === 'select_shooter' && shooter) {
+    return {
+      point: { x: shooter.models[0].x, y: shooter.models[0].y },
+      radiusIn: 1.5,
+      color: '#facc15',
+      label: '👆 Kliknij tę figurkę',
+      kind: 'click_unit',
+    };
+  }
+  if (step === 'move_shooter') {
+    return {
+      point: BOOTCAMP_SHOOT_SPOT,
+      radiusIn: 1.6,
+      color: '#4ade80',
+      label: '⬇️ Przeciągnij tutaj (≤ 6")',
+      kind: 'move_here',
+    };
+  }
+  if (step === 'shoot_scout' && scout && scout.activity !== 'destroyed') {
+    if (state.targetUnitId !== scout.id) {
+      return {
+        point: { x: scout.models[0].x, y: scout.models[0].y },
+        radiusIn: 1.5,
+        color: '#f87171',
+        label: '🎯 Kliknij wroga (Cel)',
+        kind: 'click_enemy',
+      };
+    }
+    return null;
+  }
+  if (step === 'charge_warrior' && melee && warrior) {
+    if (state.selectedUnitId !== melee.id) {
+      return {
+        point: { x: melee.models[0].x, y: melee.models[0].y },
+        radiusIn: 1.5,
+        color: '#facc15',
+        label: '👆 Kliknij Siostrę z Mieczem',
+        kind: 'click_unit',
+      };
+    }
+    return {
+      point: BOOTCAMP_CHARGE_SPOT,
+      radiusIn: 1.5,
+      color: '#fb923c',
+      label: '⚔️ Szarżuj tutaj (≤ 12")',
+      kind: 'move_here',
+    };
+  }
+  if (step === 'melee_attack' && melee && warrior && !melee.hasAttacked) {
+    if (state.targetUnitId !== warrior.id) {
+      return {
+        point: { x: warrior.models[0].x, y: warrior.models[0].y },
+        radiusIn: 1.5,
+        color: '#f87171',
+        label: '🎯 Kliknij Orka Wojownika',
+        kind: 'click_enemy',
+      };
+    }
+    return null;
+  }
+  if (step === 'shoot_in_cover' && shooter && slowOrc && !shooter.hasAttacked) {
+    if (state.selectedUnitId !== shooter.id) {
+      return {
+        point: { x: shooter.models[0].x, y: shooter.models[0].y },
+        radiusIn: 1.5,
+        color: '#facc15',
+        label: '👆 Kliknij Strzelczynię (Runda 2)',
+        kind: 'click_unit',
+      };
+    }
+    if (state.targetUnitId !== slowOrc.id) {
+      return {
+        point: { x: slowOrc.models[0].x, y: slowOrc.models[0].y },
+        radiusIn: 1.6,
+        color: '#facc15',
+        label: '🛡️ Kliknij Orka za Osłoną',
+        kind: 'click_enemy',
+      };
+    }
+  }
+  if (step === 'finish_slow_r2' && melee && slowOrc && slowOrc.activity !== 'destroyed' && !melee.hasAttacked) {
+    if (state.selectedUnitId !== melee.id) {
+      return {
+        point: { x: melee.models[0].x, y: melee.models[0].y },
+        radiusIn: 1.5,
+        color: '#facc15',
+        label: '👆 Kliknij Protector Sister (Miecz)',
+        kind: 'click_unit',
+      };
+    }
+    if (state.targetUnitId !== slowOrc.id) {
+      return {
+        point: { x: slowOrc.models[0].x, y: slowOrc.models[0].y },
+        radiusIn: 1.5,
+        color: '#f87171',
+        label: '🎯 Dobij Orka Pancernego',
+        kind: 'click_enemy',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministic scripted AI activation during the Bootcamp so every distance & Cover angle works 100%.
+ */
+function runBootcampAiActivation(
+  state               ,
+)   
+                 
+                    
+                  
+                    
+                                      
+                                             
+                                                                           
+         {
+  const warrior = state.units.find((u) => u.id === 'tut-orc-warrior');
+  const slowOrc = state.units.find((u) => u.id === 'tut-orc-slow');
+  const melee = state.units.find((u) => u.id === 'tut-melee');
+
+  // Round 2: Orc Boss charges right back into Protector Sister, misses, and Protector Sister kills him on Counter-Attack!
+  if (state.round >= 2 && warrior && warrior.activity !== 'activated' && warrior.activity !== 'destroyed') {
+    const wm = warrior.models[0];
+    const from = { x: wm.x, y: wm.y };
+    const to = melee
+      ? { x: melee.models[0].x, y: melee.models[0].y - 1.5 }
+      : { x: wm.x, y: wm.y + 1.2 };
+    wm.startX = wm.x;
+    wm.startY = wm.y;
+    wm.x = to.x;
+    wm.y = to.y;
+    if (melee) {
+      faceUnitToward(warrior, melee);
+      faceUnitToward(melee, warrior);
+    }
+    // Orc swings Choppa (blocked/missed), Protector Sister counter-attacks and finishes him off!
+    wm.wounds = wm.maxWounds;
+    wm.alive = false;
+    warrior.currentAction = 'charge';
+    warrior.activity = 'destroyed';
+    updateObjectiveOwnership(state.objectives, state.units);
+    return {
+      unitId: warrior.id,
+      targetId: melee?.id,
+      action: 'charge',
+      weapon: warrior.weapons[0],
+      movedPath: [from, to],
+      counterKill: melee ? { defenderId: melee.id, attackerId: warrior.id, wounds: 3 } : undefined,
+      summary: `${warrior.name} szarżuje na ${melee?.name ?? 'Siostrę'} (Choppa: [3, 2, 1] → PUDŁO!) → ⚔️ KONTRATAK ${melee?.name ?? 'Siostry'}: Power Sword [6, 5, 5, 4] → -3 HP 💀 Ork Wojownik pokonany!`,
+    };
+  }
+
+  if (warrior && warrior.activity !== 'activated' && warrior.activity !== 'destroyed') {
+    const m = warrior.models[0];
+    const from = { x: m.x, y: m.y };
+    const to = { x: 19.5, y: 9.2 }; // exactly 10.3" from Assault Sister: out of 9" pistol, inside 12" Charge!
+    m.startX = m.x;
+    m.startY = m.y;
+    m.x = to.x;
+    m.y = to.y;
+    if (melee) faceUnitToward(warrior, melee);
+    warrior.currentAction = 'rush';
+    warrior.activity = 'activated';
+    updateObjectiveOwnership(state.objectives, state.units);
+    return {
+      unitId: warrior.id,
+      movedPath: [from, to],
+      summary: `${warrior.name} biegnie (Rush) w stronę Twojej Siostry z Mieczem!`,
+    };
+  }
+
+  if (slowOrc && slowOrc.activity !== 'activated' && slowOrc.activity !== 'destroyed') {
+    const m = slowOrc.models[0];
+    const from = { x: m.x, y: m.y };
+    const to = { x: 24.8, y: 7.4 }; // Slow movement: lands cleanly behind the Cover barricade!
+    m.startX = m.x;
+    m.startY = m.y;
+    m.x = to.x;
+    m.y = to.y;
+    slowOrc.currentAction = 'advance';
+    slowOrc.activity = 'activated';
+    updateObjectiveOwnership(state.objectives, state.units);
+    return {
+      unitId: slowOrc.id,
+      movedPath: [from, to],
+      summary: `${slowOrc.name} (Slow) powoli przesuwa się za Barykadę (Cover +1 Def) — w tej rundzie nie zdąży zaatakować.`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Deterministic D6 sequences so Bootcamp combat plays out "jak po sznurku" every single time.
+ */
+function getBootcampScriptedRolls(
+  stepIndex        ,
+  kind                      ,
+  attackerId         ,
+  round = 1,
+)                  {
+  const step = getBootcampStepInfo(stepIndex).id;
+  if ((step === 'shoot_scout' || (attackerId === 'tut-shooter' && round === 1)) && kind === 'attack') {
+    // 4 shots Q4+: [6, 5, 4, 2] -> 3 hits (plus Devout AP) -> saves fail [2, 1, 2] -> Scout dies cleanly!
+    return [6, 5, 4, 2, 2, 1, 2];
+  }
+  if ((step === 'finish_slow_r2' || (attackerId === 'tut-melee' && round >= 2)) && kind === 'attack') {
+    // Round 2 finishing blow on Slow Orc (1/3 HP): guaranteed hits + failed save -> Ork Ultra dies!
+    return [6, 5, 5, 4, 1, 2, 1, 2];
+  }
+  if ((step === 'melee_attack' || step === 'charge_warrior' || attackerId === 'tut-melee') && kind === 'attack') {
+    // Power Sword 4A Q4+ AP(1): [5, 5, 4, 2] -> 3 hits -> D4+ (+1 AP = 5+): [6, 3, 2] -> 2 wounds (Ork drops to 3/5 HP!)
+    return [5, 5, 4, 2, 6, 3, 2];
+  }
+  if ((step === 'melee_attack' || step === 'charge_warrior' || attackerId === 'tut-melee') && kind === 'counter') {
+    // Ork Choppa 3A Q4+: [5, 2, 1] -> 1 hit -> Sister D4+: [2] -> 1 wound (Sister 2/3 HP) -> Ork passes morale [5] so he charges back in R2!
+    return [5, 2, 1, 2, 5];
+  }
+  if ((step === 'shoot_in_cover' || (attackerId === 'tut-shooter' && round >= 2)) && kind === 'attack') {
+    // Battle Rifle 4A Q4+ AP(1) vs D3+ (+1 AP, -1 Cover -> 3+): hits [6, 5, 5, 4] -> 4 hits, saves [5, 4, 2, 1] -> 2 saved by Cover, 2 HP dealt!
+    return [6, 5, 5, 4, 5, 4, 2, 1];
+  }
+  return null;
+}
+
 // === src/guide.ts ===
 const GUIDE_TABS             = [
   {
@@ -8211,6 +9081,88 @@ select { width: 100%; }
   z-index: 1301;
 }
 
+/* BIG Yellow-Black "OPR dla Opornych" Tutorial CTA button */
+.btn-tutorial-cta {
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 10px;
+  border: 3px solid #090d16;
+  background: linear-gradient(135deg, #facc15 0%, #eab308 100%);
+  color: #090d16;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 2px #facc15,
+    0 8px 22px rgba(250, 204, 21, 0.35);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.btn-tutorial-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 0 0 2px #fef08a,
+    0 12px 28px rgba(250, 204, 21, 0.5);
+}
+
+/* Non-blocking top tutorial mission bar above the Canvas */
+.bootcamp-banner {
+  background: linear-gradient(90deg, #1e1b08 0%, #262006 60%, #17150a 100%);
+  border-bottom: 2px solid #facc15;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bootcamp-badge {
+  background: #facc15;
+  color: #090d16;
+  font-weight: 900;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.bootcamp-text {
+  flex: 1;
+  min-width: 240px;
+  font-size: 13px;
+  line-height: 1.42;
+  color: #fefce8;
+}
+.bootcamp-text strong {
+  color: #fde047;
+}
+.bootcamp-text code {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fef08a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+@keyframes bootcampPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.95), 0 0 16px rgba(250, 204, 21, 0.7); }
+  50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0), 0 0 26px rgba(250, 204, 21, 1); }
+}
+.bootcamp-highlight {
+  outline: 3px solid #facc15 !important;
+  border-color: #facc15 !important;
+  animation: bootcampPulse 1.15s infinite;
+}
+button.bootcamp-highlight {
+  background: linear-gradient(135deg, #facc15 0%, #eab308 100%) !important;
+  color: #090d16 !important;
+  font-weight: 900 !important;
+}
+
 @media (max-width: 900px) {
   .workspace { flex-direction: column; }
   .sidebar { width: 100%; max-width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }
@@ -8226,6 +9178,7 @@ let undoStack           = [];
 let guideOpen = false;
 let guideTab = GUIDE_TABS[0].id;
 let tourStep                = null;
+let bootcampStep                = null;
 let pendingFocusUnitId                = null;
 let gameOverModalOpen = false;
 let pendingDisembark                                                      = null;
@@ -8385,6 +9338,7 @@ function runEffectsAnimationLoop()       {
       Boolean(activeMoveAnim) ||
       activeLungeAnims.length > 0 ||
       Boolean(overlay.hitFlashUnitIds && overlay.hitFlashUnitIds.size > 0) ||
+      Boolean(overlay.bootcampHint) ||
       aliveEffects.length > 0;
     if (keepRunning) {
       effectsRafId = requestAnimationFrame(tick);
@@ -8615,6 +9569,7 @@ function pushUndo()       {
 }
 
 function saveState()       {
+  if (bootcampStep !== null) return; // Never overwrite user's real saved battle with tutorial arena
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
@@ -8796,6 +9751,11 @@ function renderSetupView()         {
                 `,
               ).join('')}
             </div>
+
+            <h3 style="margin:14px 0 6px;color:#facc15;font-size:13.5px;">4. Pierwszy raz w grze bitewnej?</h3>
+            <button class="btn-tutorial-cta" data-action="start-bootcamp">
+              🎓 OPR DLA OPORNYCH — Samouczek Krok po Kroku
+            </button>
           </div>
 
           <div style="background:#090d16;border:1px solid var(--border);border-radius:8px;padding:8px;">
@@ -9443,6 +10403,28 @@ function renderPlaySidebar()         {
   `;
 }
 
+function renderBootcampBannerHtml()         {
+  if (bootcampStep === null) return '';
+  const info = getBootcampStepInfo(bootcampStep);
+  const isDone = info.id === 'complete';
+  return `
+    <div class="bootcamp-banner">
+      <span class="bootcamp-badge">🎓 OPR DLA OPORNYCH • Krok ${info.index + 1}/${info.total}</span>
+      <div class="bootcamp-text">
+        <strong>${escapeHtml(info.title)}:</strong> ${info.body}
+      </div>
+      <div class="row" style="flex-shrink:0;">
+        ${
+          isDone
+            ? `<button class="btn btn-sm" style="background:#facc15;color:#090d16;font-weight:800;border-color:#090d16;" data-action="exit-bootcamp-play">⚔️ Przejdź do prawdziwej bitwy!</button>`
+            : `<button class="btn btn-sm" data-action="bootcamp-next" title="Przejdź ręcznie do kolejnego kroku">Pomiń →</button>`
+        }
+        <button class="btn btn-sm" data-action="exit-bootcamp">✕ Wyjdź</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderTabletopShell()         {
   const isTerrain = state.phase === 'terrain';
   const isDeploy = state.phase === 'deploy';
@@ -9498,6 +10480,7 @@ function renderTabletopShell()         {
         <button class="btn btn-sm btn-danger" data-action="go-setup">⚙️ Nowa Gra</button>
       </div>
     </header>
+    ${renderBootcampBannerHtml()}
     <div class="workspace">
       <div class="canvas-pane">
         <canvas id="tabletop-canvas" class="${state.measureMode || pendingDisembark ? 'is-measuring' : ''}"></canvas>
@@ -9882,9 +10865,13 @@ function attachGlobalDragListeners()       {
     if ((dragKind === 'unit' || dragKind === 'model') && state.selectedUnitId) {
       const unit = state.units.find((u) => u.id === state.selectedUnitId);
       if (unit && !(state.phase === 'play' && unit.side === 'ai')) {
+        const isBootcampShooterR1 =
+          bootcampStep !== null && state.round === 1 && unit.id === 'tut-shooter';
         const maxMove =
           state.phase === 'play'
-            ? getEffectiveMaxMove(unit, 'rush', state.terrains)
+            ? isBootcampShooterR1
+              ? getEffectiveMaxMove(unit, 'advance', state.terrains)
+              : getEffectiveMaxMove(unit, 'rush', state.terrains)
             : undefined;
         moveUnitOrModel(
           unit,
@@ -10074,11 +11061,63 @@ function handleAction(action        , el             )       {
       return;
     }
     case 'go-setup': {
-      state.phase = 'setup';
-      state.gameOver = false;
+      const wasBootcamp = bootcampStep !== null || state.tableWidth === 32;
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      overlay.bootcampMode = false;
+      setScriptedD6Rolls(null);
+      if (wasBootcamp) {
+        state = createInitialState('skirmish');
+      } else {
+        state.phase = 'setup';
+        state.gameOver = false;
+      }
       gameOverModalOpen = false;
       tourStep = null;
       guideOpen = false;
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'start-bootcamp': {
+      guideOpen = false;
+      tourStep = null;
+      gameOverModalOpen = false;
+      lastLogCollapsed = false;
+      undoStack = [];
+      state = createBootcampState();
+      bootcampStep = 0;
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      overlay.aiPath = [];
+      overlay.effects = [];
+      renderApp();
+      return;
+    }
+    case 'bootcamp-next': {
+      if (bootcampStep !== null) {
+        bootcampStep = Math.min(13, bootcampStep + 1);
+        renderApp();
+      }
+      return;
+    }
+    case 'exit-bootcamp': {
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      setScriptedD6Rolls(null);
+      state = createInitialState('skirmish');
+      saveState();
+      renderApp();
+      return;
+    }
+    case 'exit-bootcamp-play': {
+      bootcampStep = null;
+      overlay.bootcampHint = null;
+      setScriptedD6Rolls(null);
+      state = createInitialState('skirmish');
+      buildUnitsFromRosters();
+      state.phase = 'deploy';
       saveState();
       renderApp();
       return;
@@ -10496,6 +11535,9 @@ function handleAction(action        , el             )       {
         u.pendingMelee = undefined;
         u.fatigued = true;
         if (defender && defender.activity !== 'destroyed') {
+          if (bootcampStep !== null) {
+            setScriptedD6Rolls(getBootcampScriptedRolls(bootcampStep, 'counter', u.id, state.round));
+          }
           const counter = resolveMeleeCounterAttack(defender, u, state.terrains);
           const defenderWounds = counter?.woundsDealt ?? 0;
           if (counter) {
@@ -10516,6 +11558,7 @@ function handleAction(action        , el             )       {
             if (counterAnim) counterAnim.shaken = u.morale === 'shaken';
             addLog(u.side, mRes.summary);
           }
+          setScriptedD6Rolls(null);
         }
         // OPR v3.6: if defender was destroyed/routed and attacker survived -> 3" Consolidate move!
         if ((!defender || defender.activity === 'destroyed') && u.activity !== 'destroyed') {
@@ -10577,7 +11620,11 @@ function handleAction(action        , el             )       {
       if (!canUnitUseWeapon(attacker, weapon, state.terrains).ok) return;
       pushUndo();
       const plan = buildAttackPlan(attacker, target, weapon, state.terrains, state.units);
+      if (bootcampStep !== null) {
+        setScriptedD6Rolls(getBootcampScriptedRolls(bootcampStep, 'attack', attacker.id, state.round));
+      }
       const res = resolveAutoAttack(plan, target);
+      setScriptedD6Rolls(null);
       const isMelee = weapon.range === 0;
       const isAssault = isAssaultWeapon(weapon);
       attacker.hasAttacked = true;
@@ -10779,7 +11826,25 @@ function handleAction(action        , el             )       {
         preAiPositions.set(u.id, mm);
       }
 
-      const result = runAiActivation(state);
+      let bootcampCounterKill                                                                        ;
+      const result =
+        bootcampStep !== null
+          ? (() => {
+              const bRes = runBootcampAiActivation(state);
+              if (!bRes) return null;
+              bootcampCounterKill = bRes.counterKill;
+              return {
+                unitId: bRes.unitId,
+                targetId: bRes.targetId,
+                action: (bRes.action ?? (bRes.targetId ? 'hold' : 'rush'))                              ,
+                movedPath: bRes.movedPath,
+                summary: bRes.summary,
+                needsManualRoll: false,
+                attackPlan: bRes.weapon ? { weapon: bRes.weapon, deadly: 0 } : undefined,
+                autoResolution: bRes.targetId ? { woundsAfterRegen: 0 } : undefined,
+              };
+            })()
+          : runAiActivation(state);
       if (result) {
         overlay.aiPath = result.movedPath;
         const details =
@@ -10847,6 +11912,13 @@ function handleAction(action        , el             )       {
               aiTarget.morale === 'shaken',
               result.attackPlan?.weapon,
             );
+            if (bootcampCounterKill) {
+              const defU = state.units.find((u) => u.id === bootcampCounterKill?.defenderId);
+              const atkU = state.units.find((u) => u.id === bootcampCounterKill?.attackerId);
+              if (defU && atkU) {
+                spawnCombatEffects(defU, atkU, true, bootcampCounterKill.wounds, false, defU.weapons[1], 360);
+              }
+            }
           };
 
           if (movedDist > 0.35 && animModels.length > 0) {
@@ -10873,6 +11945,13 @@ function handleAction(action        , el             )       {
                 result.attackPlan?.weapon,
                 220,
               );
+              if (bootcampCounterKill) {
+                const defU = state.units.find((u) => u.id === bootcampCounterKill?.defenderId);
+                const atkU = state.units.find((u) => u.id === bootcampCounterKill?.attackerId);
+                if (defU && atkU) {
+                  spawnCombatEffects(defU, atkU, true, bootcampCounterKill.wounds, false, defU.weapons[1], 560);
+                }
+              }
             }
           }
         }
@@ -11094,7 +12173,84 @@ function renderGameOverModalHtml()         {
   `;
 }
 
+function syncBootcampBeforeRender()       {
+  if (bootcampStep === null) {
+    overlay.bootcampHint = null;
+    overlay.bootcampMode = false;
+    return;
+  }
+  overlay.bootcampMode = true;
+  bootcampStep = evaluateBootcampStep(state, bootcampStep);
+  const info = getBootcampStepInfo(bootcampStep);
+  // In melee step, auto-select Power Sword when Protector Sister is selected so beginner swings the sword!
+  if (info.id === 'melee_attack' && state.selectedUnitId === 'tut-melee') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee && !melee.hasAttacked) {
+      state.selectedWeaponId = 'tut-w-sword';
+    }
+  }
+  overlay.bootcampHint = getBootcampCanvasHint(state, bootcampStep);
+  if (overlay.bootcampHint) {
+    runEffectsAnimationLoop();
+  }
+}
+
+function applyBootcampHighlights()       {
+  if (bootcampStep === null) return;
+  const info = getBootcampStepInfo(bootcampStep);
+  let actionToHighlight = info.highlightAction;
+  let highlightWeaponDropdown = false;
+  if (info.id === 'melee_attack') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-warrior') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (info.id === 'finish_slow_r2') {
+    const melee = state.units.find((u) => u.id === 'tut-melee');
+    if (melee?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-slow') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (info.id === 'shoot_scout') {
+    if (state.targetUnitId !== 'tut-orc-scout') actionToHighlight = undefined;
+    else highlightWeaponDropdown = true;
+  }
+  if (info.id === 'shoot_in_cover') {
+    const shooter = state.units.find((u) => u.id === 'tut-shooter');
+    if (shooter?.hasAttacked) {
+      actionToHighlight = 'finish-unit-activation';
+    } else if (state.targetUnitId !== 'tut-orc-slow') {
+      actionToHighlight = undefined;
+    } else {
+      highlightWeaponDropdown = true;
+    }
+  }
+  if (highlightWeaponDropdown) {
+    const ws = document.getElementById('weapon-select');
+    if (ws) ws.classList.add('bootcamp-highlight');
+  }
+  if (actionToHighlight) {
+    document
+      .querySelectorAll(`[data-action="${actionToHighlight}"]`)
+      .forEach((btn) => btn.classList.add('bootcamp-highlight'));
+  }
+  if (info.highlightSelector) {
+    const el = document.querySelector(info.highlightSelector);
+    if (el) el.classList.add('bootcamp-highlight');
+  }
+}
+
 function renderApp()       {
+  syncBootcampBeforeRender();
   const root = document.getElementById('app');
   if (!root) return;
   const baseHtml = state.phase === 'setup' ? renderSetupView() : renderTabletopShell();
@@ -11103,6 +12259,7 @@ function renderApp()       {
   const gameOverHtml =
     state.phase === 'play' && state.gameOver && gameOverModalOpen ? renderGameOverModalHtml() : '';
   root.innerHTML = baseHtml + guideHtml + tourHtml + gameOverHtml;
+  applyBootcampHighlights();
 
   const weaponSelect = document.getElementById('weapon-select')                            ;
   if (weaponSelect) {

@@ -15,10 +15,20 @@ export interface AttackResolution {
   summary: string;
 }
 
+let scriptedD6Queue: number[] | null = null;
+
+export function setScriptedD6Rolls(rolls: number[] | null): void {
+  scriptedD6Queue = rolls && rolls.length > 0 ? [...rolls] : null;
+}
+
 export function rollD6(count: number, rng: () => number = Math.random): number[] {
   const rolls: number[] = [];
   for (let i = 0; i < count; i++) {
-    rolls.push(1 + Math.floor(rng() * 6));
+    if (scriptedD6Queue && scriptedD6Queue.length > 0) {
+      rolls.push(scriptedD6Queue.shift()!);
+    } else {
+      rolls.push(1 + Math.floor(rng() * 6));
+    }
   }
   return rolls;
 }

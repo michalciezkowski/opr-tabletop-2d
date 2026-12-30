@@ -20,6 +20,7 @@ const moduleOrder = [
   'src/sprites.ts',
   'src/canvas.ts',
   'src/sfx.ts',
+  'src/bootcamp.ts',
   'src/guide.ts',
   'src/styles.ts',
   'src/main.ts',

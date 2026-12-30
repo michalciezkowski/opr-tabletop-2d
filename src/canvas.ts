@@ -44,6 +44,14 @@ export interface VisualEffect {
   durationMs: number;
 }
 
+export interface BootcampOverlayHint {
+  point: Vec2;
+  radiusIn: number;
+  color: string;
+  label: string;
+  kind: 'click_unit' | 'move_here' | 'click_enemy';
+}
+
 export interface CanvasOverlayState {
   measureStart: Vec2 | null;
   measureEnd: Vec2 | null;
@@ -53,6 +61,8 @@ export interface CanvasOverlayState {
   effects?: VisualEffect[];
   modelRenderOverrides?: Map<string, Vec2>;
   hitFlashUnitIds?: Map<string, number>;
+  bootcampHint?: BootcampOverlayHint | null;
+  bootcampMode?: boolean;
 }
 
 export function computeViewport(
@@ -1192,20 +1202,47 @@ export function renderTabletopCanvas(
       const rushIn = getEffectiveMaxMove(selectedUnit, 'rush', state.terrains);
 
       ctx.save();
-      ctx.setLineDash([6, 5]);
+      const tutRings = Boolean(overlay.bootcampMode);
+      const drawRingPill = (px: number, py: number, text: string, strokeColor: string) => {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.font = '800 11px system-ui, sans-serif';
+        const pw = ctx.measureText(text).width + 14;
+        const ph = 20;
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+        ctx.beginPath();
+        ctx.roundRect(px - pw / 2, py - ph / 2, pw, ph, 999);
+        ctx.fill();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, px, py + 0.5);
+        ctx.restore();
+      };
+
+      ctx.setLineDash(tutRings ? [8, 4] : [6, 5]);
       // Advance ring
       ctx.beginPath();
       ctx.ellipse(ap.x, ap.y, advIn * vp.scale, advIn * vp.scaleY, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = tutRings ? 'rgba(74, 222, 128, 0.92)' : 'rgba(74, 222, 128, 0.55)';
+      ctx.lineWidth = tutRings ? 2.6 : 1.5;
       ctx.stroke();
+      if (tutRings) {
+        drawRingPill(ap.x, ap.y - advIn * vp.scaleY, `🟢 ${advIn}" Advance (Ruch + Strzał)`, '#4ade80');
+      }
 
       // Rush/Charge ring
       ctx.beginPath();
       ctx.ellipse(ap.x, ap.y, rushIn * vp.scale, rushIn * vp.scaleY, 0, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = tutRings ? 'rgba(251, 146, 60, 0.88)' : 'rgba(251, 146, 60, 0.45)';
+      ctx.lineWidth = tutRings ? 2.4 : 1.25;
       ctx.stroke();
+      if (tutRings) {
+        drawRingPill(ap.x, ap.y - rushIn * vp.scaleY, `🟠 ${rushIn}" Rush / Szarża`, '#fb923c');
+      }
 
       // Selected weapon range ring from current centroid
       const selectedWeapon =
@@ -1223,9 +1260,17 @@ export function renderTabletopCanvas(
           0,
           Math.PI * 2,
         );
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
-        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = tutRings ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = tutRings ? 2.4 : 1.3;
         ctx.stroke();
+        if (tutRings) {
+          drawRingPill(
+            curCenter.x,
+            curCenter.y - selectedWeapon.range * vp.scaleY + 14,
+            `🔵 ${selectedWeapon.range}" Zasięg: ${selectedWeapon.name}`,
+            '#38bdf8',
+          );
+        }
       }
       ctx.setLineDash([]);
       ctx.restore();
@@ -1683,6 +1728,52 @@ export function renderTabletopCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, mx, my);
+    ctx.restore();
+  }
+
+  // Pulsing "OPR dla Opornych" Bootcamp target ring & callout directly on Canvas
+  if (overlay.bootcampHint) {
+    const hint = overlay.bootcampHint;
+    const hp = worldToScreen(hint.point, vp);
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0065);
+    const rx = Math.max(16, hint.radiusIn * vp.scale) * (0.94 + pulse * 0.16);
+    const ry = Math.max(12, hint.radiusIn * vp.scaleY) * (0.94 + pulse * 0.16);
+
+    ctx.save();
+    // Soft glowing fill
+    ctx.beginPath();
+    ctx.ellipse(hp.x, hp.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle =
+      hint.kind === 'move_here'
+        ? 'rgba(74, 222, 128, 0.22)'
+        : hint.kind === 'click_enemy'
+          ? 'rgba(248, 113, 113, 0.2)'
+          : 'rgba(250, 204, 21, 0.22)';
+    ctx.fill();
+
+    // Bold pulsing ring
+    ctx.strokeStyle = hint.color;
+    ctx.lineWidth = 3;
+    ctx.setLineDash(hint.kind === 'move_here' ? [7, 5] : []);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Floating callout pill above the target
+    const pillY = hp.y - ry - (vp.is25d ? 26 : 16) - pulse * 5;
+    ctx.font = '800 12px system-ui, sans-serif';
+    const tw = ctx.measureText(hint.label).width + 18;
+    const th = 24;
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.roundRect(hp.x - tw / 2, pillY - th / 2, tw, th, 999);
+    ctx.fill();
+    ctx.strokeStyle = hint.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fefce8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hint.label, hp.x, pillY + 0.5);
     ctx.restore();
   }
 

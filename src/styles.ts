@@ -378,6 +378,88 @@ select { width: 100%; }
   z-index: 1301;
 }
 
+/* BIG Yellow-Black "OPR dla Opornych" Tutorial CTA button */
+.btn-tutorial-cta {
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 10px;
+  border: 3px solid #090d16;
+  background: linear-gradient(135deg, #facc15 0%, #eab308 100%);
+  color: #090d16;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 2px #facc15,
+    0 8px 22px rgba(250, 204, 21, 0.35);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.btn-tutorial-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 0 0 2px #fef08a,
+    0 12px 28px rgba(250, 204, 21, 0.5);
+}
+
+/* Non-blocking top tutorial mission bar above the Canvas */
+.bootcamp-banner {
+  background: linear-gradient(90deg, #1e1b08 0%, #262006 60%, #17150a 100%);
+  border-bottom: 2px solid #facc15;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bootcamp-badge {
+  background: #facc15;
+  color: #090d16;
+  font-weight: 900;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.bootcamp-text {
+  flex: 1;
+  min-width: 240px;
+  font-size: 13px;
+  line-height: 1.42;
+  color: #fefce8;
+}
+.bootcamp-text strong {
+  color: #fde047;
+}
+.bootcamp-text code {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fef08a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+@keyframes bootcampPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.95), 0 0 16px rgba(250, 204, 21, 0.7); }
+  50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0), 0 0 26px rgba(250, 204, 21, 1); }
+}
+.bootcamp-highlight {
+  outline: 3px solid #facc15 !important;
+  border-color: #facc15 !important;
+  animation: bootcampPulse 1.15s infinite;
+}
+button.bootcamp-highlight {
+  background: linear-gradient(135deg, #facc15 0%, #eab308 100%) !important;
+  color: #090d16 !important;
+  font-weight: 900 !important;
+}
+
 @media (max-width: 900px) {
   .workspace { flex-direction: column; }
   .sidebar { width: 100%; max-width: 100%; height: 46vh; border-left: none; border-top: 1px solid var(--border); }
