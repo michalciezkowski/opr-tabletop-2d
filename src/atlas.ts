@@ -161,6 +161,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'dynasty_fighter',
   'dynasty_titan',
   'dynasty_mech',
+  // 3A: Human Inquisition — Inquisitor, Enforcers, Psyker, Crusaders, Assassins & Troopers
+  'inq_lord',
+  'inq_enforcer',
+  'inq_psyker',
+  'inq_crusader',
+  'inq_acolyte',
+  'inq_sniper',
+  'inq_assassin',
+  'inq_trooper',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

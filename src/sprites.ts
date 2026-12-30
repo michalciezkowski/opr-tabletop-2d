@@ -114,7 +114,15 @@ export type MiniatureSpriteKey =
   | 'dynasty_drones'
   | 'dynasty_fighter'
   | 'dynasty_titan'
-  | 'dynasty_mech';
+  | 'dynasty_mech'
+  | 'inq_lord'
+  | 'inq_enforcer'
+  | 'inq_psyker'
+  | 'inq_crusader'
+  | 'inq_acolyte'
+  | 'inq_sniper'
+  | 'inq_assassin'
+  | 'inq_trooper';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -325,6 +333,24 @@ export function classifyMiniatureSpriteKey(
     return 'dynasty_warrior';
   }
 
+  // Faction-specific sprites: Human Inquisition (Inquisitors, Enforcers, Assassins & Retinue)
+  const isInquisition =
+    /\b(inquisit\w*|enforcers?|arbites|crusaders?|acolytes?|henchm[ae]n|vindicare|callidus|eversor|culexus|death ?cult|mystics?|daemonhost|witch ?hunter|daemon ?hunter|xenos ?hunter|breachers?)\b/i.test(n);
+  if (isInquisition) {
+    if (isTank) return 'tank';
+    if (isWalker) return 'walker';
+    if (/\b(psykers?|mystics?|daemonhost|sanctioned|caster)\b/i.test(n) || unitHasRule(unit, /\bCaster\s*\(/i)) {
+      return 'inq_psyker';
+    }
+    if (/\b(snipers?|vindicare|marksmen)\b/i.test(n)) return 'inq_sniper';
+    if (/\b(assassins?|callidus|eversor|culexus|death ?cult)\b/i.test(n)) return 'inq_assassin';
+    if (/\b(crusaders?|paladins?|templar|zealot)\b/i.test(n)) return 'inq_crusader';
+    if (/\b(enforcers?|arbites|riot|subjugator)\b/i.test(n)) return 'inq_enforcer';
+    if (/\b(acolytes?|henchm[ae]n|retinue|agents?)\b/i.test(n)) return 'inq_acolyte';
+    if (isHero || /\b(inquisitor|lord|interrogator|master)\b/i.test(n)) return 'inq_lord';
+    return 'inq_trooper';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -415,7 +441,8 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_jetbike' ||
     key === 'dynasty_winged' ||
     key === 'dynasty_drones' ||
-    key === 'dynasty_fighter';
+    key === 'dynasty_fighter' ||
+    key === 'inq_psyker';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -528,7 +555,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord'
         ? 2.75
         : isVehicle
           ? 2.25
