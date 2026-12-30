@@ -840,6 +840,7 @@ export function resolveAutoAttack(
   const impactDefTarget = clampTarget(target.defense);
   const heavyImpactDefTarget = clampTarget(target.defense + 1);
 
+  let shredBonusWounds = 0;
   const evalSave = (raw: number, defTarget: number): number => {
     let roll = raw;
     if (plan.rerollDefense4to6 && roll >= 4 && roll >= defTarget) {
@@ -848,7 +849,10 @@ export function resolveAutoAttack(
       roll = rollD6(1, rng)[0];
     }
     let w = roll < defTarget ? 1 : 0;
-    if (plan.shred && roll === 1) w += 1;
+    if (plan.shred && roll === 1) {
+      w += 1;
+      shredBonusWounds += 1;
+    }
     return w;
   };
 
@@ -911,6 +915,7 @@ export function resolveAutoAttack(
         : 'brak obrażeń';
 
   const bonusHitNote = bonusHitsFromSix > 0 ? ` (w tym +${bonusHitsFromSix} z 6+)` : '';
+  const shredNote = shredBonusWounds > 0 ? ` (w tym +${shredBonusWounds} ze Shred)` : '';
   const impactLabel = `${plan.heavyImpact ? 'Heavy Impact' : 'Impact'}(${plan.impact})`;
   const impactDef = plan.heavyImpact ? heavyImpactDefTarget : impactDefTarget;
   const impactNote =
@@ -922,7 +927,7 @@ export function resolveAutoAttack(
       ? `${plan.weaponName}: ${plan.impact} kości (2+) → ${totalImpactHits} trafień → ${impactFailedSaves} nieudanych obron [D${impactDef}+]${
           plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
         } → ${damageTail}.`
-      : `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${weaponHits} trafień${bonusHitNote} → ${weaponFailedSaves} nieudanych obron [${defExplain}]${impactNote}${
+      : `${plan.weaponName}: ${plan.totalAttacks} kości (${plan.hitTarget}+) → ${weaponHits} trafień${bonusHitNote} → ${weaponFailedSaves} nieudanych obron${shredNote} [${defExplain}]${impactNote}${
           plan.targetRegeneration ? ` → po Regen: ${finalWounds} ran` : ''
         } → ${damageTail}.`;
 

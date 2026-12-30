@@ -293,6 +293,14 @@ function runEffectsAnimationLoop(): void {
       if (overlay.hitFlashUnitIds.size === 0) overlay.hitFlashUnitIds = undefined;
     }
 
+    // 3b) Dying models animation cleanup (topple & bleed / vehicle explosion)
+    if (overlay.dyingModels) {
+      for (const [mid, d] of overlay.dyingModels.entries()) {
+        if (now - d.startedAt >= d.durationMs) overlay.dyingModels.delete(mid);
+      }
+      if (overlay.dyingModels.size === 0) overlay.dyingModels = undefined;
+    }
+
     // 4) Weapon VFX & floaters cleanup
     const list = overlay.effects ?? [];
     const aliveEffects = list.filter((ef) => now - ef.createdAt < ef.durationMs);
@@ -305,6 +313,7 @@ function runEffectsAnimationLoop(): void {
       Boolean(activeMoveAnim) ||
       activeLungeAnims.length > 0 ||
       Boolean(overlay.hitFlashUnitIds && overlay.hitFlashUnitIds.size > 0) ||
+      Boolean(overlay.dyingModels && overlay.dyingModels.size > 0) ||
       Boolean(overlay.bootcampHint) ||
       aliveEffects.length > 0;
     if (keepRunning) {
@@ -2596,6 +2605,20 @@ function handleAction(action: string, el: HTMLElement): void {
       );
       evacuateDestroyedTransports();
       saveState();
+      // Sync death animation start to AFTER AI's smooth walk + projectile impact so the model stays standing until struck!
+      if (result) {
+        const preUnit = state.units.find((u) => u.id === result.unitId);
+        const preMap = preUnit ? preAiPositions.get(preUnit.id) : undefined;
+        let aiMoveDist = 0;
+        if (preUnit && preMap) {
+          for (const m of preUnit.models) {
+            const p0 = preMap.get(m.id);
+            if (p0) aiMoveDist = Math.max(aiMoveDist, Math.hypot(m.x - p0.x, m.y - p0.y));
+          }
+        }
+        const moveMs = aiMoveDist > 0.25 ? Math.min(820, Math.max(420, aiMoveDist * 55)) : 120;
+        nextDeathAnimDelayMs = moveMs + 280;
+      }
       renderApp();
       return;
     }
@@ -2845,6 +2868,7 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       evacuateDestroyedTransports();
       saveState();
+      nextDeathAnimDelayMs = 240;
       renderApp();
       spawnCombatEffects(attacker, target, isMelee, woundsDealtNow, targetBecameShaken, weapon);
       return;
@@ -2967,6 +2991,7 @@ function handleAction(action: string, el: HTMLElement): void {
         `${attacker.name} → ${target.name}: ${res.summary}${res.moraleTestNeeded ? ' ⚠️ Wymagany Test Morale!' : ''}`,
       );
       saveState();
+      nextDeathAnimDelayMs = 240;
       renderApp();
       spawnCombatEffects(
         attacker,
@@ -3029,6 +3054,20 @@ function handleAction(action: string, el: HTMLElement): void {
       }
       evacuateDestroyedTransports();
       saveState();
+      // Sync death animation start to AFTER AI's smooth walk + projectile impact so the model stays standing until struck!
+      if (result) {
+        const preUnit = state.units.find((u) => u.id === result.unitId);
+        const preMap = preUnit ? preAiPositions.get(preUnit.id) : undefined;
+        let aiMoveDist = 0;
+        if (preUnit && preMap) {
+          for (const m of preUnit.models) {
+            const p0 = preMap.get(m.id);
+            if (p0) aiMoveDist = Math.max(aiMoveDist, Math.hypot(m.x - p0.x, m.y - p0.y));
+          }
+        }
+        const moveMs = aiMoveDist > 0.25 ? Math.min(820, Math.max(420, aiMoveDist * 55)) : 120;
+        nextDeathAnimDelayMs = moveMs + 280;
+      }
       renderApp();
 
       if (result) {
@@ -3434,6 +3473,16 @@ function applyBootcampHighlights(): void {
 }
 
 const prevObjectiveOwners = new Map<number, string>();
+const prevAliveModelIds = new Set<string>();
+let prevAliveTrackedPhase: string | null = null;
+let nextDeathAnimDelayMs = 0;
+
+function resetDeathTracking(): void {
+  prevAliveModelIds.clear();
+  prevAliveTrackedPhase = null;
+  nextDeathAnimDelayMs = 0;
+  overlay.dyingModels = undefined;
+}
 
 function renderApp(): void {
   syncBootcampBeforeRender();
@@ -3447,8 +3496,49 @@ function renderApp(): void {
       prevObjectiveOwners.set(o.id, o.owner);
     }
     if (capturedBy) playObjectiveCaptureSfx(capturedBy === 'player');
+
+    // Auto-detect newly fallen models (works for player attacks, AI turns, counter-attacks, Dangerous Terrain & Routed!)
+    const nowMs = performance.now();
+    const deathDelay = nextDeathAnimDelayMs;
+    nextDeathAnimDelayMs = 0;
+    let anyNewDeath = false;
+    let anyVehicleDeath = false;
+    if (prevAliveTrackedPhase === 'play') {
+      for (const u of state.units) {
+        if (u.embarkedInId) continue;
+        const isVeh =
+          u.transportCapacity !== null ||
+          /\b(tank|apc|walker|truck|buggy|speeder|gunship|fighter|drop ?pod|crawler|dreadnought|battlesuit|mech)\b/i.test(
+            u.name,
+          );
+        for (const m of u.models) {
+          if (!m.alive && prevAliveModelIds.has(m.id)) {
+            if (!overlay.dyingModels) overlay.dyingModels = new Map();
+            if (!overlay.dyingModels.has(m.id)) {
+              overlay.dyingModels.set(m.id, { startedAt: nowMs + deathDelay, durationMs: 1450 });
+              anyNewDeath = true;
+              if (isVeh) anyVehicleDeath = true;
+            }
+          }
+        }
+      }
+    }
+    prevAliveModelIds.clear();
+    for (const u of state.units) {
+      if (u.embarkedInId) continue;
+      for (const m of u.models) {
+        if (m.alive) prevAliveModelIds.add(m.id);
+      }
+    }
+    prevAliveTrackedPhase = 'play';
+    if (anyVehicleDeath) {
+      if (deathDelay > 0) setTimeout(() => playExplosionSfx(), deathDelay);
+      else playExplosionSfx();
+    }
+    if (anyNewDeath) runEffectsAnimationLoop();
   } else {
     prevObjectiveOwners.clear();
+    resetDeathTracking();
   }
   const root = document.getElementById('app');
   if (!root) return;

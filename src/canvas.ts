@@ -61,6 +61,7 @@ export interface CanvasOverlayState {
   effects?: VisualEffect[];
   modelRenderOverrides?: Map<string, Vec2>;
   hitFlashUnitIds?: Map<string, number>;
+  dyingModels?: Map<string, { startedAt: number; durationMs: number }>;
   bootcampHint?: BootcampOverlayHint | null;
   bootcampMode?: boolean;
 }
@@ -1723,17 +1724,31 @@ export function renderTabletopCanvas(
   };
 
   // Persistent battlefield aftermath: blood splatters (organic) & scorch/oil craters (vehicles) where models fell
-  const drawFallenDecal = (unit: TabletopUnit, m: ModelToken) => {
-    const sp = worldToScreen({ x: m.x, y: m.y }, vp);
-    const rx = Math.max(7, m.radius * vp.scale);
-    const ry = rx * vp.yScale;
+  const isVehicleUnit = (unit: TabletopUnit): boolean =>
+    unit.transportCapacity !== null ||
+    /\b(tank|apc|walker|truck|buggy|speeder|gunship|fighter|drop ?pod|crawler|dreadnought|battlesuit|mech)\b/i.test(
+      unit.name,
+    );
 
-    // Deterministic PRNG from model id so splatters never jitter between frames
+  const hashModelId = (id: string): number => {
     let h = 2166136261;
-    for (let i = 0; i < m.id.length; i++) {
-      h ^= m.id.charCodeAt(i);
+    for (let i = 0; i < id.length; i++) {
+      h ^= id.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
+    return h;
+  };
+
+  const yRatio = vp.scaleY / Math.max(0.001, vp.scale);
+
+  const drawFallenDecal = (unit: TabletopUnit, m: ModelToken, alphaScale = 1) => {
+    if (alphaScale <= 0.01) return;
+    const sp = worldToScreen({ x: m.x, y: m.y }, vp);
+    const rx = Math.max(7, m.radius * vp.scale);
+    const ry = rx * yRatio;
+
+    // Deterministic PRNG from model id so splatters never jitter between frames
+    let h = hashModelId(m.id);
     const nextRand = () => {
       h ^= h << 13;
       h ^= h >>> 17;
@@ -1741,13 +1756,10 @@ export function renderTabletopCanvas(
       return ((h >>> 0) % 1000) / 1000;
     };
 
-    const isVehicle =
-      unit.transportCapacity !== null ||
-      /\b(tank|apc|walker|truck|buggy|speeder|gunship|fighter|drop ?pod|crawler|dreadnought|battlesuit|mech)\b/i.test(
-        unit.name,
-      );
+    const isVehicle = isVehicleUnit(unit);
 
     ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alphaScale));
     if (isVehicle) {
       // Scorch mark + oil spill + subtle glowing embers for destroyed vehicles/walkers
       ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
@@ -1763,9 +1775,9 @@ export function renderTabletopCanvas(
         ctx.beginPath();
         ctx.ellipse(
           sp.x + Math.cos(ang) * dist,
-          sp.y + Math.sin(ang) * dist * vp.yScale,
+          sp.y + Math.sin(ang) * dist * yRatio,
           rSub,
-          rSub * vp.yScale,
+          rSub * yRatio,
           ang,
           0,
           Math.PI * 2,
@@ -1779,7 +1791,7 @@ export function renderTabletopCanvas(
         const er = Math.max(1.2, rx * (0.07 + nextRand() * 0.08));
         ctx.fillStyle = i < 2 ? 'rgba(251, 146, 60, 0.75)' : 'rgba(239, 68, 68, 0.6)';
         ctx.beginPath();
-        ctx.arc(sp.x + Math.cos(ang) * dist, sp.y + Math.sin(ang) * dist * vp.yScale, er, 0, Math.PI * 2);
+        ctx.arc(sp.x + Math.cos(ang) * dist, sp.y + Math.sin(ang) * dist * yRatio, er, 0, Math.PI * 2);
         ctx.fill();
       }
     } else {
@@ -1795,7 +1807,7 @@ export function renderTabletopCanvas(
         ctx.beginPath();
         ctx.ellipse(
           sp.x + Math.cos(ang) * dist,
-          sp.y + Math.sin(ang) * dist * vp.yScale,
+          sp.y + Math.sin(ang) * dist * yRatio,
           lobeW,
           lobeH,
           ang * 0.3,
@@ -1820,9 +1832,9 @@ export function renderTabletopCanvas(
         ctx.beginPath();
         ctx.ellipse(
           sp.x + Math.cos(ang) * dist,
-          sp.y + Math.sin(ang) * dist * vp.yScale,
+          sp.y + Math.sin(ang) * dist * yRatio,
           dr * (1.1 + nextRand() * 0.5),
-          dr * vp.yScale,
+          dr * yRatio,
           ang,
           0,
           Math.PI * 2,
@@ -1838,19 +1850,273 @@ export function renderTabletopCanvas(
     ctx.restore();
   };
 
+  const drawDyingModel = (unit: TabletopUnit, m: ModelToken, progress: number) => {
+    const p = Math.max(0, Math.min(1, progress));
+    const mp = worldToScreen({ x: m.x, y: m.y }, vp);
+    const rx = Math.max(7, m.radius * vp.scale);
+    const ry = rx * yRatio;
+    const baseDepth = vp.is25d ? Math.max(3, Math.min(7, rx * 0.28)) : 0;
+    const topY = mp.y - baseDepth;
+
+    let h = hashModelId(m.id);
+    const nextRand = () => {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      return ((h >>> 0) % 1000) / 1000;
+    };
+
+    const isVehicle = isVehicleUnit(unit);
+    const fallDir = nextRand() < 0.5 ? -1 : 1;
+
+    // While waiting for projectile/AI move impact (progress < 0), render model standing normally so it falls ON impact!
+    if (progress < 0) {
+      ctx.save();
+      const baseFill = unit.side === 'player' ? '#2563eb' : '#dc2626';
+      ctx.beginPath();
+      ctx.ellipse(mp.x, topY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = baseFill;
+      ctx.fill();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      if (vp.is25d) {
+        drawStandeeMiniature25d(ctx, unit, m, mp.x, topY, rx, ry, triggerRedrawOnLoad);
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m.label, mp.x, topY);
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.save();
+    if (isVehicle) {
+      // VEHICLE / WALKER EXPLOSION (1.45s): violent shake -> tilting chassis + multi-stage fireball + rising smoke + debris sparks -> fade into crater
+      const bodyFade = p < 0.58 ? 1 : Math.max(0, 1 - (p - 0.58) / 0.36);
+      if (bodyFade > 0.02) {
+        const shakeAmp = p < 0.35 ? (1 - p / 0.35) * 5.2 : 0;
+        const jx = (Math.sin(p * 85) * 0.7 + Math.cos(p * 53) * 0.3) * shakeAmp;
+        const jy = Math.cos(p * 71) * shakeAmp * 0.6;
+        const tilt = fallDir * Math.min(1, Math.max(0, (p - 0.14) / 0.45)) * 0.42;
+
+        ctx.save();
+        ctx.globalAlpha = bodyFade;
+        ctx.translate(mp.x + jx, topY + jy);
+        ctx.rotate(tilt);
+        if (vp.is25d) {
+          drawStandeeMiniature25d(ctx, unit, m, 0, 0, rx, ry, triggerRedrawOnLoad);
+        } else {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fillStyle = unit.side === 'player' ? '#1e3a5f' : '#7f1d1d';
+          ctx.fill();
+        }
+        const flashA = p < 0.28 ? 0.85 * (1 - p / 0.28) : 0;
+        if (flashA > 0.02) {
+          ctx.fillStyle = `rgba(255, 237, 213, ${flashA.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, vp.is25d ? -rx * 0.7 : 0, rx * 1.2, rx * 1.0, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Shockwave ring (0.10 -> 0.62)
+      if (p >= 0.1 && p <= 0.64) {
+        const rp = (p - 0.1) / 0.54;
+        ctx.strokeStyle = `rgba(251, 146, 60, ${((1 - rp) * 0.95).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2, (1 - rp) * 5);
+        ctx.beginPath();
+        ctx.ellipse(mp.x, mp.y, rx * (0.65 + rp * 2.3), ry * (0.65 + rp * 2.3), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Expanding multi-layer fireball (0.08 -> 0.76)
+      if (p >= 0.08 && p <= 0.76) {
+        const fp = (p - 0.08) / 0.68;
+        const grow = fp < 0.35 ? fp / 0.35 : 1 - (fp - 0.35) / 0.65;
+        const fireR = rx * (0.55 + Math.sin(fp * Math.PI) * 1.5);
+        const cy = topY - rx * (0.45 + fp * 0.45);
+        const grad = ctx.createRadialGradient(mp.x, cy, fireR * 0.1, mp.x, cy, Math.max(4, fireR));
+        grad.addColorStop(0, `rgba(254, 249, 195, ${(grow * 0.98).toFixed(3)})`);
+        grad.addColorStop(0.42, `rgba(251, 146, 60, ${(grow * 0.92).toFixed(3)})`);
+        grad.addColorStop(0.78, `rgba(220, 38, 38, ${(grow * 0.72).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(127, 29, 29, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(mp.x, cy, fireR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Rising dark smoke puffs (0.20 -> 1.00)
+      if (p >= 0.2) {
+        const sp2 = (p - 0.2) / 0.8;
+        for (let i = 0; i < 6; i++) {
+          const ang = nextRand() * Math.PI * 2;
+          const spread = (0.25 + nextRand() * 0.7) * rx;
+          const lift = sp2 * rx * (1.3 + nextRand() * 1.15);
+          const puffR = rx * (0.36 + sp2 * (0.5 + nextRand() * 0.32));
+          const alpha = Math.sin(sp2 * Math.PI) * 0.68;
+          ctx.fillStyle = i % 2 === 0 ? `rgba(24, 24, 27, ${alpha.toFixed(3)})` : `rgba(63, 63, 70, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(mp.x + Math.cos(ang) * spread * (0.5 + sp2 * 0.7), topY - rx * 0.35 - lift, puffR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Flying fiery debris sparks (0.12 -> 0.88)
+      if (p >= 0.12 && p <= 0.88) {
+        const dp = (p - 0.12) / 0.76;
+        for (let i = 0; i < 10; i++) {
+          const ang = nextRand() * Math.PI * 2;
+          const speed = (1.1 + nextRand() * 1.6) * rx;
+          const sx = mp.x + Math.cos(ang) * speed * dp;
+          const arcY = -Math.sin(dp * Math.PI) * rx * (0.95 + nextRand() * 0.9);
+          const sy = topY - rx * 0.3 + Math.sin(ang) * speed * dp * yRatio + arcY;
+          ctx.fillStyle = `rgba(253, 186, 116, ${((1 - dp) * 0.98).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, Math.max(1.8, rx * 0.11 * (1 - dp * 0.35)), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {
+      // ORGANIC MODEL FALL & BLEED (1.45s): hit jolt + crimson death ring -> topple sideways/onto back -> blood stains on body + arcing blood spray -> fade into blood puddle
+      const bodyFade = p < 0.76 ? 1 : Math.max(0, 1 - (p - 0.76) / 0.24);
+
+      // Crimson death shock ring so eye immediately spots every falling model (0.00 -> 0.42)
+      if (p < 0.44) {
+        const rp = p / 0.44;
+        ctx.strokeStyle = `rgba(239, 68, 68, ${((1 - rp) * 0.95).toFixed(3)})`;
+        ctx.lineWidth = Math.max(2, (1 - rp) * 4);
+        ctx.beginPath();
+        ctx.ellipse(mp.x, mp.y, rx * (0.85 + rp * 1.45), ry * (0.85 + rp * 1.45), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Fading base disc underneath as miniature topples off it
+      if (bodyFade > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = bodyFade * 0.65;
+        ctx.beginPath();
+        ctx.ellipse(mp.x, topY, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fillStyle = unit.side === 'player' ? '#1e3a5f' : '#7f1d1d';
+        ctx.fill();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Ease-out topple angle (0 -> ±88°) with impact bounce at 0.54
+      const fallT = Math.max(0, Math.min(1, (p - 0.08) / 0.46));
+      const easeOut = 1 - Math.pow(1 - fallT, 3);
+      const bounce = p > 0.54 && p < 0.68 ? Math.sin(((p - 0.54) / 0.14) * Math.PI) * 0.1 : 0;
+      const rotRad = fallDir * (easeOut - bounce) * (Math.PI * 0.49);
+      const joltY = p < 0.12 ? -Math.sin((p / 0.12) * Math.PI) * rx * 0.42 : 0;
+      const dropY = easeOut * ry * 0.35;
+
+      if (bodyFade > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = bodyFade;
+        ctx.translate(mp.x, topY + joltY + dropY);
+        ctx.rotate(rotRad);
+        if (vp.is25d) {
+          drawStandeeMiniature25d(ctx, unit, m, 0, 0, rx, ry, triggerRedrawOnLoad);
+        } else {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fillStyle = unit.side === 'player' ? '#1e3a5f' : '#7f1d1d';
+          ctx.fill();
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = '#fecaca';
+          ctx.font = `bold ${Math.max(8, Math.min(11, rx * 0.85))}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('✕', 0, 0);
+        }
+
+        // Bright crimson impact flash on hit (0.00 -> 0.24)
+        if (p < 0.24) {
+          const fa = (1 - p / 0.24) * 0.82;
+          ctx.fillStyle = `rgba(248, 113, 113, ${fa.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, vp.is25d ? -rx * 0.85 : 0, rx * 1.0, rx * 1.05, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Growing crimson blood stains directly on the falling/fallen miniature (0.14 -> 1.0)
+        if (p >= 0.14) {
+          const stainGrow = Math.min(1, (p - 0.14) / 0.4);
+          for (let i = 0; i < 4; i++) {
+            const bx = (nextRand() - 0.5) * rx * 0.9;
+            const by = vp.is25d ? -(0.3 + nextRand() * 1.0) * rx : (nextRand() - 0.5) * ry * 0.75;
+            const br = rx * (0.24 + nextRand() * 0.24) * stainGrow;
+            ctx.fillStyle = i % 2 === 0 ? 'rgba(153, 27, 27, 0.9)' : 'rgba(220, 38, 38, 0.82)';
+            ctx.beginPath();
+            ctx.ellipse(bx, by, br * 1.2, br * 0.9, nextRand() * Math.PI, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Arcing crimson blood spray droplets bursting out as model falls (0.05 -> 0.80)
+      if (p >= 0.05 && p <= 0.82) {
+        const sp2 = (p - 0.05) / 0.77;
+        for (let i = 0; i < 10; i++) {
+          const ang = (fallDir > 0 ? -0.35 : Math.PI + 0.35) + (nextRand() - 0.5) * 2.4;
+          const dist = (0.75 + nextRand() * 1.45) * rx * sp2;
+          const arcY = -Math.sin(sp2 * Math.PI) * rx * (0.75 + nextRand() * 0.75);
+          const bx = mp.x + Math.cos(ang) * dist;
+          const by = topY - rx * 0.5 * (1 - sp2) + Math.sin(ang) * dist * yRatio + arcY;
+          const dr = Math.max(2, rx * (0.12 + nextRand() * 0.14) * (1 - sp2 * 0.2));
+          ctx.fillStyle = `rgba(220, 38, 38, ${((1 - sp2 * 0.7) * 0.95).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(bx, by, dr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  };
+
+  // Pre-collect living models + cohesion tethers + active death animations
+  const livingModelsScreen: Array<{ m: ModelToken; sp: Vec2 }> = [];
+  type RenderableItem = { sortY: number; draw: () => void };
+  const depthQueue: RenderableItem[] = [];
+
   for (const unit of state.units) {
     if (unit.embarkedInId) continue;
     for (const m of unit.models) {
       if (!m.alive) {
-        drawFallenDecal(unit, m);
+        const dying = overlay.dyingModels?.get(m.id);
+        if (dying) {
+          const p = (renderNow - dying.startedAt) / Math.max(1, dying.durationMs);
+          if (p < 1) {
+            // Permanent blood/scorch decal fades in underneath as the model finishes falling/exploding
+            const decalAlpha = Math.max(0, Math.min(1, (p - 0.32) / 0.58));
+            drawFallenDecal(unit, m, decalAlpha);
+            if (vp.is25d) {
+              depthQueue.push({
+                sortY: m.y + 0.05,
+                draw: () => drawDyingModel(unit, m, p),
+              });
+            } else {
+              drawDyingModel(unit, m, p);
+            }
+            continue;
+          }
+        }
+        drawFallenDecal(unit, m, 1);
       }
     }
   }
-
-  // Pre-collect living models + cohesion tethers
-  const livingModelsScreen: Array<{ m: ModelToken; sp: Vec2 }> = [];
-  type RenderableItem = { sortY: number; draw: () => void };
-  const depthQueue: RenderableItem[] = [];
 
   for (const unit of state.units) {
     if (unit.activity === 'destroyed' || unit.embarkedInId) continue;
