@@ -108,7 +108,7 @@ import type {
   WeaponProfile,
 } from './types.ts';
 
-const STORAGE_KEY = 'opr_tabletop_2d_v1';
+const STORAGE_KEY = 'opr_tabletop_2d_v361';
 
 let state: TabletopState = createInitialState('skirmish');
 let undoStack: string[] = [];
