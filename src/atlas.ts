@@ -152,6 +152,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'dynasty_oni',
   'dynasty_jetbike',
   'dynasty_winged',
+  // 6B: Eternal Dynasty — Mechs, Hover Vehicles, Spider Artillery, Drones, Fighter & Titan
+  'dynasty_oni_walker',
+  'dynasty_apc',
+  'dynasty_tank',
+  'dynasty_spider',
+  'dynasty_drones',
+  'dynasty_fighter',
+  'dynasty_titan',
+  'dynasty_mech',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
