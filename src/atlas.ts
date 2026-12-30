@@ -251,6 +251,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'gang_hovercraft',
   'gang_tank',
   'gang_dropship',
+  // Marines A: Battle / Prime / Havoc Brothers — Master, Brother, Assault, Destroyer, Pathfinder, Support, Biker & Speeder
+  'bro_master',
+  'bro_brother',
+  'bro_assault',
+  'bro_destroyer',
+  'bro_pathfinder',
+  'bro_support',
+  'bro_biker',
+  'bro_speeder',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();

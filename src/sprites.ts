@@ -194,7 +194,15 @@ export type MiniatureSpriteKey =
   | 'gang_attack_bike'
   | 'gang_hovercraft'
   | 'gang_tank'
-  | 'gang_dropship';
+  | 'gang_dropship'
+  | 'bro_master'
+  | 'bro_brother'
+  | 'bro_assault'
+  | 'bro_destroyer'
+  | 'bro_pathfinder'
+  | 'bro_support'
+  | 'bro_biker'
+  | 'bro_speeder';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -316,10 +324,10 @@ export function classifyMiniatureSpriteKey(
     return 'hdf_infantry';
   }
 
-  // Faction-specific sprites: Dark Brothers / Battle Brothers (Carcharodons / Space Sharks)
+  // Faction-specific sprites: Dark Brothers (Carcharodons / Space Sharks)
   const isDarkBrother =
-    /\b(dark ?brothers?|battle ?brothers?|master ?brothers?|carcharodons?|space ?sharks?|shark|pathfinders?|destroyers?|dark ?bikers?|hover ?speeders?|attack ?speeders?|land ?speeders?|terminators?|space ?marines?|intercessors?|tactical|devastators?|drop ?pod|land ?raider|predator|rhino|dreadnought|attack ?walker|heavy ?walker)\b/i.test(n) ||
-    unitHasRule(unit, /\b(Grim|Darkborn|Born in Darkness|Veteran Infantry)\b/i);
+    /\b(dark ?brothers?|dark ?master|dark ?assault|dark ?destroyers?|dark ?pathfinders?|dark ?support|dark ?bikers?|dark ?hover ?speeders?|dark ?attack ?walker|dark ?heavy ?walker|dark ?apc|dark ?battle ?tank|dark ?heavy.*tank|dark ?drop ?pod|dark ?attack ?fighter|dark ?gunship|carcharodons?|space ?sharks?|shark|tyberos)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Grim|Darkborn|Born in Darkness)\b/i);
   if (isDarkBrother) {
     if (/\b(drop ?pod|orbital ?pod)\b/i.test(n)) return 'dark_drop_pod';
     if (
@@ -524,6 +532,30 @@ export function classifyMiniatureSpriteKey(
     return 'gang_trooper';
   }
 
+  // Faction-specific sprites: Battle / Prime / Havoc Brothers (Generic Space Marines)
+  const isBattleBrother =
+    /\b(battle ?brothers?|prime ?brothers?|havoc ?brothers?|blood ?brothers?|wolf ?brothers?|knight ?brothers?|watch ?brothers?|master ?brothers?|brothers?|space ?marines?|marines?|intercessors?|tactical|devastators?|terminators?|destroyers?|pathfinders?|assault ?brothers?|support ?brothers?|hover ?speeders?|attack ?speeders?|land ?speeders?|drop ?pod|land ?raider|predator|rhino|dreadnought|attack ?walker|heavy ?walker)\b/i.test(n) ||
+    unitHasRule(unit, /\b(Veteran Infantry|Battleborn|Prime|Havoc)\b/i);
+  if (isBattleBrother) {
+    if (/\b(speeders?|hover ?speeders?|attack ?speeders?|land ?speeders?)\b/i.test(n)) return 'bro_speeder';
+    if (isBiker) return 'bro_biker';
+    if (isHero || /\b(master|captain|commander|chapter master|lord|chaplain|librarian|champion)\b/i.test(n)) {
+      return 'bro_master';
+    }
+    if (/\b(destroyers?|terminators?|guard|veterans?|knights?|chosen)\b/i.test(n) || model.maxWounds >= 3) {
+      return 'bro_destroyer';
+    }
+    if (/\b(assault|jump|vanguard|inceptor|raptor)\b/i.test(n) || isFlying) return 'bro_assault';
+    if (/\b(pathfinders?|scouts?|snipers?|eliminators?|infiltrators?|recon)\b/i.test(n)) return 'bro_pathfinder';
+    if (
+      /\b(support|devastators?|hellblasters?|heavy|eradicators?|havoc)\b/i.test(n) ||
+      unit.weapons.some((w) => /\b(plasma cannon|heavy|lascannon|missile|grav|melta)\b/i.test(w.name))
+    ) {
+      return 'bro_support';
+    }
+    return 'bro_brother';
+  }
+
   // Generic grimdark sci-fi archetypes for any other ArmyForge faction
   if (isTank) return 'tank';
   if (isWalker) return 'walker';
@@ -622,7 +654,9 @@ export function drawStandeeMiniature25d(
     key === 'rebel_jetbiker' ||
     key === 'rebel_dropship' ||
     key === 'gang_jetbiker' ||
-    key === 'gang_dropship';
+    key === 'gang_dropship' ||
+    key === 'bro_assault' ||
+    key === 'bro_speeder';
   const isVehicle =
     key === 'tank' ||
     key === 'biker' ||
@@ -689,7 +723,9 @@ export function drawStandeeMiniature25d(
     key === 'gang_attack_bike' ||
     key === 'gang_hovercraft' ||
     key === 'gang_tank' ||
-    key === 'gang_dropship';
+    key === 'gang_dropship' ||
+    key === 'bro_biker' ||
+    key === 'bro_speeder';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -774,6 +810,8 @@ export function drawStandeeMiniature25d(
     key === 'gang_hovercraft' ||
     key === 'gang_tank' ||
     key === 'gang_dropship' ||
+    key === 'bro_destroyer' ||
+    key === 'bro_speeder' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||
@@ -797,7 +835,7 @@ export function drawStandeeMiniature25d(
     ? 3.05
     : isBig
       ? 2.55
-      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader' || key === 'rebel_leader' || key === 'rebel_squamatian' || key === 'gang_leader' || key === 'gang_veteran'
+      : key === 'hero' || key === 'sister_canoness' || key === 'orc_boss' || key === 'hdf_commander' || key === 'dark_master' || key === 'daemon_harbinger' || key === 'dynasty_leader' || key === 'inq_lord' || key === 'cult_leader' || key === 'inf_hybrid_leader' || key === 'rebel_leader' || key === 'rebel_squamatian' || key === 'gang_leader' || key === 'gang_veteran' || key === 'bro_master'
         ? 2.75
         : isVehicle
           ? 2.25
