@@ -138,7 +138,15 @@ export type MiniatureSpriteKey =
   | 'cult_neophyte'
   | 'cult_biker'
   | 'cult_acolyte'
-  | 'cult_mutant';
+  | 'cult_mutant'
+  | 'cult_snatcher'
+  | 'cult_weapon_team'
+  | 'cult_quadbike'
+  | 'cult_walker'
+  | 'cult_apc'
+  | 'cult_support_truck'
+  | 'cult_grinder'
+  | 'cult_tank';
 
 export function getDefaultFacing(unit: TabletopUnit): number {
   return unit.side === 'player' ? -Math.PI / 2 : Math.PI / 2;
@@ -383,13 +391,21 @@ export function classifyMiniatureSpriteKey(
     /\b(soul-?snatch\w*|neophytes?|cult ?leader|cult ?hitman|supreme ?leader|patriarch|magus|primus|kelermorph|sanctus|aberrants?|abominant|acolytes? ?hybrid|hybrid ?acolytes?|metamorphs?|jackals?|mining ?cult|mutant ?brute|brute ?champion|minions?|grinder ?truck|goliath|rockgrinder|ridgerunner)\b/i.test(n) ||
     unitHasRule(unit, /\b(Cult Ambush|Tunneling)\b/i);
   if (isSoulSnatcher) {
+    if (/\b(grinder|mining ?truck|rockgrinder|goliath|drill)\b/i.test(n)) return 'cult_grinder';
+    if (/\b(support ?vehicle|ridgerunner|survey|radar|mortar ?truck)\b/i.test(n)) return 'cult_support_truck';
+    if (/\b(apc|transport)\b/i.test(n) || unit.transportCapacity !== null) return 'cult_apc';
+    if (isTank || /\b(battle ?tank|tank)\b/i.test(n)) return 'cult_tank';
+    if (isWalker || /\b(light ?walker|walker|sentinel)\b/i.test(n)) return 'cult_walker';
+    if (/\b(quadbike|quad|wolfquad|atv|trike)\b/i.test(n)) return 'cult_quadbike';
+    if (/\b(weapon ?team|heavy ?weapon|laser ?team|mining ?laser)\b/i.test(n)) return 'cult_weapon_team';
     if (/\b(supreme ?leader|patriarch|broodlord|alpha)\b/i.test(n)) return 'cult_patriarch';
     if (/\b(brute ?champion|abominant|overseer)\b/i.test(n)) return 'cult_champion';
     if (/\b(hitman|kelermorph|sanctus|assassin|gunslinger|sniper)\b/i.test(n)) return 'cult_hitman';
     if (/\b(cult ?leader|magus|primus|preacher|psyker|iconward)\b/i.test(n) || isHero) return 'cult_leader';
     if (isBiker || /\b(jackals?|dirt-?bike|bikers?)\b/i.test(n)) return 'cult_biker';
+    if (/\b(soul-?snatchers?|snatchers?|purestrain|genestealers?)\b/i.test(n)) return 'cult_snatcher';
     if (/\b(mutant|aberrants?|brute|pick)\b/i.test(n) || model.maxWounds >= 3) return 'cult_mutant';
-    if (/\b(acolyte|hybrid|metamorph|snatcher|claw)\b/i.test(n)) return 'cult_acolyte';
+    if (/\b(acolyte|hybrid|metamorph|claw)\b/i.test(n)) return 'cult_acolyte';
     return 'cult_neophyte';
   }
 
@@ -529,7 +545,12 @@ export function drawStandeeMiniature25d(
     key === 'dynasty_fighter' ||
     key === 'inq_apc' ||
     key === 'inq_chem_tank' ||
-    key === 'cult_biker';
+    key === 'cult_biker' ||
+    key === 'cult_quadbike' ||
+    key === 'cult_apc' ||
+    key === 'cult_support_truck' ||
+    key === 'cult_grinder' ||
+    key === 'cult_tank';
   const isBig =
     key === 'walker' ||
     key === 'orc_walker' ||
@@ -585,6 +606,13 @@ export function drawStandeeMiniature25d(
     key === 'cult_patriarch' ||
     key === 'cult_champion' ||
     key === 'cult_mutant' ||
+    key === 'cult_weapon_team' ||
+    key === 'cult_quadbike' ||
+    key === 'cult_walker' ||
+    key === 'cult_apc' ||
+    key === 'cult_support_truck' ||
+    key === 'cult_grinder' ||
+    key === 'cult_tank' ||
     key === 'tank' ||
     key === 'sister_exosuit' ||
     key === 'sister_assault_walker' ||

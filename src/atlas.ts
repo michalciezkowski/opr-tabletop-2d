@@ -188,6 +188,15 @@ export const EXTERNAL_SPRITE_KEYS = new Set<string>([
   'cult_biker',
   'cult_acolyte',
   'cult_mutant',
+  // 9B: Soul-Snatcher Cults — Soul-Snatcher, Weapon Team, Quadbike, Walker & Mining Vehicles
+  'cult_snatcher',
+  'cult_weapon_team',
+  'cult_quadbike',
+  'cult_walker',
+  'cult_apc',
+  'cult_support_truck',
+  'cult_grinder',
+  'cult_tank',
 ]);
 
 const imageCache = new Map<string, HTMLImageElement>();
